@@ -52,3 +52,11 @@ def test_company_mention_checks():
     # Another company's report saved under this name
     assert not mentions_company("ALLETE Sustainability Report 2021", "Altice Usa")
     assert not mentions_company("PT Cakra Buana Resources Energi Tbk annual report", "Cbre Group")
+
+
+def test_short_real_company_names_are_kept():
+    assert company_from_filename("3m_sustainability_report_2021") == ("3M", 2021)
+    assert company_from_filename("a2a_s.p.a._sustainability_report_2022") == ("A2A S.P.A", 2022)
+    assert company_from_filename("d.r._horton_sustainability_report_2023")[0] == "D.R. Horton"
+    assert plausible_company("3M") and plausible_company("A2A S.P.A") and plausible_company("77 Bank Group")
+    assert not plausible_company("2024-santanderus") and not plausible_company("X")

@@ -45,9 +45,9 @@ class Settings:
     llm_max_calls: int = 4
     llm_chars_per_call: int = 12000
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     openai_base_url: str = "https://api.openai.com/v1"
@@ -80,9 +80,9 @@ class Settings:
             llm_max_calls=_int("LLM_MAX_CALLS_PER_REPORT", 4),
             llm_chars_per_call=_int("LLM_CHARS_PER_CALL", 12000),
             groq_api_key=os.environ.get("GROQ_API_KEY", ""),
-            groq_model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            groq_model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
             gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
-            gemini_model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+            gemini_model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
             openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
             openai_model=os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
             openai_base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),

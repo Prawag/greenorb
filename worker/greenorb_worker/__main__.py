@@ -133,15 +133,22 @@ def company_from_filename(stem: str) -> tuple[str, int | None]:
     year = int(m.group("year")) if m and m.group("year") else None
     name = re.sub(r"\s+", " ", name)
     if name == name.lower():  # "tata steel ltd." -> "Tata Steel Ltd."
-        name = " ".join(w[:1].upper() + w[1:] for w in name.split())
+        name = " ".join(_tidy_word(w) for w in name.split())
     return name, year
 
 
+def _tidy_word(w: str) -> str:
+    if re.fullmatch(r"(?:[a-z]\.){2,}[a-z]?\.?", w) or (len(w) <= 4 and re.search(r"\d", w) and re.search(r"[a-z]", w)):
+        return w.upper()  # "d.r." -> "D.R.", "s.p.a." -> "S.P.A.", "3m" -> "3M", "a2a" -> "A2A"
+    return w[:1].upper() + w[1:]
+
+
 def plausible_company(name: str) -> bool:
-    """Reject names the old downloader made from file titles, e.g. "2025 Q-1,2" or "2024-santanderus"."""
+    """Reject names the old downloader made from file titles, e.g. "2025 Q-1,2" or "2024-santanderus",
+    but keep short real names such as "3M", "A2A S.p.A." or "77 Bank"."""
     if re.match(r"^(19|20)\d{2}\b", name):
         return False
-    return bool(re.search(r"[A-Za-z]{3,}", name))
+    return bool(re.search(r"[A-Za-z]", name)) and len(re.sub(r"[^A-Za-z0-9]", "", name)) >= 2
 
 
 def _db_size_mb(conn) -> float:

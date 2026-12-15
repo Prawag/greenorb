@@ -6,7 +6,22 @@
  */
 export const EMBED_DIM = 768;
 
+// Providers retire models every few months (Groq shut llama-3.3-70b-versatile in Aug 2026; Gemini
+// 2.5 Flash now routes to Flash-Lite and is often overloaded). When a configured model is gone or
+// busy, the client moves down these lists instead of failing. Mirrors worker/greenorb_worker/llm.py.
+export const FALLBACK_MODELS = {
+  groq: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+  gemini: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'],
+};
+const GONE = /model_not_found|decommission|does not exist|not found|no longer (?:available|supported)|unsupported model/i;
+
+export function isReasoningModel(model) {
+  const m = String(model).toLowerCase();
+  return m.includes('gpt-oss') || /^(?:models\/)?gemini-[3-9]/.test(m) || /^(o1|o3|o4|gpt-5)/.test(m);
+}
+
 function buildProviders(c) {
+  const make = (p) => p && { ...p, fallbacks: (FALLBACK_MODELS[p.name] || []).filter((m) => m !== p.model), sendJson: true, sendReasoning: true };
   const all = {
     groq: c.GROQ_API_KEY && { name: 'groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: c.GROQ_API_KEY, model: c.GROQ_MODEL },
     gemini: c.GEMINI_API_KEY && {
@@ -23,7 +38,7 @@ function buildProviders(c) {
       model: c.OLLAMA_MODEL,
     },
   };
-  return c.LLM_PROVIDERS.map((n) => all[n]).filter(Boolean);
+  return c.LLM_PROVIDERS.map((n) => make(all[n])).filter(Boolean);
 }
 
 class ProviderError extends Error {
@@ -38,7 +53,7 @@ export function normalize(vec) {
   return vec.map((x) => x / n);
 }
 
-export function createLlm(config, { fetchImpl = globalThis.fetch } = {}) {
+export function createLlm(config, { fetchImpl = globalThis.fetch, retryScale = 1 } = {}) {
   const providers = buildProviders(config);
   const cooldownUntil = new Map();
   const timeoutMs = config.LLM_TIMEOUT_MS;
@@ -60,36 +75,77 @@ export function createLlm(config, { fetchImpl = globalThis.fetch } = {}) {
       } catch {
         data = null;
       }
-      return { status: res.status, ok: res.ok, data, text };
+      return { status: res.status, ok: res.ok, data, text, headers: res.headers };
     } finally {
       clearTimeout(t);
     }
   }
 
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function switchModel(p, why) {
+    if (!p.fallbacks.length) return false;
+    const old = p.model;
+    p.model = p.fallbacks.shift();
+    if (why === 'busy') p.fallbacks.push(old); // overloaded, not gone: it can come back later
+    console.warn(`[llm] ${p.name}: ${old} is ${why === 'gone' ? 'retired' : 'overloaded'}; using ${p.model}`);
+    return true;
+  }
+
   async function callChat(p, { system, user, json, maxTokens, temperature }) {
-    const body = {
-      model: p.model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-      temperature,
-      max_tokens: maxTokens,
-    };
-    if (json) body.response_format = { type: 'json_object' };
-    let r = await post(`${p.baseUrl}/chat/completions`, body, { authorization: `Bearer ${p.apiKey}` });
-    if (!r.ok && json && r.status === 400) {
-      // Some OpenAI-compatible servers reject response_format; retry once without it.
-      delete body.response_format;
-      r = await post(`${p.baseUrl}/chat/completions`, body, { authorization: `Bearer ${p.apiKey}` });
-    }
-    if (!r.ok) {
+    const messages = [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ];
+    let useJson = json && p.sendJson;
+    let useReasoning = p.sendReasoning;
+    let busy = 0;
+    for (let i = 0; i < 8; i++) {
+      const body = { model: p.model, messages, temperature, max_tokens: maxTokens };
+      if (isReasoningModel(p.model)) {
+        body.max_tokens = maxTokens + 2048; // thinking tokens count against the limit
+        if (useReasoning) body.reasoning_effort = 'low';
+      }
+      if (useJson) body.response_format = { type: 'json_object' };
+      const r = await post(`${p.baseUrl}/chat/completions`, body, { authorization: `Bearer ${p.apiKey}` });
+      if (r.ok) {
+        const text = r.data?.choices?.[0]?.message?.content;
+        if (typeof text !== 'string' || !text.trim()) throw new ProviderError(p.name, 502, 'empty completion');
+        return text;
+      }
       const msg = r.data?.error?.message || r.text?.slice(0, 200) || `HTTP ${r.status}`;
+      const raw = `${msg} ${r.text || ''}`;
+      if (r.status === 401 || r.status === 403) throw new ProviderError(p.name, r.status, msg);
+      if (r.status === 404 || (r.status === 400 && GONE.test(raw) && /model/i.test(raw))) {
+        if (switchModel(p, 'gone')) continue;
+        throw new ProviderError(p.name, 404, `model ${p.model} is retired: ${msg}`);
+      }
+      if (r.status === 400 && (body.reasoning_effort || body.response_format)) {
+        // Drop the optional extras one at a time; remember it only when the error names it.
+        if (body.reasoning_effort && (/reasoning/i.test(raw) || !body.response_format)) {
+          useReasoning = false;
+          if (/reasoning/i.test(raw)) p.sendReasoning = false;
+        } else {
+          useJson = false; // the prompt still asks for JSON
+          if (/response_format/i.test(raw)) p.sendJson = false;
+        }
+        continue;
+      }
+      if (r.status === 429 || r.status >= 500) {
+        busy += 1;
+        if (busy <= 2) {
+          const after = Number(r.headers?.get?.('retry-after')) || 0;
+          await sleep(Math.min(30, after || 4 * busy) * 1000 * retryScale);
+          continue;
+        }
+        if (r.status >= 500 && switchModel(p, 'busy')) {
+          busy = 0;
+          continue;
+        }
+      }
       throw new ProviderError(p.name, r.status, msg);
     }
-    const text = r.data?.choices?.[0]?.message?.content;
-    if (typeof text !== 'string' || !text.trim()) throw new ProviderError(p.name, 502, 'empty completion');
-    return text;
+    throw new ProviderError(p.name, 599, 'gave up after repeated retries');
   }
 
   async function chat({ system, user, json = false, maxTokens = 1024, temperature = 0 }) {
@@ -103,8 +159,8 @@ export function createLlm(config, { fetchImpl = globalThis.fetch } = {}) {
         return { text, provider: p.name, model: p.model, latencyMs: Date.now() - started };
       } catch (err) {
         errors.push(err.message);
-        const authError = err.status === 401 || err.status === 403;
-        cooldownUntil.set(p.name, Date.now() + (authError ? 10 * 60_000 : 60_000));
+        const dead = err.status === 401 || err.status === 403 || err.status === 404;
+        cooldownUntil.set(p.name, Date.now() + (dead ? 10 * 60_000 : 60_000));
         console.warn(`[llm] ${err.message}`);
       }
     }
@@ -150,7 +206,9 @@ export function createLlm(config, { fetchImpl = globalThis.fetch } = {}) {
   }
 
   return {
-    providers: providers.map((p) => ({ name: p.name, model: p.model })),
+    get providers() {
+      return providers.map((p) => ({ name: p.name, model: p.model })); // current model, after any fallback
+    },
     configured: providers.length > 0,
     embeddingsProvider,
     chat,

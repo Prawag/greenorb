@@ -9,7 +9,7 @@ import logging
 import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -25,6 +25,26 @@ class Provider:
     base_url: str
     api_key: str
     model: str
+    # Models to move to when `model` is retired or overloaded, best first.
+    fallbacks: list[str] = field(default_factory=list)
+    send_json_mode: bool = True
+    send_reasoning: bool = True
+
+
+# Providers retire models every few months (Groq shut llama-3.3-70b-versatile in Aug 2026; Gemini
+# 2.5 Flash now routes to Flash-Lite and is often overloaded). When a configured model is gone or
+# busy, the client moves down these lists instead of failing every report.
+FALLBACK_MODELS = {
+    "groq": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+    "gemini": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
+}
+_GONE = re.compile(r"model_not_found|decommission|does not exist|not found|no longer (?:available|supported)|unsupported model", re.I)
+
+
+def is_reasoning_model(model: str) -> bool:
+    """Models that think before answering: they accept reasoning_effort and need room for it."""
+    m = model.lower()
+    return "gpt-oss" in m or bool(re.match(r"(?:models/)?gemini-[3-9]", m)) or m.startswith(("o1", "o3", "o4", "gpt-5"))
 
 
 class LLMUnavailable(RuntimeError):
@@ -32,12 +52,15 @@ class LLMUnavailable(RuntimeError):
 
 
 def build_providers(s: Settings) -> list[Provider]:
+    def make(name, base, key, model):
+        return Provider(name, base, key, model, [m for m in FALLBACK_MODELS.get(name, []) if m != model])
+
     all_ = {
-        "groq": s.groq_api_key and Provider("groq", "https://api.groq.com/openai/v1", s.groq_api_key, s.groq_model),
+        "groq": s.groq_api_key and make("groq", "https://api.groq.com/openai/v1", s.groq_api_key, s.groq_model),
         "gemini": s.gemini_api_key
-        and Provider("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", s.gemini_api_key, s.gemini_model),
-        "openai": s.openai_api_key and Provider("openai", s.openai_base_url.rstrip("/"), s.openai_api_key, s.openai_model),
-        "ollama": s.ollama_base_url and Provider("ollama", s.ollama_base_url.rstrip("/") + "/v1", "ollama", s.ollama_model),
+        and make("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", s.gemini_api_key, s.gemini_model),
+        "openai": s.openai_api_key and make("openai", s.openai_base_url.rstrip("/"), s.openai_api_key, s.openai_model),
+        "ollama": s.ollama_base_url and make("ollama", s.ollama_base_url.rstrip("/") + "/v1", "ollama", s.ollama_model),
     }
     return [all_[n] for n in s.llm_providers if all_.get(n)]
 
@@ -112,7 +135,8 @@ class LLMClient:
         self.providers = build_providers(settings)
         self.http = http or httpx.Client(timeout=settings.llm_timeout_s)
         self._cooldown: dict[str, float] = {}
-        self._auth_failed: set[str] = set()
+        self._auth_failed: set[str] = set()  # keys rejected or no usable model: never wait for these
+        self.notes: dict[str, str] = {}  # provider -> what changed (e.g. a model switch), for the log
 
     @property
     def configured(self) -> bool:
@@ -121,26 +145,97 @@ class LLMClient:
     def _post(self, url: str, body: dict, headers: dict) -> httpx.Response:
         return self.http.post(url, json=body, headers={"content-type": "application/json", **headers})
 
+    def _switch_model(self, p: Provider, why: str) -> bool:
+        """Move p to its next fallback model. Returns False when there is none left."""
+        if not p.fallbacks:
+            return False
+        old, p.model = p.model, p.fallbacks.pop(0)
+        if why == "busy":
+            p.fallbacks.append(old)  # overloaded, not gone: it can come back later
+        note = f"{old} is {'retired' if why == 'gone' else 'overloaded'}; using {p.model}"
+        self.notes[p.name] = note
+        log.warning("%s: %s", p.name, note)
+        return True
+
+    def _complete(self, p: Provider, messages: list[dict], max_tokens: int, json_mode: bool) -> tuple[int, str]:
+        """One chat completion on one provider, handling retired models, overload and rate limits.
+
+        Returns (0, content) on success, else (HTTP status or -1, error text)."""
+        busy = 0
+        use_json, use_reasoning = json_mode and p.send_json_mode, p.send_reasoning
+        for _ in range(8):
+            body = {"model": p.model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
+            if is_reasoning_model(p.model):
+                body["max_tokens"] = max_tokens + 2048  # thinking tokens count against the limit
+                if use_reasoning:
+                    body["reasoning_effort"] = "low"
+            if use_json:
+                body["response_format"] = {"type": "json_object"}
+            try:
+                r = self._post(f"{p.base_url}/chat/completions", body, {"authorization": f"Bearer {p.api_key}"})
+            except httpx.HTTPError as exc:
+                return -1, f"unreachable ({type(exc).__name__})"
+            code, text = r.status_code, r.text[:300]
+            if code < 400:
+                try:
+                    return 0, r.json()["choices"][0]["message"]["content"] or ""
+                except (KeyError, IndexError, ValueError, TypeError) as exc:
+                    return 502, f"malformed response ({exc})"
+            if code in (401, 403):
+                return code, text
+            if code == 404 or (code == 400 and _GONE.search(text) and "model" in text.lower()):
+                if self._switch_model(p, "gone"):
+                    continue
+                return 404, f"model {p.model} is retired and no replacement is available: {text}"
+            if code == 400 and ("reasoning_effort" in body or "response_format" in body):
+                # Drop the optional extras one at a time; remember it only when the error names it.
+                low = text.lower()
+                if "reasoning_effort" in body and ("reasoning" in low or "response_format" not in body):
+                    use_reasoning = False
+                    p.send_reasoning = p.send_reasoning and "reasoning" not in low
+                else:
+                    use_json = False  # the prompt still asks for JSON
+                    p.send_json_mode = p.send_json_mode and "response_format" not in low
+                continue
+            if code == 429 or code >= 500:
+                busy += 1
+                if busy <= 2:
+                    try:
+                        retry_after = float(r.headers.get("retry-after", "0") or 0)
+                    except ValueError:
+                        retry_after = 0.0
+                    wait = min(30.0, retry_after or 8.0 * busy)
+                    log.info("%s %s (HTTP %s), retrying in %.0fs", p.name, "rate limited" if code == 429 else "busy", code, wait)
+                    time.sleep(wait)
+                    continue
+                if code >= 500 and self._switch_model(p, "busy"):
+                    busy = 0
+                    continue
+            return code, text
+        return 599, "gave up after repeated retries"
+
     def check(self) -> dict[str, str]:
         """Try each provider once with a tiny request: {"groq": "ok" | "key rejected (HTTP 401)" | ...}."""
         out = {}
         for p in self.providers:
-            body = {"model": p.model, "messages": [{"role": "user", "content": "Reply with {}"}], "max_tokens": 5, "temperature": 0}
-            try:
-                r = self._post(f"{p.base_url}/chat/completions", body, {"authorization": f"Bearer {p.api_key}"})
-            except httpx.HTTPError as exc:
-                out[p.name] = f"unreachable ({type(exc).__name__})"
-                continue
-            if r.status_code in (401, 403):
+            first = p.model
+            code, text = self._complete(p, [{"role": "user", "content": "Reply with {}"}], 5, json_mode=False)
+            moved = f" (switched from retired {first} to {p.model})" if p.model != first else ""
+            if code == 0:
+                out[p.name] = f"ok, model {p.model}{moved}"
+            elif code in (401, 403):
                 self._auth_failed.add(p.name)
                 self._cooldown[p.name] = time.time() + 3600
-                out[p.name] = f"key rejected (HTTP {r.status_code})"
-            elif r.status_code == 429:
-                out[p.name] = "ok, but rate limited right now"
-            elif r.status_code >= 400:
-                out[p.name] = f"error (HTTP {r.status_code})"
+                out[p.name] = self.notes[p.name] = f"key rejected (HTTP {code})"
+            elif code == 404:
+                self._auth_failed.add(p.name)
+                out[p.name] = self.notes[p.name] = f"model {first} retired; set {p.name.upper()}_MODEL in worker\\.env"
+            elif code == 429:
+                out[p.name] = f"ok, but rate limited right now (model {p.model})"
+            elif code == -1:
+                out[p.name] = text
             else:
-                out[p.name] = "ok"
+                out[p.name] = f"error (HTTP {code}){moved}"
         return out
 
     def chat_json(self, system: str, user: str, *, max_tokens: int = 2048) -> tuple[dict | None, str]:
@@ -166,47 +261,25 @@ class LLMClient:
 
     def _chat_once(self, system: str, user: str, *, max_tokens: int) -> tuple[dict | None, str]:
         errors = []
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         for p in self.providers:
+            if p.name in self._auth_failed:
+                errors.append(f"{p.name}: off ({self.notes.get(p.name, 'key rejected')})")
+                continue
             if self._cooldown.get(p.name, 0) > time.time():
                 continue
-            body = {
-                "model": p.model,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": 0,
-                "max_tokens": max_tokens,
-                "response_format": {"type": "json_object"},
-            }
-            for attempt in range(3):
-                try:
-                    r = self._post(f"{p.base_url}/chat/completions", body, {"authorization": f"Bearer {p.api_key}"})
-                except httpx.HTTPError as exc:
-                    errors.append(f"{p.name}: {exc}")
-                    self._cooldown[p.name] = time.time() + 60
-                    break
-                if r.status_code == 400 and "response_format" in body:
-                    body.pop("response_format")
-                    continue
-                if r.status_code == 429 and attempt < 2:
-                    wait = min(30.0, float(r.headers.get("retry-after", "0") or 0) or 8.0 * (attempt + 1))
-                    log.info("%s rate limited, waiting %.0fs", p.name, wait)
-                    time.sleep(wait)
-                    continue
-                if r.status_code >= 400:
-                    errors.append(f"{p.name}: HTTP {r.status_code} {r.text[:160]}")
-                    if r.status_code in (401, 403):
-                        self._auth_failed.add(p.name)
-                    self._cooldown[p.name] = time.time() + (600 if r.status_code in (401, 403) else 60)
-                    break
-                try:
-                    content = r.json()["choices"][0]["message"]["content"]
-                except (KeyError, IndexError, ValueError) as exc:
-                    errors.append(f"{p.name}: malformed response ({exc})")
-                    break
-                parsed = parse_json_loose(content)
+            code, text = self._complete(p, messages, max_tokens, json_mode=True)
+            if code == 0:
+                parsed = parse_json_loose(text)
                 if parsed is None:
                     errors.append(f"{p.name}: response was not JSON")
-                    break
+                    continue
                 return parsed, p.name
+            errors.append(f"{p.name}: HTTP {code} {text[:160]}" if code > 0 else f"{p.name}: {text}")
+            if code in (401, 403, 404):
+                self._auth_failed.add(p.name)  # wrong key or no model left: waiting will not help
+                self.notes[p.name] = "key rejected" if code != 404 else f"no working model; set {p.name.upper()}_MODEL"
+            self._cooldown[p.name] = time.time() + (600 if code in (401, 403, 404) else 60)
         raise LLMUnavailable("; ".join(errors) or "all providers cooling down")
 
     # ── embeddings ──────────────────────────────────────────────────────────
