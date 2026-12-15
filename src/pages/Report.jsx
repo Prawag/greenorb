@@ -7,6 +7,8 @@ import { useCrumbs } from '../components/Frame.jsx';
 import { useReviewer } from '../components/Reviewer.jsx';
 import FlagItem from '../components/FlagItem.jsx';
 import AskPanel from '../components/AskPanel.jsx';
+import { ProvenancePanel } from '../components/Provenance.jsx';
+import { ProductsPanel } from '../components/Products.jsx';
 import { Assurance, Basis, Empty, ErrorNotice, Notice, Panel, Skel, Source, StatusTag } from '../components/ui.jsx';
 import { fmtDate, fmtFull, fmtUnit, timeAgo } from '../format.js';
 
@@ -223,7 +225,8 @@ export default function Report() {
           )}
         </div>
       </div>
-      {r.source_url && <p className="small muted mt-20">Original source: <a href={r.source_url} target="_blank" rel="noreferrer">{r.source_url}</a></p>}
+      <ProductsPanel products={(data.products || []).map((p) => ({ ...p, report_id: r.id }))} lca={r.lca ? { ...r.lca, report_id: r.id } : null} className="mt-20" />
+      {r.status !== 'legacy' && <div className="mt-20"><ProvenancePanel report={r} /></div>}
     </div>
   );
 }

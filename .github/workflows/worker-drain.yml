@@ -40,3 +40,7 @@ jobs:
       - if: steps.cfg.outputs.skip != 'true'
         working-directory: worker
         run: python -m greenorb_worker drain --max-jobs 25 --harvest ${{ vars.HARVEST_PER_RUN || 8 }}
+      - if: steps.cfg.outputs.skip != 'true'
+        working-directory: worker
+        # Fill in provenance and products for linked reports read before these were recorded.
+        run: python -m greenorb_worker provenance --urls --limit 15

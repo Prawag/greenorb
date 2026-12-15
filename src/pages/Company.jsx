@@ -6,6 +6,7 @@ import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import AskPanel from '../components/AskPanel.jsx';
 import FlagItem from '../components/FlagItem.jsx';
+import { ProductsPanel } from '../components/Products.jsx';
 import { Assurance, Basis, Empty, ErrorNotice, Figure, Notice, Panel, Skel, Source, StatusTag } from '../components/ui.jsx';
 import { fmtCompact, fmtDate, fmtFull } from '../format.js';
 
@@ -220,6 +221,8 @@ export default function Company() {
           </div>
         </Panel>
       )}
+
+      <ProductsPanel products={data.products || []} lca={data.lca} className="mt-20" />
 
       <div className="grid grid-2 mt-20">
         <Panel

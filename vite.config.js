@@ -13,7 +13,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {
-        manualChunks: { react: ['react', 'react-dom', 'react-router-dom'], charts: ['recharts'] },
+        manualChunks: { react: ['react', 'react-dom', 'react-router-dom'] },
       },
     },
   },

@@ -9,6 +9,8 @@ import { createDb } from '../src/db.js';
 import { hasVectorColumn, migrate } from '../src/migrate.js';
 import { createLlm } from '../src/services/llm.js';
 import { cachePolicy, clientKey, createApp } from '../src/app.js';
+import { csvCell } from '../src/routes/companies.js';
+import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
 import { nameKey, slugify } from '../src/http.js';
@@ -53,6 +55,22 @@ describe('cache headers and rate-limit keys', () => {
     expect(clientKey(req('GET', '198.51.100.7, 10.0.0.1'))).toBe('198.51.100.7');
     expect(clientKey(req('POST', '198.51.100.7'))).toBe('203.0.113.9');
     expect(clientKey(req('GET', undefined))).toBe('203.0.113.9');
+  });
+});
+
+describe('exports and redaction', () => {
+  it('writes safe CSV cells', () => {
+    expect(csvCell('Tata Steel Ltd')).toBe('Tata Steel Ltd');
+    expect(csvCell('Steel, wire "rods"')).toBe('"Steel, wire ""rods"""');
+    expect(csvCell('=HYPERLINK("http://x")')).toBe(`"'=HYPERLINK(""http://x"")"`);
+    expect(csvCell(-12.5)).toBe('-12.5');
+    expect(csvCell(null)).toBe('');
+  });
+  it('keeps only file names from local paths', () => {
+    expect(redactPaths('Registered local file C:\\Users\\prawa\\Desktop\\GreenOrb\\Backend\\downloaded_reports\\tata_2024.pdf'))
+      .toBe('Registered local file tata_2024.pdf');
+    expect(redactPaths({ logs: [{ message: 'read /home/runner/work/x/report.pdf ok' }] })).toEqual({ logs: [{ message: 'read report.pdf ok' }] });
+    expect(redactPaths('https://www.ril.com/sites/default/files/r.pdf')).toBe('https://www.ril.com/sites/default/files/r.pdf');
   });
 });
 
@@ -267,6 +285,57 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const detail = await request(app).get('/api/companies/plausible-co');
     const years = detail.body.metrics.find((m) => m.key === 'ghg_scope1').points.map((p) => p.fiscal_year);
     expect(years).toEqual([2024]);
+  });
+
+  it('shows products, LCA and provenance, hiding personal details publicly', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector, country) VALUES ('gravita-test', 'Gravita Test Ltd', 'Metals', 'India') RETURNING id`);
+    const r = await db.one(
+      `INSERT INTO esg.reports (company_id, source_type, status, fiscal_year, file_name, lca, provenance)
+       VALUES ($1, 'local', 'processed', 2024, 'gravita_2024.pdf', $2, $3) RETURNING id`,
+      [c.id, { status: 'yes', page: 25, quote: 'Yes, LCA was conducted' },
+       { pdf: { title: 'BRSR 2024', author: 'A. Person', producer: 'Adobe PDF Library 17.0', created: '2024-08-23T12:49:13+05:30' },
+         file: { sha256: 'ab'.repeat(32), size: 1234 }, source: { kind: 'local', file_name: 'gravita_2024.pdf', folder: 'downloaded_reports' } }],
+    );
+    await db.query(
+      `INSERT INTO esg.products (company_id, report_id, fiscal_year, ord, name, nic_code, turnover_pct, raw_pct, page, quote)
+       VALUES ($1,$2,2024,0,'Lead','24203',92.09,'92.09',2,'1 Lead 24203 92.09'), ($1,$2,2024,1,'Aluminium','24202',2.22,'2.22',2,'2 Aluminium 24202 2.22')`,
+      [c.id, r.id],
+    );
+    await db.query(`INSERT INTO esg.jobs (kind, payload, company_id, report_id, status, logs) VALUES ('ingest_report', '{}', $1, $2, 'succeeded', $3)`,
+      [c.id, r.id, JSON.stringify([{ message: 'Registered local file C:\\Users\\someone\\Desktop\\gravita_2024.pdf' }])]);
+
+    const detail = await request(app).get('/api/companies/gravita-test');
+    expect(detail.body.products.map((p) => p.name)).toEqual(['Lead', 'Aluminium']);
+    expect(detail.body.lca).toMatchObject({ status: 'yes', page: 25, report_id: r.id });
+
+    const pub = await request(app).get(`/api/reports/${r.id}`);
+    expect(pub.body.report.provenance.pdf.author).toBeUndefined();
+    expect(pub.body.report.provenance.pdf.producer).toBe('Adobe PDF Library 17.0');
+    expect(pub.body.products).toHaveLength(2);
+    expect(JSON.stringify(pub.body.job)).not.toContain('Users');
+    const rev = await request(app).get(`/api/reports/${r.id}`).set(auth);
+    expect(rev.body.report.provenance.pdf.author).toBe('A. Person');
+
+    const found = await request(app).get('/api/products?q=lead');
+    expect(found.body.data[0]).toMatchObject({ name: 'Lead', company_slug: 'gravita-test', nic_code: '24203' });
+    expect((await request(app).get('/api/products?nic=2420')).body.data).toHaveLength(2);
+    expect((await request(app).get('/api/products')).status).toBe(400);
+  });
+
+  it('exports the directory as CSV', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ('csv-co', '=CSV Co', 'Metals') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+    await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                    VALUES ($1, $2, 'ghg_scope1', 2024, 4321, 'tCO2e', 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id]);
+    const res = await request(app).get('/api/companies/export.csv?sector=Metals');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/csv/);
+    expect(res.headers['content-disposition']).toMatch(/attachment; filename="greenorb-companies-/);
+    const lines = res.text.replace(/^\uFEFF/, '').trim().split('\r\n');
+    expect(lines[0]).toMatch(/^Company,Ticker,Sector,Country,Latest year,Scope 1/);
+    const row = lines.find((l) => l.includes('CSV Co'));
+    expect(row.startsWith("'=CSV Co")).toBe(true);
+    expect(row).toContain(',4321,');
   });
 
   it('merges spelling variants of the same company', async () => {

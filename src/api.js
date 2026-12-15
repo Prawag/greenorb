@@ -56,4 +56,7 @@ export async function api(path, { method = 'GET', body, form, signal, auth = tru
   return data;
 }
 
+// A link the browser opens itself (downloads), routed like other reads.
+export const readUrl = (path) => `${READS_VIA_HOST ? '' : API_BASE}/api${path}`;
+
 export const fileUrl = (reportId, page) => `${API_BASE}/api/reports/${reportId}/file${page ? `#page=${page}` : ''}`;

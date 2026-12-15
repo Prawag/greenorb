@@ -496,3 +496,15 @@ p { max-width: 72ch; }
 .update-sources a { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .update-sources a:hover { color: var(--ink); }
 .update-sources svg { width: 13px; height: 13px; }
+
+/* Products and provenance */
+.share { display: inline-flex; align-items: center; gap: 10px; min-width: 150px; }
+.share-bar { flex: 1; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .07); overflow: hidden; min-width: 70px; }
+.share-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--lime); }
+.share-num { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 600; font-size: 13px; min-width: 48px; text-align: right; }
+.lca-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lca-quote { flex-basis: 100%; max-width: 90ch; }
+.table.kv td:first-child { width: 220px; }
+.break { word-break: break-all; }
+.hash { display: inline-flex; align-items: center; gap: 6px; }
+.hash code { font-family: var(--mono); font-size: 12px; color: var(--text); }
