@@ -1,6 +1,11 @@
-// Thin client for the GreenOrb API. In dev, Vite proxies /api to the backend; in production
-// set VITE_API_BASE to the API origin (e.g. https://greenorb-api.onrender.com).
+// Thin client for the GreenOrb API. In dev, Vite proxies /api to the backend.
+// In production the web host proxies /api to the API too (vercel.json), and its CDN caches public
+// reads, so pages load even while the free API server is waking up. Writes (uploads, reviews, Ask)
+// go straight to VITE_API_BASE (e.g. https://greenorb-api.onrender.com): the proxy caps request size.
 export const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
+const READS_VIA_HOST = import.meta.env.VITE_API_READS_DIRECT !== '1';
+// Reviewers read straight from the API so they always see their own changes, never a CDN copy.
+const baseFor = (method, token) => (method === 'GET' && READS_VIA_HOST && !token ? '' : API_BASE);
 
 const TOKEN_KEY = 'greenorb.reviewerToken';
 export function getToken() {
@@ -40,7 +45,7 @@ export async function api(path, { method = 'GET', body, form, signal, auth = tru
   }
   let res;
   try {
-    res = await fetch(`${API_BASE}/api${path}`, { method, headers, body: payload, signal });
+    res = await fetch(`${baseFor(method, token)}/api${path}`, { method, headers, body: payload, signal });
   } catch (err) {
     if (err.name === 'AbortError') throw err;
     throw new ApiError(0, 'Cannot reach the GreenOrb API. Is the backend running?');

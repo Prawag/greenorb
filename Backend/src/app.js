@@ -1,7 +1,8 @@
 import express from 'express';
+import compression from 'compression';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { HttpError, errorHandler } from './http.js';
 import { companiesRouter, globeRouter } from './routes/companies.js';
 import { metricsRouter, reportsRouter } from './routes/reports.js';
@@ -32,6 +33,7 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
     }),
   );
 
+  app.use(compression());
   app.use(express.json({ limit: '256kb' }));
   app.use(
     '/api',
@@ -40,9 +42,11 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
       limit: config.RATE_LIMIT_PER_MIN,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
+      keyGenerator: clientKey,
       message: { error: 'Too many requests. Please slow down.' },
     }),
   );
+  app.use('/api', cachePolicy);
 
   app.use('/api/health', healthRouter(deps));
   app.use('/api/auth', authRouter(deps));
@@ -60,4 +64,36 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
   app.use((req, _res, next) => next(new HttpError(404, `No route for ${req.method} ${req.path}`)));
   app.use(errorHandler(config));
   return app;
+}
+
+/**
+ * Rate-limit key. Public reads reach us through the web host's proxy (vercel.json), so the
+ * connecting address is the proxy's; Vercel overwrites x-vercel-forwarded-for with the visitor's
+ * address. Only GETs trust it: writes and sign-in checks are always keyed on the real connection.
+ */
+export function clientKey(req) {
+  const fwd = req.method === 'GET' ? String(req.get('x-vercel-forwarded-for') || '').split(',')[0].trim() : '';
+  return ipKeyGenerator(fwd || req.ip || '');
+}
+
+/**
+ * Cache headers for GET responses. Public figures change only when a report is processed, so the
+ * web host's CDN may keep them briefly and serve a stale copy while it refreshes: visitors get
+ * a page at once even while the free API server is waking up. Anything that depends on who is
+ * asking, or that a reviewer needs fresh, is never stored.
+ */
+export function cachePolicy(req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.set('Cache-Control', 'no-store');
+    return next();
+  }
+  const p = req.path;
+  let policy;
+  if (req.get('authorization') || p.startsWith('/auth') || p.startsWith('/jobs') || p.startsWith('/ingest')) policy = 'private, no-store';
+  else if (p.startsWith('/health')) policy = 'public, max-age=0, s-maxage=15, stale-while-revalidate=300';
+  else if (p.startsWith('/flags')) policy = 'public, max-age=0, s-maxage=30, stale-while-revalidate=86400';
+  else if (/^\/reports\/\d+\/file/.test(p)) policy = 'public, max-age=3600';
+  else policy = 'public, max-age=0, s-maxage=120, stale-while-revalidate=86400';
+  res.set('Cache-Control', policy);
+  next();
 }

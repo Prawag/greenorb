@@ -1,0 +1,23 @@
+# Weekly dependency updates, grouped so they arrive as a few small PRs. Security fixes are
+# raised as soon as an advisory is published, independent of this schedule.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    groups:
+      web-minor: { update-types: [minor, patch] }
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /Backend
+    schedule: { interval: weekly, day: monday }
+    groups:
+      api-minor: { update-types: [minor, patch] }
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /worker
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 3
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }

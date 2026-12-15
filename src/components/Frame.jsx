@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, ChevronRight, ClipboardCheck, FileUp, Globe2, Search } from 'lucide-react';
+import { Building2, ChevronRight, ClipboardCheck, FileUp, Globe2, Newspaper, Search } from 'lucide-react';
 import { Logo } from './Logo.jsx';
 import { useApi } from '../hooks/useApi.js';
 import { ReviewerButton } from './Reviewer.jsx';
@@ -113,6 +113,7 @@ export function Frame({ children }) {
     { to: '/companies', label: 'Companies', icon: Building2 },
     { to: '/review', label: 'Review queue', icon: ClipboardCheck, count: open },
     { to: '/ingest', label: 'Add a report', icon: FileUp },
+    { to: '/updates', label: 'What’s changing', icon: Newspaper },
   ];
   return (
     <CrumbCtx.Provider value={{ set: setCrumbs }}>

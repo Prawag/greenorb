@@ -8,17 +8,14 @@
     <meta name="description" content="GreenOrb: emissions and ESG figures extracted from sustainability reports, with page citations and integrity flags." />
     <link rel="manifest" href="/manifest.json" />
     <title>GreenOrb – ESG report intelligence</title>
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/manrope-var-latin.woff2" crossorigin />
+    <!-- Start the overview's data requests while the JavaScript downloads. -->
+    <link rel="preload" as="fetch" href="/api/stats" crossorigin />
+    <link rel="preload" as="fetch" href="/api/globe" crossorigin />
     <link rel="preload" as="image" href="/backdrop.webp" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"><div class="boot"><img src="/logo-light.svg" alt="GreenOrb" width="144" height="40" /></div></div>
     <script type="module" src="/src/main.jsx"></script>
-    <script>
-      // v3 registered a service worker that cached stale bundles; remove it for returning visitors.
-      if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
-    </script>
   </body>
 </html>

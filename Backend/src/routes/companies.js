@@ -117,6 +117,9 @@ export function companiesRouter({ db, config }) {
                 m.boundary, m.page, m.quote, m.method, m.confidence, m.grounded, m.status, m.report_id
            FROM esg.metrics m
           WHERE m.company_id = $1 AND m.status <> 'rejected'
+            -- Years after the report's own year are targets, not results (see migration 005).
+            AND m.fiscal_year <= LEAST(coalesce((SELECT r.fiscal_year FROM esg.reports r WHERE r.id = m.report_id), 9999),
+                                       EXTRACT(YEAR FROM now())::int)
             AND (m.is_primary OR (m.value IS NULL AND NOT EXISTS (
                   SELECT 1 FROM esg.metrics p WHERE p.company_id = m.company_id AND p.metric = m.metric
                      AND p.fiscal_year = m.fiscal_year AND p.is_primary)))

@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import Globe from 'react-globe.gl';
-import { MeshPhongMaterial } from 'three';
 import { ArrowUpRight, FileCheck2, Building2, Link2, ShieldCheck, X } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Empty, ErrorNotice, Skel } from '../components/ui.jsx';
 import { fmtCompact, timeAgo } from '../format.js';
+import { C, placeStyle } from '../components/places.js';
 
-const C = { lime: '#c6f36b', amber: '#f2b54d', red: '#f27466', white: '#e9eee6', green: '#5fbf73' };
+
+// three.js and the globe are ~2 MB of JavaScript: load them after the overview has painted.
+const Earth = lazy(() => import('../components/Earth.jsx'));
 
 const LAYERS = [
   { id: 'flags', label: 'Flags' },
@@ -46,137 +47,12 @@ function buildPlaces(points) {
   });
 }
 
-function placeStyle(p, layer, maxTotal) {
-  if (layer === 'flags') {
-    const c = p.material > 0 ? C.red : p.open > 0 ? C.amber : C.lime;
-    return { color: c, value: p.open ? `${p.open} flag${p.open === 1 ? '' : 's'}` : 'no flags' };
-  }
-  if (layer === 'disclosure') {
-    const c = p.score == null ? C.white : p.score >= 70 ? C.lime : p.score >= 40 ? C.amber : C.red;
-    return { color: c, value: p.score == null ? 'no score' : `${p.score}/100` };
-  }
-  const rel = maxTotal ? Math.log10(1 + p.total) / Math.log10(1 + maxTotal) : 0;
-  return { color: C.white, value: `${fmtCompact(p.total)} t`, size: 8 + rel * 10 };
-}
 
 const LEGENDS = {
   flags: [[C.red, 'Medium or high flags'], [C.amber, 'Low flags only'], [C.lime, 'No open flags']],
   disclosure: [[C.lime, '70 and above'], [C.amber, '40 to 69'], [C.red, 'Below 40']],
   emissions: [[C.white, 'Marker size shows Scope 1 + 2']],
 };
-
-/* ── Globe ─────────────────────────────────────────────────────────── */
-function Earth({ places, layer, selected, onSelect }) {
-  const wrap = useRef(null);
-  const globe = useRef(null);
-  const [size, setSize] = useState(null);
-  const [ready, setReady] = useState(false);
-  const maxTotal = Math.max(0, ...places.map((p) => p.total));
-  // Slightly muted, green-leaning earth so the glass panels and markers read on top of it.
-  const material = useMemo(() => new MeshPhongMaterial({ color: '#8da386', shininess: 4 }), []);
-
-  useEffect(() => {
-    const el = wrap.current;
-    const ro = new ResizeObserver(([e]) => setSize({ w: Math.round(e.contentRect.width), h: Math.round(e.contentRect.height) }));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const onReady = useCallback(() => {
-    const g = globe.current;
-    if (!g) return;
-    g.pointOfView({ lat: 24, lng: 60, altitude: 2.05 }, 0);
-    const c = g.controls();
-    c.autoRotate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    c.autoRotateSpeed = 0.28;
-    c.enableDamping = true;
-    c.minDistance = 160;
-    c.maxDistance = 520;
-    setReady(true);
-  }, []);
-
-  useEffect(() => {
-    const g = globe.current;
-    if (!g || !ready) return;
-    const c = g.controls();
-    if (selected) {
-      c.autoRotate = false;
-      g.pointOfView({ lat: selected.lat, lng: selected.lng, altitude: 1.55 }, 900);
-    } else if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      c.autoRotate = true;
-    }
-  }, [selected, ready]);
-
-  // New marker elements whenever the layer or the selection changes (there are only a few dozen).
-  const markers = useMemo(
-    () =>
-      places.map((p) => {
-        const st = placeStyle(p, layer, maxTotal);
-        return { ...p, st, on: selected?.key === p.key, small: p.count < 2 && p.total < maxTotal * 0.02 };
-      }),
-    [places, layer, selected, maxTotal],
-  );
-
-  const makeEl = useCallback(
-    (d) => {
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = `marker${d.on ? ' on' : ''}${d.small && !d.on ? ' small' : ''}`;
-      el.style.setProperty('--c', d.st.color);
-      el.setAttribute('aria-label', `${d.label}: ${d.count} compan${d.count === 1 ? 'y' : 'ies'}, ${d.st.value}`);
-      const dot = document.createElement('span');
-      dot.className = 'marker-dot';
-      if (d.st.size) { dot.style.width = `${d.st.size}px`; dot.style.height = `${d.st.size}px`; }
-      const lab = document.createElement('span');
-      lab.className = 'marker-label';
-      lab.textContent = d.label;
-      const v = document.createElement('span');
-      v.textContent = `  ${d.st.value}`;
-      lab.appendChild(v);
-      el.append(dot, lab);
-      el.style.border = '0';
-      el.style.background = 'none';
-      el.style.padding = '0';
-      el.onclick = (e) => { e.stopPropagation(); onSelect(d.key); };
-      return el;
-    },
-    [onSelect],
-  );
-
-  return (
-    <div className={`home-globe${ready ? ' ready' : ''}`} ref={wrap}>
-      {size && (
-        <Globe
-          ref={globe}
-          width={size.w}
-          height={size.h}
-          backgroundColor="rgba(0,0,0,0)"
-          globeMaterial={material}
-          globeImageUrl="/textures/earth-day.jpg"
-          bumpImageUrl="/textures/earth-topology.png"
-          atmosphereColor="#a8e07c"
-          atmosphereAltitude={0.17}
-          onGlobeReady={onReady}
-          htmlElementsData={markers}
-          htmlLat="lat"
-          htmlLng="lng"
-          htmlAltitude={0.012}
-          htmlElement={makeEl}
-          htmlTransitionDuration={0}
-          htmlElementVisibilityModifier={(el, visible) => { el.style.opacity = visible ? 1 : 0; el.style.pointerEvents = visible ? 'auto' : 'none'; }}
-          ringsData={selected ? [selected] : []}
-          ringLat="lat"
-          ringLng="lng"
-          ringColor={() => (t) => `rgba(198,243,107,${1 - t})`}
-          ringMaxRadius={4.5}
-          ringPropagationSpeed={2.2}
-          ringRepeatPeriod={1100}
-          onGlobeClick={() => onSelect(null)}
-        />
-      )}
-    </div>
-  );
-}
 
 /* ── Place card ────────────────────────────────────────────────────── */
 function PlaceCard({ place, layer, onClose }) {
@@ -326,7 +202,7 @@ function Overview({ stats, points, delay }) {
 }
 
 function ReviewCard({ delay }) {
-  const { data } = useApi('/flags?status=all&limit=1', { poll: 60000 });
+  const { data } = useApi('/flags?status=all&limit=1', { poll: 60000, cache: true });
   const sev = data?.open_by_severity || {};
   const open = Object.values(sev).reduce((a, n) => a + n, 0);
   const all = data?.total || 0;
@@ -501,8 +377,8 @@ function SectorChart({ points, delay }) {
 /* ── Page ──────────────────────────────────────────────────────────── */
 export default function Home() {
   useCrumbs([{ label: 'Overview' }]);
-  const globe = useApi('/globe');
-  const stats = useApi('/stats', { poll: 60000 });
+  const globe = useApi('/globe', { cache: true });
+  const stats = useApi('/stats', { poll: 60000, cache: true });
   const [layer, setLayer] = useState('flags');
   const [selKey, setSelKey] = useState(null);
   const points = globe.data?.points || [];
@@ -514,7 +390,9 @@ export default function Home() {
   return (
     <div className="home">
       <h1 className="sr-only">Overview</h1>
-      <Earth places={places} layer={layer} selected={selected} onSelect={onSelect} />
+      <Suspense fallback={<div className="home-globe placeholder" aria-hidden />}>
+        <Earth places={places} layer={layer} selected={selected} onSelect={onSelect} />
+      </Suspense>
 
       <div className="map-legend" aria-label="Map legend">
         {LEGENDS[layer].map(([c, t]) => <span key={t}><span className="status-dot" style={{ background: c }} />{t}</span>)}
@@ -528,6 +406,9 @@ export default function Home() {
       {selected && <PlaceCard place={selected} layer={layer} onClose={() => setSelKey(null)} />}
 
       <aside className="home-side">
+        {(globe.stale || stats.stale) && !(globe.error || stats.error) && (
+          <p className="small muted stale-note" role="status">Showing figures from your last visit. Updating…</p>
+        )}
         {(globe.error || stats.error) && <ErrorNotice error={globe.error || stats.error} onRetry={() => { globe.reload(); stats.reload(); }} />}
         {empty ? (
           <section className="panel reveal">
