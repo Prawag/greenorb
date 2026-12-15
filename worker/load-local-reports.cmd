@@ -29,6 +29,9 @@ echo Press Ctrl+C to stop. Run this file again to continue where it stopped.
 echo.
 ".venv\Scripts\python.exe" -m greenorb_worker bulk ..\Backend\downloaded_reports --workers 3 --batch 12 --retry-empty --harvest 100 --db-limit-mb 470 %*
 echo.
+echo Recording where each PDF came from and what each company sells (products table)...
+".venv\Scripts\python.exe" -m greenorb_worker provenance ..\Backend\downloaded_reports --urls
+echo.
 echo Finished. You can close this window.
 pause
 exit /b 0

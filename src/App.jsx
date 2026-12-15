@@ -14,6 +14,7 @@ const Ingest = lazy(() => import('./pages/Ingest.jsx'));
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 const Evidence = lazy(() => import('./pages/Evidence.jsx'));
 const Updates = lazy(() => import('./pages/Updates.jsx'));
+const Products = lazy(() => import('./pages/Products.jsx'));
 
 export default function App() {
   return (
@@ -29,6 +30,7 @@ export default function App() {
             <Route path="/review" element={<Review />} />
             <Route path="/ingest" element={<Ingest />} />
             <Route path="/updates" element={<Updates />} />
+            <Route path="/products" element={<Products />} />
             <Route path="/globe" element={<Navigate to="/" replace />} />
             <Route path="*" element={<NotFound />} />
           </Routes>

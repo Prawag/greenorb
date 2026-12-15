@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowUp } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download } from 'lucide-react';
+import { readUrl } from '../api.js';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Assurance, Empty, ErrorNotice, PageHead, Pager, Panel, SkelRows } from '../components/ui.jsx';
@@ -49,6 +50,7 @@ export default function Directory() {
   if (country) qs.set('country', country);
   qs.set('has_data', hasData);
   const { data, error, loading, reload } = useApi(`/companies?${qs}`);
+  const exportQs = new URLSearchParams([...qs].filter(([k]) => !['page', 'limit'].includes(k)));
   const facets = useApi('/companies/facets').data;
 
   const dir = (key) => order || (key === 'name' ? 'asc' : 'desc');
@@ -57,7 +59,10 @@ export default function Directory() {
 
   return (
     <div className="content">
-      <PageHead title="Companies">
+      <PageHead
+        title="Companies"
+        actions={<a className="btn" href={readUrl(`/companies/export.csv?${exportQs}`)} download><Download aria-hidden /> Download CSV</a>}
+      >
         Latest reported figures per company. Emissions are in tonnes of CO₂-equivalent; open a company to see the source page for each figure.
       </PageHead>
       <ErrorNotice error={error} onRetry={reload} />

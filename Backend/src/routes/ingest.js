@@ -5,6 +5,7 @@ import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { HttpError, idParam, isAdmin, nameKey, notFound, pageQuery, parse, slugify } from '../http.js';
+import { redactPaths } from '../redact.js';
 import { canonicalCountryName } from '../countries.js';
 import { enqueueReport } from './reports.js';
 
@@ -164,7 +165,7 @@ export function ingestRouter({ db, config }) {
   return r;
 }
 
-export function jobsRouter({ db }) {
+export function jobsRouter({ db, config }) {
   const r = Router();
 
   r.get('/', async (req, res) => {
@@ -179,7 +180,8 @@ export function jobsRouter({ db }) {
     );
     const total = rows[0]?.total ?? 0;
     const worker = await db.one(`SELECT max(coalesce(locked_at, finished_at)) AS last_claim FROM esg.jobs WHERE attempts > 0`);
-    res.json({ data: rows.map(({ total: _t, ...x }) => x), total, page: q.page, limit: q.limit, worker_last_seen: worker?.last_claim || null });
+    const data = rows.map(({ total: _t, ...x }) => x);
+    res.json({ data: isAdmin(req, config) ? data : redactPaths(data), total, page: q.page, limit: q.limit, worker_last_seen: worker?.last_claim || null });
   });
 
   r.get('/:id', async (req, res) => {
@@ -193,7 +195,7 @@ export function jobsRouter({ db }) {
       [id],
     );
     if (!job) throw notFound('Job');
-    res.json(job);
+    res.json(isAdmin(req, config) ? job : redactPaths(job));
   });
 
   return r;

@@ -27,6 +27,10 @@ from .config import Settings
 from .llm import LLMClient
 from .pipeline import analyse, process_job
 from .screen import screen_pdf
+from . import provenance as prov
+from .fetch import FetchError, fetch_pdf
+from .pdf import open_document
+from .products import extract_lca, extract_products
 
 log = logging.getLogger("greenorb_worker")
 _stop = False
@@ -352,6 +356,102 @@ def cmd_harvest(settings: Settings, seed_paths: list[str], count: int) -> int:
     return 0
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _record_extras(conn, settings: Settings, report: dict, data: bytes, **source) -> int:
+    """Read provenance, products and the LCA answer from one PDF and store them on its report."""
+    doc = open_document(data, max_pages=settings.max_pages, ocr_pages=0)
+    products = extract_products(doc)
+    record = prov.build(data=data, metadata=doc.metadata, page_count=doc.page_count, report=report, **source)
+    with conn.transaction():
+        n = db.save_extras(conn, report_id=report["id"], company_id=report["company_id"], fiscal_year=report["fiscal_year"],
+                           products=products, lca=extract_lca(doc), provenance=record)
+    return n
+
+
+def cmd_provenance(settings: Settings, folder: str | None, urls: bool, limit: int | None, force: bool) -> int:
+    """Backfill provenance, products and LCA answers for reports processed before they were recorded."""
+    conn = db.connect(settings.database_url)
+    if not db.has_schema(conn, "provenance"):
+        log.error("This database doesn't have migration 006 yet. Deploy the API (it migrates on start), then run this again.")
+        return 1
+    todo = conn.execute(
+        """SELECT r.id, r.company_id, r.fiscal_year, r.file_sha256, r.file_size, r.source_url, r.source_type, r.file_name, r.created_at,
+                  (rf.report_id IS NOT NULL) AS has_file
+             FROM esg.reports r LEFT JOIN esg.report_files rf ON rf.report_id = r.id
+            WHERE r.status = 'processed' AND (%s OR r.provenance IS NULL)
+            ORDER BY r.id""",
+        (force,),
+    ).fetchall()
+    log.info("Provenance: %d processed reports to describe.", len(todo))
+    done = products = failed = 0
+
+    def record(report: dict, data: bytes, **source) -> None:
+        nonlocal done, products, failed
+        try:
+            products += _record_extras(conn, settings, report, data, **source)
+            done += 1
+        except Exception as exc:  # one unreadable file must not stop the run
+            failed += 1
+            log.warning("report #%s: %s", report["id"], exc)
+        if done and done % 25 == 0:
+            log.info("Provenance: %d described, %d product lines so far.", done, products)
+
+    pending = {r["id"]: r for r in todo}
+    # 1. Files in a local archive folder, matched by fingerprint (sizes first, so most files aren't hashed).
+    if folder:
+        by_size: dict[int, list[dict]] = {}
+        for r in pending.values():
+            if r["file_sha256"] and r["file_size"]:
+                by_size.setdefault(int(r["file_size"]), []).append(r)
+        for path in sorted(Path(folder).rglob("*.pdf")):
+            if limit and done >= limit:
+                break
+            try:
+                cands = by_size.get(path.stat().st_size)
+            except OSError:
+                continue
+            if not cands:
+                continue
+            sha = _file_sha256(path)
+            hit = next((r for r in cands if r["file_sha256"] == sha and r["id"] in pending), None)
+            if hit:
+                record(hit, path.read_bytes(), local_path=str(path))
+                pending.pop(hit["id"], None)
+    # 2. Uploads whose PDF is stored in the database.
+    for r in [r for r in pending.values() if r["has_file"]]:
+        if limit and done >= limit:
+            break
+        data = db.load_file(conn, r["id"])
+        if data:
+            record(r, data, source_url=r["source_url"] if r["source_type"] == "url" else None)
+            pending.pop(r["id"], None)
+    # 3. Public links: download again to read the file and the server's headers.
+    if urls:
+        for r in [r for r in pending.values() if r["source_url"]]:
+            if limit and done >= limit:
+                break
+            info: dict = {}
+            try:
+                data, final = fetch_pdf(r["source_url"], max_mb=settings.max_download_mb, timeout_s=settings.download_timeout_s, info=info)
+            except Exception as exc:  # noqa: BLE001 - a dead link is reported, not fatal
+                failed += 1
+                log.warning("report #%s: %s", r["id"], exc)
+                continue
+            record(r, data, source_url=r["source_url"], final_url=final, http=prov.http_info(info.get("headers")))
+            pending.pop(r["id"], None)
+    conn.close()
+    log.info("Provenance: %d reports described, %d product lines, %d failed, %d left without a readable file.",
+             done, products, failed, len(pending))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="greenorb_worker", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -384,6 +484,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
     b.add_argument("--db-limit-mb", type=float, default=float(os.environ.get("DB_LIMIT_MB", 0) or 0),
                    help="stop before the database grows past this size (free Neon: use 470)")
+    pv = sub.add_parser("provenance", help="record where each processed PDF came from, its products table and LCA answer")
+    pv.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
+    pv.add_argument("--urls", action="store_true", help="also download linked reports again to read them")
+    pv.add_argument("--limit", type=int, default=None)
+    pv.add_argument("--force", action="store_true", help="redo reports that already have provenance")
     args = parser.parse_args(argv)
 
     handlers: list[logging.Handler] = [logging.StreamHandler()]
@@ -406,6 +511,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "provenance":
+        return cmd_provenance(settings, args.folder, args.urls, args.limit, args.force)
     if args.cmd == "bulk":
         return cmd_bulk(settings, args.folder, args.limit, args.store_files, not args.no_process, args.pattern, args.batch,
                         args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest)

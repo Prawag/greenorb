@@ -192,8 +192,41 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
                 "INSERT INTO esg.report_files (report_id, content) VALUES (%s, %s) ON CONFLICT (report_id) DO NOTHING",
                 (report_id, store_file),
             )
+        save_extras(conn, report_id=report_id, company_id=company_id, fiscal_year=result.get("fiscal_year"),
+                    products=result.get("products"), lca=result.get("lca"), provenance=result.get("provenance"))
         conn.execute("SELECT esg.recompute_primary(%s)", (company_id,))
     return {"metrics": len(result["candidates"]), "flags": len(result["flags"]), "chunks": len(result["chunks"])}
+
+
+def has_schema(conn: psycopg.Connection, what: str) -> bool:
+    """True when migration 006 (products, provenance) is on this database. The API applies it on start."""
+    if what == "products":
+        return conn.execute("SELECT to_regclass('esg.products') IS NOT NULL AS ok").fetchone()["ok"]
+    return conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'esg' AND table_name = 'reports' AND column_name = %s) AS ok",
+        (what,),
+    ).fetchone()["ok"]
+
+
+def save_extras(conn: psycopg.Connection, *, report_id: int, company_id: int, fiscal_year: int | None,
+                products=None, lca=None, provenance: dict | None = None) -> int:
+    """Products sold, the LCA answer and the PDF's provenance. Skipped quietly on an older schema."""
+    n = 0
+    if products is not None and has_schema(conn, "products"):
+        conn.execute("DELETE FROM esg.products WHERE report_id = %s", (report_id,))
+        for p in products:
+            conn.execute(
+                """INSERT INTO esg.products (company_id, report_id, fiscal_year, ord, name, nic_code, turnover_pct, raw_pct, page, quote)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (company_id, report_id, fiscal_year, p.ord, p.name, p.nic_code, p.turnover_pct, p.raw_pct, p.page, p.quote),
+            )
+            n += 1
+    if lca is not None and has_schema(conn, "lca"):
+        conn.execute("UPDATE esg.reports SET lca = %s WHERE id = %s",
+                     (Jsonb({"status": lca.status, "page": lca.page, "quote": lca.quote}), report_id))
+    if provenance and has_schema(conn, "provenance"):
+        conn.execute("UPDATE esg.reports SET provenance = %s WHERE id = %s", (Jsonb(provenance), report_id))
+    return n
 
 
 # ── Companies (bulk import of local PDFs) ─────────────────────────────────────
