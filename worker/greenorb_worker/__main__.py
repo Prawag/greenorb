@@ -483,6 +483,107 @@ def cmd_provenance(settings: Settings, folder: str | None, urls: bool, limit: in
     return 0
 
 
+def reread_columns(conn, report: dict, data: bytes, vector: bool) -> int:
+    """Rewrite the stored passages of pages laid out in columns, so evidence and Ask read them column by
+    column instead of line by line across the page. Figures are not touched. Returns pages rewritten."""
+    import pymupdf
+
+    from .chunks import chunk_page
+    from .layout import page_text
+    from .pdf import _clean_block
+
+    vec = "embedding IS NOT NULL" if vector else "false"
+    stored: dict[int, list[dict]] = {}
+    for row in conn.execute(
+        f"SELECT page, ord, content, {vec} AS vec FROM esg.chunks WHERE report_id = %s ORDER BY page, ord", (report["id"],)
+    ).fetchall():
+        stored.setdefault(row["page"], []).append(row)
+    if not stored:
+        return 0
+    changed = 0
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    with doc:
+        for n, old in sorted(stored.items()):
+            if not n or n > doc.page_count or any(o["vec"] for o in old):
+                continue  # pages with embeddings would need new vectors: leave them for a full re-read
+            text, columns = page_text(doc[n - 1])
+            if not columns:
+                continue
+            new = chunk_page(n, _clean_block(text))
+            if not new or [c.content for c in new] == [o["content"] for o in old]:
+                continue
+            with conn.transaction():
+                conn.execute("DELETE FROM esg.chunks WHERE report_id = %s AND page = %s", (report["id"], n))
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        "INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s,%s,%s,%s,%s)",
+                        [(report["id"], report["company_id"], n, c.ord, c.content.replace("\x00", "")) for c in new],
+                    )
+            changed += 1
+    return changed
+
+
+def cmd_retext(settings: Settings, folder: str | None, limit: int | None) -> int:
+    """Re-read the page text of processed reports whose pages are laid out in columns (no LLM, figures unchanged)."""
+    conn = db.connect(settings.database_url)
+    vector = db.has_vector(conn)
+    todo = conn.execute(
+        """SELECT r.id, r.company_id, r.file_sha256, r.file_size, (rf.report_id IS NOT NULL) AS has_file
+             FROM esg.reports r LEFT JOIN esg.report_files rf ON rf.report_id = r.id
+            WHERE r.status = 'processed' AND EXISTS (SELECT 1 FROM esg.chunks c WHERE c.report_id = r.id)
+            ORDER BY r.id"""
+    ).fetchall()
+    log.info("Column layout: checking %d processed reports for pages laid out in columns.", len(todo))
+    pending = {r["id"]: r for r in todo}
+    seen = reports = pages = failed = 0
+
+    def handle(r: dict, data: bytes) -> None:
+        nonlocal seen, reports, pages, failed
+        seen += 1
+        try:
+            n = reread_columns(conn, r, data, vector)
+        except Exception as exc:  # one unreadable file must not stop the run
+            failed += 1
+            log.warning("report #%s: %s", r["id"], exc)
+            return
+        if n:
+            reports += 1
+            pages += n
+        if seen % 50 == 0:
+            log.info("Column layout: %d reports checked, %d pages re-read in %d reports.", seen, pages, reports)
+
+    if folder:
+        by_size: dict[int, list[dict]] = {}
+        for r in pending.values():
+            if r["file_sha256"] and r["file_size"]:
+                by_size.setdefault(int(r["file_size"]), []).append(r)
+        for path in sorted(Path(folder).rglob("*.pdf")):
+            if _stop or (limit and seen >= limit):
+                break
+            try:
+                cands = by_size.get(path.stat().st_size)
+            except OSError:
+                continue
+            if not cands:
+                continue
+            sha = _file_sha256(path)
+            hit = next((r for r in cands if r["file_sha256"] == sha and r["id"] in pending), None)
+            if hit:
+                handle(hit, path.read_bytes())
+                pending.pop(hit["id"], None)
+    for r in [r for r in pending.values() if r["has_file"]]:
+        if _stop or (limit and seen >= limit):
+            break
+        data = db.load_file(conn, r["id"])
+        if data:
+            handle(r, data)
+            pending.pop(r["id"], None)
+    conn.close()
+    log.info("Column layout: %d reports checked, %d pages re-read in %d reports, %d failed, %d without a local file.",
+             seen, pages, reports, failed, len(pending))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="greenorb_worker", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -516,6 +617,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
     b.add_argument("--db-limit-mb", type=float, default=float(os.environ.get("DB_LIMIT_MB", 0) or 0),
                    help="stop before the database grows past this size (free Neon: use 470)")
+    rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
+    rt.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
+    rt.add_argument("--limit", type=int, default=None)
     pv = sub.add_parser("provenance", help="record where each processed PDF came from, its products table and LCA answer")
     pv.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
     pv.add_argument("--urls", action="store_true", help="also download linked reports again to read them")
@@ -543,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "retext":
+        return cmd_retext(settings, args.folder, args.limit)
     if args.cmd == "provenance":
         return cmd_provenance(settings, args.folder, args.urls, args.limit, args.force)
     if args.cmd == "bulk":

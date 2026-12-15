@@ -130,6 +130,7 @@ python -m greenorb_worker bulk ./pdfs --no-process    # only queue them
 python -m greenorb_worker harvest --count 20          # queue public reports listed in worker/seeds/*.csv
 python -m greenorb_worker drain --harvest 8           # top up from the seed lists, process the queue, exit
 python -m greenorb_worker provenance ../Backend/downloaded_reports --urls   # backfill provenance + products for older reports
+python -m greenorb_worker retext ../Backend/downloaded_reports       # re-read stored text of pages laid out in columns (no LLM)
 ```
 
 **Products and provenance.** Every report now records:
