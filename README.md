@@ -130,6 +130,7 @@ python -m greenorb_worker bulk ./pdfs --no-process    # only queue them
 python -m greenorb_worker harvest --count 20          # queue public reports listed in worker/seeds/*.csv
 python -m greenorb_worker drain --harvest 8           # top up from the seed lists, process the queue, exit
 python -m greenorb_worker provenance ../Backend/downloaded_reports --urls   # backfill provenance + products for older reports
+python -m greenorb_worker retext ../Backend/downloaded_reports       # re-read stored text of pages laid out in columns (no LLM)
 ```
 
 **Products and provenance.** Every report now records:
@@ -215,8 +216,8 @@ PDFs (`bulk`) to replace them with cited values.
 | `PUBLIC_INGEST` | API | `false` | Allow anyone to submit reports (rate-limited to `INGEST_RATE_LIMIT_PER_HOUR`). |
 | `ALLOWED_ORIGINS` | API | — | Comma-separated browser origins (e.g. your Vercel URL). localhost is allowed in dev. |
 | `LLM_PROVIDERS` | API, worker | `groq,gemini,openai,ollama` | Order of fallback. Only providers with a key/URL are used. |
-| `GROQ_API_KEY`, `GROQ_MODEL` | API, worker | `llama-3.3-70b-versatile` | |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | API, worker | `gemini-2.5-flash` | Uses Gemini's OpenAI-compatible endpoint. |
+| `GROQ_API_KEY`, `GROQ_MODEL` | API, worker | `openai/gpt-oss-120b` | If a model is retired, the API and worker move to the next one in their fallback list. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | API, worker | `gemini-3.8-flash` | Uses Gemini's OpenAI-compatible endpoint; falls back to other Flash models when busy. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` | API, worker | `gpt-4o-mini` | Any OpenAI-compatible server works. |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | API, worker | `llama3.1:8b` | Fully local option. |
 | `EMBEDDINGS_PROVIDER` | API, worker | `auto` | `gemini` / `openai` / `ollama` / `none`. On the worker `auto` means `none` (vectors are opt-in to save space). **Must match** on API and worker (768-dim). |

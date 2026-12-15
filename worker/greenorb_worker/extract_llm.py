@@ -75,7 +75,8 @@ def choose_pages(doc: Document, missing_families: set[str], *, ghg_pages: int = 
 
 
 def _page_block(page: Page, limit: int) -> str:
-    body = page.table_text() if page.rows else page.text
+    # Rows run across the whole page, which mixes the two columns of a two-column page; read those in column order.
+    body = page.text if page.columns or not page.rows else page.table_text()
     return f"=== PAGE {page.number} ===\n{body[:limit]}"
 
 

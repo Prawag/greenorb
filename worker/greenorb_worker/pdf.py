@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
+from .layout import page_text
+
 pymupdf.TOOLS.mupdf_display_errors(False)
 log = logging.getLogger(__name__)
 
@@ -50,6 +52,7 @@ class Page:
     width: float = 0.0
     scanned: bool = False
     ocr: bool = False
+    columns: bool = False  # read column by column (see layout.py)
 
     def table_text(self, max_chars: int | None = None) -> str:
         out = "\n".join(r.as_table_line() for r in self.rows)
@@ -140,10 +143,11 @@ def open_document(data: bytes, *, max_pages: int = 400, ocr_pages: int = 15) -> 
         for i, pg in enumerate(doc):
             if i >= max_pages:
                 break
-            text = pg.get_text("text", sort=True) or ""
+            text, columns = page_text(pg)
             words = pg.get_text("words", sort=False) or []
             scanned = len(text.strip()) < 40 and len(pg.get_images()) > 0
-            page = Page(number=i + 1, text=_clean_block(text), rows=build_rows(list(words), pg.rect.width), width=pg.rect.width, scanned=scanned)
+            page = Page(number=i + 1, text=_clean_block(text), rows=build_rows(list(words), pg.rect.width), width=pg.rect.width,
+                        scanned=scanned, columns=columns)
             if scanned and ocr_budget > 0:
                 ocr_text = _ocr_page(pg)
                 if ocr_text and len(ocr_text.strip()) > 40:
@@ -151,6 +155,7 @@ def open_document(data: bytes, *, max_pages: int = 400, ocr_pages: int = 15) -> 
                     page.text = _clean_block(ocr_text)
                     page.rows = [Row(y=float(j), cells=[Cell(0, 0, _clean(line))]) for j, line in enumerate(ocr_text.splitlines()) if line.strip()]
                     page.ocr = True
+                    page.columns = False
             pages.append(page)
         return Document(pages=pages, page_count=doc.page_count, metadata=dict(doc.metadata or {}))
     finally:

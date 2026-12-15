@@ -32,6 +32,9 @@ echo.
 echo Recording where each PDF came from and what each company sells (products table)...
 ".venv\Scripts\python.exe" -m greenorb_worker provenance ..\Backend\downloaded_reports --urls
 echo.
+echo Re-reading pages laid out in two columns, so evidence reads column by column...
+".venv\Scripts\python.exe" -m greenorb_worker retext ..\Backend\downloaded_reports
+echo.
 echo Finished. You can close this window.
 pause
 exit /b 0
