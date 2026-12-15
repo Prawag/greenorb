@@ -28,7 +28,7 @@ jobs:
           if [ -z "$DATABASE_URL" ]; then echo "DATABASE_URL secret not set; nothing to do."; echo "skip=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v7
         if: steps.cfg.outputs.skip != 'true'
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         if: steps.cfg.outputs.skip != 'true'
         with:
           python-version: "3.12"
@@ -40,3 +40,7 @@ jobs:
       - if: steps.cfg.outputs.skip != 'true'
         working-directory: worker
         run: python -m greenorb_worker drain --max-jobs 25 --harvest ${{ vars.HARVEST_PER_RUN || 8 }}
+      - if: steps.cfg.outputs.skip != 'true'
+        working-directory: worker
+        # Fill in provenance and products for linked reports read before these were recorded.
+        run: python -m greenorb_worker provenance --urls --limit 15

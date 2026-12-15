@@ -17,6 +17,8 @@ from .llm import LLMClient
 from .metrics import METRICS
 from .numbers import detect_locale, detect_report_year
 from .pdf import open_document
+from .products import extract_lca, extract_products
+from . import provenance as prov
 from .select import merge
 from .signals import detect_assurance, detect_claims, detect_frameworks
 from .tables import extract_page
@@ -89,6 +91,11 @@ def analyse(
         ys = [c.fiscal_year for c in candidates if c.status != "rejected"]
         year = max(ys) if ys else None
 
+    products = extract_products(doc)
+    lca = extract_lca(doc)
+    if products:
+        progress("extract", f"Products and services: {len(products)} lines from page {products[0].page}", 70)
+
     progress("validate", "Checking assurance, targets and consistency", 72)
     assurance = detect_assurance(doc)
     claims = detect_claims(doc)
@@ -145,6 +152,9 @@ def analyse(
         "stats": stats,
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": len(data),
+        "products": products,
+        "lca": lca,
+        "pdf_metadata": dict(doc.metadata or {}),
     }
 
 
@@ -166,6 +176,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         data = db.load_file(conn, report_id)
         store_file = None
         final_url = None
+        fetch_info: dict = {}
         local_path = (job.get("payload") or {}).get("local_path")
         if data is None and local_path:
             try:
@@ -178,7 +189,8 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
                 raise PermanentError("Nothing to process: no uploaded file and no source URL.")
             progress("fetch", f"Downloading {report['source_url']}", 8)
             try:
-                data, final_url = fetch_pdf(report["source_url"], max_mb=settings.max_download_mb, timeout_s=settings.download_timeout_s)
+                data, final_url = fetch_pdf(report["source_url"], max_mb=settings.max_download_mb, timeout_s=settings.download_timeout_s,
+                                            info=fetch_info)
             except FetchError as exc:
                 raise PermanentError(str(exc)) from exc
             progress("fetch", f"Downloaded {len(data) / 1_048_576:.1f} MB", 12)
@@ -189,6 +201,11 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             history=db.history(conn, report["company_id"], report_id), progress=progress,
         )
         result["final_url"] = final_url if final_url and final_url != report.get("source_url") else None
+        result["provenance"] = prov.build(
+            data=data, metadata=result["pdf_metadata"], page_count=result["page_count"], report=report,
+            source_url=None if local_path else report.get("source_url"), final_url=final_url,
+            http=prov.http_info(fetch_info.get("headers")), local_path=local_path,
+        )
         progress("store", "Saving metrics, flags and passages", 92)
         counts = db.save_results(conn, report=report, result=result, store_file=store_file)
         kept = result["stats"]["metrics_kept"]

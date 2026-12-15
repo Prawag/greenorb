@@ -91,10 +91,54 @@ export function companiesRouter({ db, config }) {
     res.json(rows);
   });
 
+  // The directory as a spreadsheet: same filters as the list, every matching company.
+  r.get('/export.csv', async (req, res) => {
+    const q = parse(listQuery.omit({ page: true, limit: true }), req.query);
+    const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
+    const rows = await db.query(
+      `SELECT c.name, c.slug, c.ticker, c.sector, c.country, s.latest_year,
+              s.scope1, s.scope2, s.scope3, s.scope12, s.energy_mwh, s.water_m3, s.waste_t,
+              s.disclosure_score, s.assurance_level, s.open_flags, s.open_material_flags, s.report_count,
+              (SELECT string_agg(p.name, ' | ' ORDER BY p.ord) FROM esg.products p
+                WHERE p.report_id = (SELECT report_id FROM esg.products WHERE company_id = c.id
+                                      ORDER BY fiscal_year DESC NULLS LAST, report_id DESC LIMIT 1)) AS products
+         FROM esg.companies c
+         JOIN esg.company_summary s ON s.company_id = c.id
+        WHERE ($1::text IS NULL OR c.name ILIKE '%' || $1 || '%' OR c.ticker ILIKE $1)
+          AND ($2::text IS NULL OR c.sector = $2)
+          AND ($3::text IS NULL OR c.country = $3)
+          AND ($4::boolean IS NULL OR (s.latest_year IS NOT NULL) = $4)
+        ORDER BY ${SORTS[q.sort]} ${order} NULLS LAST, c.name ASC
+        LIMIT 10000`,
+      [
+        q.q ? likeEscape(q.q) : null,
+        q.sector || null,
+        q.country || null,
+        q.has_data === 'all' ? null : q.has_data !== 'false',
+      ],
+    );
+    // Links point at the web app (the first https origin allowed to call this API).
+    const web = config.ALLOWED_ORIGINS.find((o) => o.startsWith('https://')) || '';
+    const cols = [
+      ['Company', (r) => r.name], ['Ticker', (r) => r.ticker], ['Sector', (r) => r.sector], ['Country', (r) => r.country],
+      ['Latest year', (r) => r.latest_year], ['Scope 1 (tCO2e)', (r) => r.scope1], ['Scope 2 (tCO2e)', (r) => r.scope2],
+      ['Scope 3 (tCO2e)', (r) => r.scope3], ['Scope 1+2 (tCO2e)', (r) => r.scope12], ['Energy (MWh)', (r) => r.energy_mwh],
+      ['Water (m3)', (r) => r.water_m3], ['Waste (t)', (r) => r.waste_t], ['Disclosure score', (r) => r.disclosure_score],
+      ['Assurance', (r) => r.assurance_level], ['Open flags', (r) => r.open_flags], ['Medium or high flags', (r) => r.open_material_flags],
+      ['Reports', (r) => r.report_count], ['Products and services', (r) => r.products],
+      ['GreenOrb page', (r) => `${web}/companies/${r.slug}`],
+    ];
+    const lines = [cols.map(([h]) => csvCell(h)).join(',')];
+    for (const row of rows) lines.push(cols.map(([, get]) => csvCell(get(row))).join(','));
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="greenorb-companies-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send('\uFEFF' + lines.join('\r\n') + '\r\n');
+  });
+
   r.get('/:slug', async (req, res) => {
     const company = await findCompany(db, req.params.slug);
     if (!company) throw notFound('Company');
-    const [summary, reports, flags, series] = await Promise.all([
+    const [summary, reports, flags, series, products, lca] = await Promise.all([
       db.one(`SELECT * FROM esg.company_summary WHERE company_id = $1`, [company.id]),
       db.query(
         `SELECT id, title, file_name, fiscal_year, period_label, source_type, source_url, status, assurance_level,
@@ -126,12 +170,26 @@ export function companiesRouter({ db, config }) {
           ORDER BY m.metric, m.fiscal_year, m.id`,
         [company.id],
       ),
+      // Products and services from the latest report that lists them (BRSR Section A).
+      db.query(
+        `SELECT p.name, p.nic_code, p.turnover_pct, p.raw_pct, p.page, p.report_id, p.fiscal_year
+           FROM esg.products p
+          WHERE p.report_id = (SELECT report_id FROM esg.products WHERE company_id = $1
+                                ORDER BY fiscal_year DESC NULLS LAST, report_id DESC LIMIT 1)
+          ORDER BY p.ord`,
+        [company.id],
+      ),
+      db.one(
+        `SELECT id AS report_id, fiscal_year, lca FROM esg.reports
+          WHERE company_id = $1 AND lca IS NOT NULL ORDER BY fiscal_year DESC NULLS LAST, id DESC LIMIT 1`,
+        [company.id],
+      ),
     ]);
     const metrics = {};
     for (const row of series) {
       (metrics[row.metric] ||= { key: row.metric, ...METRICS[row.metric], points: [] }).points.push(row);
     }
-    res.json({ company, summary, reports, flags, metrics: Object.values(metrics) });
+    res.json({ company, summary, reports, flags, metrics: Object.values(metrics), products, lca: lca ? { report_id: lca.report_id, fiscal_year: lca.fiscal_year, ...lca.lca } : null });
   });
 
   const companyBody = z.object({
@@ -207,6 +265,49 @@ export function globeRouter({ db }) {
       points.push({ ...row, lat, lng, location_precision: precision });
     }
     res.json({ points, unplaced: rows.length - points.length });
+  });
+  return r;
+}
+
+/** CSV cell: quoted when needed; text that a spreadsheet would run as a formula is neutralised. */
+export function csvCell(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';
+  let s = String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function productsRouter({ db }) {
+  const r = Router();
+  // Who sells what: product and service lines from each company's latest BRSR.
+  r.get('/', async (req, res) => {
+    const q = parse(
+      z.object({
+        q: z.string().trim().max(120).optional(),
+        nic: z.string().trim().regex(/^\d{1,5}$/).optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+      }),
+      req.query,
+    );
+    if (!q.q && !q.nic) throw new HttpError(400, 'Search by product name (q) or NIC code prefix (nic).');
+    const rows = await db.query(
+      `WITH latest AS (
+         SELECT DISTINCT ON (company_id) company_id, report_id
+           FROM esg.products ORDER BY company_id, fiscal_year DESC NULLS LAST, report_id DESC
+       )
+       SELECT p.name, p.nic_code, p.turnover_pct, p.page, p.report_id, p.fiscal_year,
+              c.slug AS company_slug, c.name AS company_name, c.sector, c.country
+         FROM esg.products p
+         JOIN latest l ON l.report_id = p.report_id
+         JOIN esg.companies c ON c.id = p.company_id
+        WHERE ($1::text IS NULL OR p.name ILIKE '%' || $1 || '%')
+          AND ($2::text IS NULL OR p.nic_code LIKE $2 || '%')
+        ORDER BY p.turnover_pct DESC NULLS LAST, c.name
+        LIMIT $3`,
+      [q.q ? likeEscape(q.q) : null, q.nic || null, q.limit],
+    );
+    res.json({ data: rows });
   });
   return r;
 }

@@ -129,7 +129,27 @@ python -m greenorb_worker bulk ../Backend/downloaded_reports --retry-empty   # r
 python -m greenorb_worker bulk ./pdfs --no-process    # only queue them
 python -m greenorb_worker harvest --count 20          # queue public reports listed in worker/seeds/*.csv
 python -m greenorb_worker drain --harvest 8           # top up from the seed lists, process the queue, exit
+python -m greenorb_worker provenance ../Backend/downloaded_reports --urls   # backfill provenance + products for older reports
 ```
+
+**Products and provenance.** Every report now records:
+
+- *What the company sells*: the BRSR Section A table "Products/Services sold by the entity", one row
+  per line with its NIC code, share of turnover and page (`esg.products`). It's shown on company and
+  report pages and searchable at `/products`.
+- *Life-cycle assessment*: the report's answer to BRSR Principle 2's LCA question (`reports.lca`):
+  conducted, planned, not conducted or unclear, with the quote and page.
+- *Where the PDF came from* (`reports.provenance`):
+  - the web address, any redirect, and the server's `Last-Modified`/`ETag` for linked reports;
+  - the file name for uploads and archive files;
+  - the PDF's own title, creator/producer software, created and edited dates, pages and encryption;
+  - its SHA-256.
+
+  The PDF's author field and local folder paths are never shown publicly.
+
+Reports read before this existed are filled in by `provenance`. It matches archive files by size and
+SHA-256, re-downloads linked reports with `--urls`, and is resumable. `load-local-reports.cmd` runs it
+after loading, and the scheduled GitHub job fills in 15 linked reports per run.
 
 On Windows, double-click `worker\load-local-reports.cmd` to read everything in `Backend\downloaded_reports`.
 It creates `worker\.venv` on first run, uses `worker\.env` for the database and LLM keys, reads with three
@@ -258,6 +278,8 @@ with 1 GB+ RAM. The web app, API, worker and Postgres all run there.
 | GET | `/jobs`, `/jobs/:id` | – | Queue status, progress and logs |
 | POST | `/ask` | – | `{company, question, report_id?}` → answer + cited passages (rate-limited) |
 | GET | `/globe` | – | Companies with known locations (exact or country-level) |
+| GET | `/companies/export.csv?q&sector&country&has_data&sort&order` | – | The directory as a spreadsheet (formula-safe CSV) |
+| GET | `/products?q=&nic=` | – | Who sells what: product and service lines from each company's latest BRSR |
 
 \* or anyone, when `PUBLIC_INGEST=true`. Reviewer requests send `Authorization: Bearer <ADMIN_TOKEN>`.
 Every reviewer action is recorded in `esg.audit_log`.

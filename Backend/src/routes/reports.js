@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { HttpError, idParam, notFound, pageQuery, parse, requireAdmin } from '../http.js';
+import { HttpError, idParam, isAdmin, notFound, pageQuery, parse, requireAdmin } from '../http.js';
+import { publicProvenance, redactPaths } from '../redact.js';
 import { METRICS } from '../metrics.js';
 
 export async function enqueueReport(q, { reportId, companyId, reason }) {
@@ -72,7 +73,9 @@ export function reportsRouter({ db, config }) {
       [id],
     );
     if (!report) throw notFound('Report');
-    const [metrics, flags, job] = await Promise.all([
+    const reviewer = isAdmin(req, config);
+    report.provenance = publicProvenance(report.provenance, reviewer);
+    const [metrics, flags, job, products] = await Promise.all([
       db.query(
         `SELECT id, metric, fiscal_year, period_label, value, unit, raw_value, raw_unit, boundary, page, quote,
                 method, confidence, grounded, is_primary, status, notes
@@ -91,12 +94,17 @@ export function reportsRouter({ db, config }) {
            FROM esg.jobs WHERE report_id = $1 ORDER BY id DESC LIMIT 1`,
         [id],
       ),
+      db.query(
+        `SELECT name, nic_code, turnover_pct, raw_pct, page, fiscal_year FROM esg.products WHERE report_id = $1 ORDER BY ord`,
+        [id],
+      ),
     ]);
     res.json({
-      report,
+      report: reviewer ? report : { ...report, error: redactPaths(report.error) },
       metrics: metrics.map((m) => ({ ...m, label: METRICS[m.metric]?.label || m.metric })),
       flags,
-      job,
+      job: reviewer ? job : redactPaths(job),
+      products,
     });
   });
 
