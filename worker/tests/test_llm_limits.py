@@ -164,3 +164,35 @@ def test_retry_after_reads_headers_and_messages():
     assert retry_after({}, "Please try again in 31m12.5s.") == 31 * 60 + 12.5
     assert retry_after({}, "Please retry in 38.2s.") == 38.2
     assert retry_after({}, "no hint") == 0
+
+
+GEMINI_DAILY = [{"error": {"code": 429, "message": "You exceeded your current quota, please check your plan and billing details. "
+                 "For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits. To monitor your "
+                 "current usage, head to: https://ai.dev/rate-limit.", "status": "RESOURCE_EXHAUSTED",
+                 "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{
+                     "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                     "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaValue": "20"}]},
+                     {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "38s"}]}}]
+
+
+def test_gemini_daily_quota_is_recognised_from_deep_in_the_error(monkeypatch):
+    monkeypatch.setattr("greenorb_worker.llm.time.sleep", lambda s: pytest.fail("should not wait for a daily quota"))
+    calls = []
+
+    def handler(req):
+        m = _body(req)["model"]
+        calls.append(m)
+        return httpx.Response(429, json=GEMINI_DAILY) if m == "gemini-3.8-flash" else httpx.Response(200, json=OK)
+
+    s = Settings(database_url="unused", worker_id="t", embeddings_provider="none", llm_providers=["gemini"], gemini_api_key="k")
+    llm = LLMClient(s, http=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert llm.chat_json("s", "u") == ({"ok": True}, "gemini")
+    assert calls == ["gemini-3.8-flash", "gemini-3.6-flash"]
+
+
+def test_retry_delay_field_is_read():
+    import json
+
+    from greenorb_worker.llm import retry_after
+
+    assert retry_after({}, json.dumps(GEMINI_DAILY)) == 38
