@@ -319,7 +319,14 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const found = await request(app).get('/api/products?q=lead');
     expect(found.body.data[0]).toMatchObject({ name: 'Lead', company_slug: 'gravita-test', nic_code: '24203' });
     expect((await request(app).get('/api/products?nic=2420')).body.data).toHaveLength(2);
-    expect((await request(app).get('/api/products')).status).toBe(400);
+    const all = await request(app).get('/api/products');
+    expect(all.status).toBe(200);
+    expect(all.body.totals).toMatchObject({ products: 2, companies: 1 });
+
+    const sm = await request(app).get('/api/sitemap.xml');
+    expect(sm.headers['content-type']).toMatch(/xml/);
+    expect(sm.text).toContain('<loc>https://');
+    expect(sm.text).toContain('/updates</loc>');
   });
 
   it('exports the directory as CSV', async () => {

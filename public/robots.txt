@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /review
+Disallow: /ingest
+
+Sitemap: https://greenorb-gilt.vercel.app/sitemap.xml

@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, ExternalLink, FileText } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
 import { fileUrl } from '../api.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Basis, Empty, ErrorNotice, Figure, Notice, PageHead, Panel, Skel, evidenceHref } from '../components/ui.jsx';
+import { StructuredPage } from '../components/PageText.jsx';
 
 /**
  * Find where a quote sits in the page text. Quotes come from table rows, so cells may be joined by
@@ -80,11 +81,12 @@ export default function Evidence() {
   ]);
 
   const ranges = useMemo(() => locate(data?.text, q), [data?.text, q]);
+  const [raw, setRaw] = useState(false);
   const body = useRef(null);
+  const jump = () => body.current?.querySelector('mark')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   useEffect(() => {
-    const m = body.current?.querySelector('mark');
-    if (m) m.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [ranges]);
+    jump();
+  }, [ranges, raw]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -115,14 +117,27 @@ export default function Evidence() {
 
       <div className="grid grid-main">
         <Panel
-          title={q ? (ranges.length ? 'Quoted text is highlighted' : 'Quoted text') : 'Page text'}
-          hint={q && !ranges.length && data ? 'The exact wording wasn’t found in the text layer, which can happen with tables. The quote is shown below.' : undefined}
+          title={`Page ${page}`}
+          hint={raw ? 'Exactly as extracted from the PDF’s text layer.' : 'Laid out from the PDF’s text layer: headings, paragraphs and table rows.'}
+          action={data?.has_text && (
+            <div className="segmented" role="group" aria-label="View">
+              <button className={!raw ? 'on' : ''} aria-pressed={!raw} onClick={() => setRaw(false)}>Readable</button>
+              <button className={raw ? 'on' : ''} aria-pressed={raw} onClick={() => setRaw(true)}>Original text</button>
+            </div>
+          )}
         >
-          {q && !ranges.length && data && <div className="quote" style={{ marginTop: 0, marginBottom: 14 }}>{q}</div>}
+          {q && data && (
+            <div className={`quote-card${ranges.length ? '' : ' missing'}`}>
+              <div className="small muted">{ranges.length ? 'The figure was read from the highlighted text' : 'The exact wording wasn’t found in the text layer (common with tables). The quote:'}</div>
+              <div className="quote-text">{q.split(/\s*\|\s*/).filter(Boolean).join(' · ')}</div>
+              {ranges.length > 0 && <button type="button" className="btn btn-sm" onClick={jump}>Show it on the page</button>}
+            </div>
+          )}
           <div ref={body}>
             {!data ? <><Skel h={14} /><Skel h={14} style={{ marginTop: 10 }} /><Skel h={14} w="70%" style={{ marginTop: 10 }} /></>
-              : data.has_text ? <Highlighted text={data.text} ranges={ranges} />
-              : <Empty title="No text was kept for this page">It may be an image without a text layer, or the report was read before page text was stored. Read the report again to rebuild it.</Empty>}
+              : !data.has_text ? <Empty title="No text was kept for this page">It may be an image without a text layer, or the report was read before page text was stored. Read the report again to rebuild it.</Empty>
+              : raw ? <Highlighted text={data.text} ranges={ranges} />
+              : <StructuredPage text={data.text} ranges={ranges} />}
           </div>
         </Panel>
 

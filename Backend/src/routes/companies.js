@@ -290,7 +290,7 @@ export function productsRouter({ db }) {
       }),
       req.query,
     );
-    if (!q.q && !q.nic) throw new HttpError(400, 'Search by product name (q) or NIC code prefix (nic).');
+    const browse = !q.q && !q.nic;
     const rows = await db.query(
       `WITH latest AS (
          SELECT DISTINCT ON (company_id) company_id, report_id
@@ -303,11 +303,15 @@ export function productsRouter({ db }) {
          JOIN esg.companies c ON c.id = p.company_id
         WHERE ($1::text IS NULL OR p.name ILIKE '%' || $1 || '%')
           AND ($2::text IS NULL OR p.nic_code LIKE $2 || '%')
-        ORDER BY p.turnover_pct DESC NULLS LAST, c.name
+        ORDER BY ${browse ? 'c.name, p.ord' : 'p.turnover_pct DESC NULLS LAST, c.name'}
         LIMIT $3`,
       [q.q ? likeEscape(q.q) : null, q.nic || null, q.limit],
     );
-    res.json({ data: rows });
+    const totals = await db.one(
+      `SELECT count(*)::int AS products, count(DISTINCT company_id)::int AS companies FROM esg.products p
+        WHERE p.report_id IN (SELECT DISTINCT ON (company_id) report_id FROM esg.products ORDER BY company_id, fiscal_year DESC NULLS LAST, report_id DESC)`,
+    );
+    res.json({ data: rows, totals });
   });
   return r;
 }

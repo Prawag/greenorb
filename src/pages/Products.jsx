@@ -8,7 +8,7 @@ import { Share } from '../components/Products.jsx';
 const EXAMPLES = ['Steel', 'Cement', 'Air conditioners', 'Pharmaceutical', 'Power', 'Plastic', 'Crude oil', 'Textile'];
 
 export default function Products() {
-  useCrumbs([{ label: 'Products' }]);
+  useCrumbs([{ label: 'Products' }], { title: 'Who sells what: products from BRSR reports', description: 'Search products and services listed in Indian companies’ BRSR reports, with NIC codes and each line’s share of turnover, linked to the source page.' });
   const [params, setParams] = useSearchParams();
   const q = params.get('q') || '';
   const nic = params.get('nic') || '';
@@ -19,11 +19,12 @@ export default function Products() {
     return () => clearTimeout(t);
   }, [search]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const qs = new URLSearchParams({ limit: 100 });
+  const qs = new URLSearchParams({ limit: 150 });
   if (q) qs.set('q', q);
   if (nic) qs.set('nic', nic);
-  const { data, error, loading, reload } = useApi(q.length >= 2 || nic ? `/products?${qs}` : null);
+  const { data, error, loading, reload } = useApi(q.length === 1 ? null : `/products?${qs}`);
   const rows = data?.data || [];
+  const browsing = !q && !nic;
 
   return (
     <div className="content">
@@ -42,18 +43,25 @@ export default function Products() {
             </span>
           )}
           <span className="spacer" />
-          {data && <span className="small muted">{rows.length === 100 ? 'First 100 matches' : `${rows.length} match${rows.length === 1 ? '' : 'es'}`}</span>}
+          {data && (
+            <span className="small muted">
+              {browsing
+                ? `${data.totals?.products?.toLocaleString() ?? rows.length} product lines from ${data.totals?.companies?.toLocaleString() ?? '…'} companies`
+                : rows.length === 150 ? 'First 150 matches' : `${rows.length} match${rows.length === 1 ? '' : 'es'}`}
+            </span>
+          )}
         </div>
-        {!q && !nic ? (
-          <div className="panel-body">
-            <p className="small muted" style={{ marginBottom: 10 }}>Try one of these:</p>
-            <div className="suggest">
+        {browsing && (
+          <div className="panel-body" style={{ paddingBottom: 6 }}>
+            <div className="suggest" style={{ marginTop: 0 }}>
+              <span className="small muted" style={{ alignSelf: 'center', marginRight: 4 }}>Try:</span>
               {EXAMPLES.map((e) => <button key={e} className="btn btn-sm" onClick={() => setParams({ q: e.toLowerCase() })}>{e}</button>)}
             </div>
           </div>
-        ) : loading && !data ? <SkelRows rows={8} /> : rows.length ? (
+        )}
+        {loading && !data ? <SkelRows rows={8} /> : rows.length ? (
           <div className="table-wrap" style={{ opacity: loading ? 0.6 : 1 }}>
-            <table className="table">
+            <table className="table stack-table">
               <thead><tr><th>Product or service</th><th>Company</th><th>NIC code</th><th>Share of turnover</th><th>Source</th></tr></thead>
               <tbody>
                 {rows.map((p, i) => (
@@ -72,8 +80,8 @@ export default function Products() {
             </table>
           </div>
         ) : (
-          <Empty title="No products match">
-            Products come from the BRSR table of what each company sells, so companies without a BRSR aren’t listed yet.
+          <Empty title={browsing ? 'No products read yet' : 'No products match'}>
+            Products come from the BRSR table of what each company sells. They appear as reports are read; companies without a BRSR aren’t listed.
           </Empty>
         )}
       </Panel>

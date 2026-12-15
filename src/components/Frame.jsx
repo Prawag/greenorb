@@ -5,17 +5,18 @@ import { Logo } from './Logo.jsx';
 import { useApi } from '../hooks/useApi.js';
 import { ReviewerButton } from './Reviewer.jsx';
 import { timeAgo } from '../format.js';
+import { setPageMeta } from '../site.js';
 
 const CrumbCtx = createContext({ set: () => {} });
 
 /** Pages declare their breadcrumb trail: useCrumbs([{ to: '/companies', label: 'Companies' }, { label: 'Tata Steel' }]) */
-export function useCrumbs(crumbs) {
+export function useCrumbs(crumbs, meta = {}) {
   const { set } = useContext(CrumbCtx);
-  const key = JSON.stringify(crumbs);
+  const key = JSON.stringify([crumbs, meta]);
   useEffect(() => {
     set(crumbs);
     const last = crumbs[crumbs.length - 1]?.label;
-    document.title = last && last !== 'Overview' ? `${last} – GreenOrb` : 'GreenOrb – ESG report intelligence';
+    setPageMeta({ title: meta.title || (last && last !== 'Overview' ? last : null), description: meta.description });
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
@@ -109,12 +110,12 @@ export function Frame({ children }) {
   const flags = useApi('/flags?limit=1', { poll: 60000 }).data;
   const open = flags?.total || 0;
   const nav = [
-    { to: '/', label: 'Overview', icon: Globe2, end: true },
-    { to: '/companies', label: 'Companies', icon: Building2 },
-    { to: '/products', label: 'Products', icon: Package },
-    { to: '/review', label: 'Review queue', icon: ClipboardCheck, count: open },
-    { to: '/ingest', label: 'Add a report', icon: FileUp },
-    { to: '/updates', label: 'What’s changing', icon: Newspaper },
+    { to: '/', label: 'Overview', short: 'Map', icon: Globe2, end: true },
+    { to: '/companies', label: 'Companies', short: 'Companies', icon: Building2 },
+    { to: '/products', label: 'Products', short: 'Products', icon: Package },
+    { to: '/review', label: 'Review queue', short: 'Review', icon: ClipboardCheck, count: open },
+    { to: '/ingest', label: 'Add a report', short: 'Add', icon: FileUp },
+    { to: '/updates', label: 'What’s changing', short: 'Updates', icon: Newspaper },
   ];
   return (
     <CrumbCtx.Provider value={{ set: setCrumbs }}>
@@ -129,10 +130,11 @@ export function Frame({ children }) {
           </div>
         </header>
         <nav className="rail" aria-label="Main">
-          {nav.map(({ to, label, icon: Icon, end, count }) => (
-            <NavLink key={to} to={to} end={end} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`} title={label}>
+          {nav.map(({ to, label, short, icon: Icon, end, count }) => (
+            <NavLink key={to} to={to} end={end} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`} title={label} aria-label={label}>
               <Icon aria-hidden strokeWidth={1.9} />
               <span className="label">{label}</span>
+              <span className="label-short" aria-hidden>{short}</span>
               {count > 0 && <span className="nav-count" aria-label={`${count} open`}>{count > 99 ? '99+' : count}</span>}
             </NavLink>
           ))}

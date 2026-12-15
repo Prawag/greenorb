@@ -18,7 +18,7 @@ const COLS = [
 ];
 
 export default function Directory() {
-  useCrumbs([{ label: 'Companies' }]);
+  useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, disclosure scores and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const q = params.get('q') || '';

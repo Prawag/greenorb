@@ -56,7 +56,11 @@ export default function Company() {
   const navigate = useNavigate();
   const { data, error, loading, reload } = useApi(`/companies/${slug}`);
   const [showReviewed, setShowReviewed] = useState(false);
-  useCrumbs([{ to: '/companies', label: 'Companies' }, { label: data?.company?.name || '…' }]);
+  const cname = data?.company?.name;
+  useCrumbs([{ to: '/companies', label: 'Companies' }, { label: cname || '…' }], cname ? {
+    title: `${cname}: emissions and ESG data`,
+    description: `${cname}${data.company.country ? ` (${data.company.country})` : ''}: Scope 1, 2 and 3 emissions, energy, water, waste and products sold, read from its sustainability reports. Every figure links to the page it came from.`,
+  } : {});
 
   const byKey = useMemo(() => Object.fromEntries((data?.metrics || []).map((m) => [m.key, m])), [data]);
   const latest = data?.summary?.latest_year;

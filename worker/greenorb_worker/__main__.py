@@ -54,6 +54,9 @@ def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = N
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
     llm = LLMClient(settings)
+    if llm.providers:
+        for name, st in llm.check().items():
+            (log.info if st.startswith("ok") else log.warning)("LLM %s: %s", name, st)
     log.info("GreenOrb worker %s (%s) · LLM: %s · embeddings: %s", __version__, settings.worker_id,
              " → ".join(f"{p.name}({p.model})" for p in llm.providers) or "none (tables only)", llm.embeddings_provider)
     conn = _connect(settings)
@@ -159,9 +162,24 @@ def _start_workers(n: int) -> list[subprocess.Popen]:
     return procs
 
 
+def _report_llm(settings: Settings) -> bool:
+    """Say clearly at start-up whether the LLM keys work: without them, figures written in prose are missed."""
+    llm = LLMClient(settings)
+    if not llm.providers:
+        log.warning("No LLM key set (GROQ_API_KEY / GEMINI_API_KEY in worker\\.env): reading tables only.")
+        return False
+    status = llm.check()
+    for name, st in status.items():
+        (log.info if st.startswith("ok") else log.warning)("LLM %s: %s", name, st)
+    if not any(st.startswith("ok") for st in status.values()):
+        log.warning("No LLM key works. Put a current key in worker\\.env (GROQ_API_KEY or GEMINI_API_KEY); until then only tables are read.")
+        return False
+    return True
+
+
 def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, process: bool, pattern: str, batch: int,
              retry_empty: bool = False, workers: int = 1, screen: bool = True, db_limit_mb: float = 0,
-             harvest: int = 0, seeds: list[str] | None = None) -> int:
+             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False) -> int:
     """Register local PDFs and read them, so figures appear while it runs.
 
     Safe to stop and restart: files already registered (by content hash) are skipped. Files that are not
@@ -171,6 +189,10 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
     conn = _connect(settings)
+    llm_ok = _report_llm(settings)
+    if retry_no_llm and not llm_ok:
+        log.warning("Not re-reading reports that missed the LLM: no working LLM key (see above).")
+        retry_no_llm = False
     files = sorted(Path(folder).glob(pattern))
     skip_log = Path(folder).resolve().parent / "bulk-skipped.csv"
     new_log = not skip_log.exists()
@@ -234,7 +256,9 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
                 continue
             sha = hashlib.sha256(data).hexdigest()
             same = db.report_with_sha(conn, sha)
-            if same and not (retry_empty and same["status"] in ("processed", "failed") and not same["metric_count"]):
+            redo = same and same["status"] in ("processed", "failed") and (
+                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")))
+            if same and not redo:
                 counts["known"] += 1  # the old downloader saved one PDF under several names and years
                 continue
             if screen:
@@ -479,6 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--no-process", action="store_true", help="only register and queue; process later with `drain` or `run`")
     b.add_argument("--batch", type=int, default=20, help="process after every N newly registered files (default 20)")
     b.add_argument("--retry-empty", action="store_true", help="also re-read files whose earlier pass found no figures")
+    b.add_argument("--retry-no-llm", action="store_true", help="also re-read files read while no LLM was available (needs a working key)")
     b.add_argument("--workers", type=int, default=1, help="read this many PDFs at once (default 1; 3 suits most laptops)")
     b.add_argument("--no-screen", action="store_true", help="load every PDF, even ones that don't look like this company's sustainability report")
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
@@ -515,7 +540,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_provenance(settings, args.folder, args.urls, args.limit, args.force)
     if args.cmd == "bulk":
         return cmd_bulk(settings, args.folder, args.limit, args.store_files, not args.no_process, args.pattern, args.batch,
-                        args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest)
+                        args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest,
+                        retry_no_llm=args.retry_no_llm)
     return 1
 
 

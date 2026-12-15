@@ -8,7 +8,7 @@ import { companiesRouter, globeRouter, productsRouter } from './routes/companies
 import { metricsRouter, reportsRouter } from './routes/reports.js';
 import { flagsRouter } from './routes/flags.js';
 import { ingestRouter, jobsRouter } from './routes/ingest.js';
-import { askRouter, authRouter, healthRouter, statsRouter } from './routes/misc.js';
+import { askRouter, authRouter, healthRouter, sitemapRouter, statsRouter } from './routes/misc.js';
 
 export function createApp({ db, config, llm, features = { vector: false } }) {
   const app = express();
@@ -60,6 +60,7 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
   app.use('/api/ingest', ingestRouter(deps));
   app.use('/api/jobs', jobsRouter(deps));
   app.use('/api/ask', askRouter(deps));
+  app.use('/api/sitemap.xml', sitemapRouter(deps));
 
   app.get('/', (_req, res) => res.json({ name: 'GreenOrb API', version: '4.0.0', health: '/api/health' }));
   app.use((req, _res, next) => next(new HttpError(404, `No route for ${req.method} ${req.path}`)));
