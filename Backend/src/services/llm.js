@@ -15,6 +15,18 @@ export const FALLBACK_MODELS = {
 };
 const GONE = /model_not_found|decommission|does not exist|not found|no longer (?:available|supported)|unsupported model/i;
 
+// Free plans cap requests and tokens per day for each model. A 429 that says so, or asks for a long wait,
+// means "this model is spent for now": rest it and use the next one.
+const DAILY = /per\s*day|PerDay|\bRPD\b|\bTPD\b|daily/i;
+const WAIT_TEXT = /(?:try again|retry) in\s+(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*([\d.]+)?s?/i;
+
+export function retryAfter(headers, text) {
+  let v = Number(headers?.get?.('retry-after')) || 0;
+  const m = !v && WAIT_TEXT.exec(text || '');
+  if (m) v = Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+  return v;
+}
+
 export function isReasoningModel(model) {
   const m = String(model).toLowerCase();
   return m.includes('gpt-oss') || /^(?:models\/)?gemini-[3-9]/.test(m) || /^(o1|o3|o4|gpt-5)/.test(m);
@@ -83,12 +95,17 @@ export function createLlm(config, { fetchImpl = globalThis.fetch, retryScale = 1
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  const resting = new Map(); // "provider model" -> time its allowance is back
+
   function switchModel(p, why) {
-    if (!p.fallbacks.length) return false;
+    const now = Date.now();
+    const i = p.fallbacks.findIndex((m) => (resting.get(`${p.name} ${m}`) || 0) <= now);
+    if (i < 0) return false;
     const old = p.model;
-    p.model = p.fallbacks.shift();
-    if (why === 'busy') p.fallbacks.push(old); // overloaded, not gone: it can come back later
-    console.warn(`[llm] ${p.name}: ${old} is ${why === 'gone' ? 'retired' : 'overloaded'}; using ${p.model}`);
+    p.model = p.fallbacks.splice(i, 1)[0];
+    if (why !== 'gone') p.fallbacks.push(old); // overloaded or spent for today, not retired: it can come back later
+    const reason = { gone: 'retired', busy: 'overloaded', spent: 'out of free requests for now' }[why];
+    console.warn(`[llm] ${p.name}: ${old} is ${reason}; using ${p.model}`);
     return true;
   }
 
@@ -101,9 +118,12 @@ export function createLlm(config, { fetchImpl = globalThis.fetch, retryScale = 1
     let useReasoning = p.sendReasoning;
     let busy = 0;
     for (let i = 0; i < 8; i++) {
+      if ((resting.get(`${p.name} ${p.model}`) || 0) > Date.now() && !switchModel(p, 'spent')) {
+        throw new ProviderError(p.name, 429, `every ${p.name} model is out of free requests for now`);
+      }
       const body = { model: p.model, messages, temperature, max_tokens: maxTokens };
       if (isReasoningModel(p.model)) {
-        body.max_tokens = maxTokens + 2048; // thinking tokens count against the limit
+        body.max_tokens = maxTokens + 1024; // thinking tokens count against the limit (low effort needs a few hundred)
         if (useReasoning) body.reasoning_effort = 'low';
       }
       if (useJson) body.response_format = { type: 'json_object' };
@@ -132,9 +152,18 @@ export function createLlm(config, { fetchImpl = globalThis.fetch, retryScale = 1
         continue;
       }
       if (r.status === 429 || r.status >= 500) {
+        const wait = retryAfter(r.headers, raw);
+        if (r.status === 429 && (DAILY.test(raw) || wait > 120)) {
+          resting.set(`${p.name} ${p.model}`, Date.now() + Math.max(wait, 600) * 1000);
+          if (switchModel(p, 'spent')) {
+            busy = 0;
+            continue;
+          }
+          throw new ProviderError(p.name, 429, msg);
+        }
         busy += 1;
         if (busy <= 2) {
-          const after = Number(r.headers?.get?.('retry-after')) || 0;
+          const after = wait;
           await sleep(Math.min(30, after || 4 * busy) * 1000 * retryScale);
           continue;
         }

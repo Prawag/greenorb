@@ -41,6 +41,24 @@ FALLBACK_MODELS = {
 _GONE = re.compile(r"model_not_found|decommission|does not exist|not found|no longer (?:available|supported)|unsupported model", re.I)
 
 
+# Free plans cap requests and tokens per day for each model (Groq free: 100 requests and 200K tokens a
+# day for gpt-oss-120b). A 429 that says so, or asks for a long wait, means "this model is spent for now".
+_DAILY = re.compile(r"per\s*day|PerDay|\bRPD\b|\bTPD\b|daily", re.I)
+_WAIT_TEXT = re.compile(r"(?:try again|retry) in\s+(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*([\d.]+)?s?", re.I)
+
+
+def retry_after(headers, text: str) -> float:
+    """Seconds the server asks us to wait, from the retry-after header or the error text."""
+    try:
+        v = float(headers.get("retry-after") or 0)
+    except (TypeError, ValueError):
+        v = 0.0
+    if not v and (m := _WAIT_TEXT.search(text or "")):
+        h, mins, secs = m.groups()
+        v = int(h or 0) * 3600 + int(mins or 0) * 60 + float(secs or 0)
+    return v
+
+
 def is_reasoning_model(model: str) -> bool:
     """Models that think before answering: they accept reasoning_effort and need room for it."""
     m = model.lower()
@@ -137,6 +155,7 @@ class LLMClient:
         self._cooldown: dict[str, float] = {}
         self._auth_failed: set[str] = set()  # keys rejected or no usable model: never wait for these
         self.notes: dict[str, str] = {}  # provider -> what changed (e.g. a model switch), for the log
+        self._resting: dict[tuple[str, str], float] = {}  # (provider, model) -> time its allowance is back
 
     @property
     def configured(self) -> bool:
@@ -146,27 +165,37 @@ class LLMClient:
         return self.http.post(url, json=body, headers={"content-type": "application/json", **headers})
 
     def _switch_model(self, p: Provider, why: str) -> bool:
-        """Move p to its next fallback model. Returns False when there is none left."""
-        if not p.fallbacks:
+        """Move p to its next usable fallback model. Returns False when there is none."""
+        now = time.time()
+        pick = next((i for i, m in enumerate(p.fallbacks) if self._resting.get((p.name, m), 0) <= now), None)
+        if pick is None:
             return False
-        old, p.model = p.model, p.fallbacks.pop(0)
-        if why == "busy":
-            p.fallbacks.append(old)  # overloaded, not gone: it can come back later
-        note = f"{old} is {'retired' if why == 'gone' else 'overloaded'}; using {p.model}"
+        old, p.model = p.model, p.fallbacks.pop(pick)
+        if why != "gone":
+            p.fallbacks.append(old)  # overloaded or spent for today, not retired: it can come back later
+        reason = {"gone": "retired", "busy": "overloaded", "spent": "out of free requests for now"}[why]
+        note = f"{old} is {reason}; using {p.model}"
         self.notes[p.name] = note
         log.warning("%s: %s", p.name, note)
         return True
 
-    def _complete(self, p: Provider, messages: list[dict], max_tokens: int, json_mode: bool) -> tuple[int, str]:
+    def _rest_until(self, p: Provider) -> float:
+        """When every model of p is spent, the time the first one is back; else 0."""
+        times = [self._resting.get((p.name, m), 0) for m in [p.model, *p.fallbacks]]
+        return min(times) if times and min(times) > time.time() else 0.0
+
+    def _complete(self, p: Provider, messages: list[dict], max_tokens: int, json_mode: bool, patient: bool = True) -> tuple[int, str]:
         """One chat completion on one provider, handling retired models, overload and rate limits.
 
         Returns (0, content) on success, else (HTTP status or -1, error text)."""
         busy = 0
         use_json, use_reasoning = json_mode and p.send_json_mode, p.send_reasoning
         for _ in range(8):
+            if self._resting.get((p.name, p.model), 0) > time.time() and not self._switch_model(p, "spent"):
+                return 429, f"every {p.name} model is out of free requests for now"
             body = {"model": p.model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
             if is_reasoning_model(p.model):
-                body["max_tokens"] = max_tokens + 2048  # thinking tokens count against the limit
+                body["max_tokens"] = max_tokens + 1024  # thinking tokens count against the limit (low effort needs a few hundred)
                 if use_reasoning:
                     body["reasoning_effort"] = "low"
             if use_json:
@@ -198,13 +227,17 @@ class LLMClient:
                     p.send_json_mode = p.send_json_mode and "response_format" not in low
                 continue
             if code == 429 or code >= 500:
+                wait = retry_after(r.headers, text)
+                if code == 429 and (_DAILY.search(text) or wait > 120):
+                    # This model's allowance is used up for a while: rest it and use the next model.
+                    self._resting[(p.name, p.model)] = time.time() + max(wait, 600)
+                    if self._switch_model(p, "spent"):
+                        busy = 0
+                        continue
+                    return 429, text
                 busy += 1
-                if busy <= 2:
-                    try:
-                        retry_after = float(r.headers.get("retry-after", "0") or 0)
-                    except ValueError:
-                        retry_after = 0.0
-                    wait = min(30.0, retry_after or 8.0 * busy)
+                if patient and busy <= 2:
+                    wait = min(30.0, wait or 8.0 * busy)
                     log.info("%s %s (HTTP %s), retrying in %.0fs", p.name, "rate limited" if code == 429 else "busy", code, wait)
                     time.sleep(wait)
                     continue
@@ -219,7 +252,7 @@ class LLMClient:
         out = {}
         for p in self.providers:
             first = p.model
-            code, text = self._complete(p, [{"role": "user", "content": "Reply with {}"}], 5, json_mode=False)
+            code, text = self._complete(p, [{"role": "user", "content": "Reply with {}"}], 5, json_mode=False, patient=False)
             moved = f" (switched from retired {first} to {p.model})" if p.model != first else ""
             if code == 0:
                 out[p.name] = f"ok, model {p.model}{moved}"
@@ -279,7 +312,7 @@ class LLMClient:
             if code in (401, 403, 404):
                 self._auth_failed.add(p.name)  # wrong key or no model left: waiting will not help
                 self.notes[p.name] = "key rejected" if code != 404 else f"no working model; set {p.name.upper()}_MODEL"
-            self._cooldown[p.name] = time.time() + (600 if code in (401, 403, 404) else 60)
+            self._cooldown[p.name] = max(self._rest_until(p), time.time() + (600 if code in (401, 403, 404) else 60))
         raise LLMUnavailable("; ".join(errors) or "all providers cooling down")
 
     # ── embeddings ──────────────────────────────────────────────────────────
