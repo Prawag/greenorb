@@ -112,3 +112,55 @@ def test_reasoning_model_detection():
 
     assert is_reasoning_model("openai/gpt-oss-120b") and is_reasoning_model("gemini-3.8-flash")
     assert not is_reasoning_model("gemini-2.5-flash-lite") and not is_reasoning_model("qwen/qwen3.8-27b")
+
+
+DAILY_429 = {"error": {"message": "Rate limit reached for model `openai/gpt-oss-120b` on tokens per day (TPD): Limit 200000, Used 199500, Requested 4100. Please try again in 31m12.5s.", "code": "rate_limit_exceeded"}}
+
+
+def test_a_model_out_of_daily_requests_hands_over_to_the_next(monkeypatch):
+    monkeypatch.setattr("greenorb_worker.llm.time.sleep", lambda s: pytest.fail("should not wait for a daily limit"))
+    calls = []
+
+    def handler(req):
+        m = _body(req)["model"]
+        calls.append(m)
+        return httpx.Response(429, json=DAILY_429) if m == "openai/gpt-oss-120b" else httpx.Response(200, json=OK)
+
+    llm = client(handler)
+    assert llm.chat_json("s", "u") == ({"ok": True}, "groq")
+    assert llm.chat_json("s", "u") == ({"ok": True}, "groq")
+    assert calls == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "qwen/qwen3.8-27b"]  # the spent model is not asked again
+    assert "out of free requests" in llm.notes["groq"]
+
+
+def test_when_every_model_is_spent_it_stops_asking(monkeypatch):
+    monkeypatch.setattr("greenorb_worker.llm.time.sleep", lambda s: pytest.fail("should not wait hours"))
+    calls = []
+
+    def handler(req):
+        calls.append(_body(req)["model"])
+        return httpx.Response(429, json=DAILY_429)
+
+    llm = client(handler)
+    with pytest.raises(LLMUnavailable):
+        llm.chat_json("s", "u")
+    assert len(calls) == 3  # each model once
+    with pytest.raises(LLMUnavailable):
+        llm.chat_json("s", "u")
+    assert len(calls) == 3  # nothing sent while they rest
+    assert llm._cooldown["groq"] - time.time() > 600
+
+
+def test_check_does_not_sit_out_rate_limits(monkeypatch):
+    monkeypatch.setattr("greenorb_worker.llm.time.sleep", lambda s: pytest.fail("check should not wait"))
+    llm = client(lambda req: httpx.Response(429, headers={"retry-after": "8"}, json={"error": {"message": "slow down"}}))
+    assert llm.check()["groq"].startswith("ok, but rate limited")
+
+
+def test_retry_after_reads_headers_and_messages():
+    from greenorb_worker.llm import retry_after
+
+    assert retry_after({"retry-after": "7"}, "") == 7
+    assert retry_after({}, "Please try again in 31m12.5s.") == 31 * 60 + 12.5
+    assert retry_after({}, "Please retry in 38.2s.") == 38.2
+    assert retry_after({}, "no hint") == 0

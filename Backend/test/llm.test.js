@@ -1,7 +1,7 @@
 /** Unit tests for the LLM client: retired models, overload and optional request fields. No database needed. */
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { createLlm, isReasoningModel } from '../src/services/llm.js';
+import { createLlm, isReasoningModel, retryAfter } from '../src/services/llm.js';
 
 const OK = (content = '{"ok":true}') => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
 const ERR = (status, message) => new Response(JSON.stringify({ error: { message } }), { status });
@@ -52,6 +52,16 @@ describe('llm client', () => {
     await llm.chat({ system: 's', user: 'u', json: true });
     expect(bodies.at(-1).reasoning_effort).toBeUndefined();
     expect(bodies.at(-1).response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('hands over to the next model when one is out of daily requests', async () => {
+    const daily = 'Rate limit reached for model `openai/gpt-oss-120b` on requests per day (RPD): Limit 100, Used 100. Please try again in 12m3s.';
+    const { bodies, fetchImpl } = fake((b) => (b.model === 'openai/gpt-oss-120b' ? ERR(429, daily) : OK('fine')));
+    const llm = createLlm(cfg({ GROQ_API_KEY: 'k', LLM_PROVIDERS: 'groq' }), { fetchImpl, retryScale: 0 });
+    expect((await llm.chat({ system: 's', user: 'u' })).model).toBe('qwen/qwen3.8-27b');
+    await llm.chat({ system: 's', user: 'u' });
+    expect(bodies.map((b) => b.model)).toEqual(['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'qwen/qwen3.8-27b']);
+    expect(retryAfter(new Headers(), daily)).toBe(12 * 60 + 3);
   });
 
   it('knows which models think first', () => {
