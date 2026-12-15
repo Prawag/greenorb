@@ -258,7 +258,7 @@ class LLMClient:
         for p in self.providers:
             first = p.model
             code, text = self._complete(p, [{"role": "user", "content": "Reply with {}"}], 5, json_mode=False, patient=False)
-            moved = f" (switched from retired {first} to {p.model})" if p.model != first else ""
+            moved = f" (switched from {first}: {self.notes.get(p.name, 'unavailable')})" if p.model != first else ""
             if code == 0:
                 out[p.name] = f"ok, model {p.model}{moved}"
             elif code in (401, 403):
