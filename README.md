@@ -204,7 +204,8 @@ PDFs (`bulk`) to replace them with cited values.
 | `MAX_UPLOAD_MB` | API | `40` | |
 | `STORE_FETCHED_PDFS` | worker | `false` | Keep URL-downloaded PDFs in Postgres. |
 | `LLM_MAX_CALLS_PER_REPORT` | worker | `4` | Caps LLM cost and rate-limit pressure per report. |
-| `VITE_API_BASE` | web build | — | API origin when the web app is hosted separately (e.g. `https://greenorb-api.onrender.com`). |
+| `VITE_API_BASE` | web build | — | API origin when the web app is hosted separately (e.g. `https://greenorb-api.onrender.com`). Used for writes (uploads, reviews, Ask). |
+| `VITE_API_READS_DIRECT` | web build | — | Set to `1` to send reads straight to `VITE_API_BASE` too. By default the web host proxies `/api` reads (see `vercel.json`) so its CDN can serve them. |
 
 Model names change over time. If a provider retires a model, set the `*_MODEL` variable; nothing
 else needs to change.
@@ -223,7 +224,11 @@ with 1 GB+ RAM. The web app, API, worker and Postgres all run there.
    `Backend`, start `node index.js`, health check `/api/health`). Set `DATABASE_URL`,
    `ALLOWED_ORIGINS` and any LLM keys. `ADMIN_TOKEN` is generated for you.
 3. **Web:** import the repo in Vercel (root directory = repo root) and set `VITE_API_BASE` to the
-   Render URL.
+   Render URL. If your API URL differs from `https://greenorb-api.onrender.com`, change the `/api`
+   rewrite in [`vercel.json`](vercel.json) too. Reads go through that rewrite, and the API's
+   `Cache-Control` headers let Vercel's CDN keep public pages for 2 minutes and serve a stale copy
+   for up to a day while it refreshes, so visitors don't wait for the free Render instance to wake.
+   Writes go straight to Render (the proxy limits request size).
 4. **Worker:** either keep the paid Render background worker from `render.yaml`, or use the free
    GitHub Actions runner: add the repository secret `DATABASE_URL` (plus LLM keys). The workflow
    [`worker-drain.yml`](.github/workflows/worker-drain.yml) then processes the queue every 30
@@ -279,10 +284,17 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all three on ev
 ## Security notes
 
 - **Revoke the two Gemini API keys that were committed in v3** (they were redacted in v4 but remain
-  in git history).
+  in git history, and the repository is public).
 - The reviewer token is never built into the frontend. Each reviewer pastes it into their own browser.
+  Token checks are limited to 20 attempts per IP every 15 minutes.
 - All SQL is parameterised; inputs are validated with zod; uploads must be real PDFs; URL fetching
   blocks private networks.
+- The web app is served with a strict Content Security Policy (scripts and fonts only from the app
+  itself, no framing), HSTS, `nosniff`, a referrer policy and a permissions policy (`vercel.json`).
+  If you add a third-party script, font or API host, add it to the policy.
+- Responses that depend on who is asking (`Authorization` header, sign-in checks, job status) are
+  sent `private, no-store`; errors are never cached. Reviewers' reads skip the CDN.
+- Dependabot ([`.github/dependabot.yml`](.github/dependabot.yml)) proposes dependency updates weekly.
 
 ## Brand
 

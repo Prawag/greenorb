@@ -124,8 +124,17 @@ export function healthRouter({ db, config, llm, features }) {
 
 export function authRouter({ config }) {
   const r = Router();
+  // Token guesses: a handful per IP every 15 minutes is plenty for someone pasting their own.
+  const guesses = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skip: (req) => !req.get('authorization'),
+    message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' },
+  });
   // Lets the UI check a pasted reviewer token without performing an action.
-  r.get('/check', (req, res) => {
+  r.get('/check', guesses, (req, res) => {
     res.json({ reviewer: isAdmin(req, config), enabled: Boolean(config.ADMIN_TOKEN) });
   });
   return r;

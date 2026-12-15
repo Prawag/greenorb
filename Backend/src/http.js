@@ -66,6 +66,8 @@ export function errorHandler(config) {
     if (err.code === 'LIMIT_FILE_SIZE') status = 413;
     if (err.type === 'entity.too.large') status = 413;
     if (err.type === 'entity.parse.failed') status = 400;
+    // Errors are never cached: a CDN must not keep serving a 503 from a cold start.
+    res.set('Cache-Control', 'no-store');
     const body = { error: status >= 500 ? 'Internal server error' : err.message };
     if (err.details) body.details = err.details;
     if (status >= 500) {

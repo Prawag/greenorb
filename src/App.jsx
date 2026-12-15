@@ -2,22 +2,24 @@ import React, { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { ReviewerProvider } from './components/Reviewer.jsx';
 import { Frame } from './components/Frame.jsx';
-import Directory from './pages/Directory.jsx';
-import Company from './pages/Company.jsx';
-import Report from './pages/Report.jsx';
-import Review from './pages/Review.jsx';
-import Ingest from './pages/Ingest.jsx';
-import NotFound from './pages/NotFound.jsx';
-import Evidence from './pages/Evidence.jsx';
+import Home from './pages/Home.jsx';
 
-// The overview is the map; three.js is large, so it loads in its own chunk.
-const Home = lazy(() => import('./pages/Home.jsx'));
+// The overview ships with the first bundle (its globe loads separately, see Home.jsx).
+// Every other page loads on first visit, so charts and forms don't slow the landing page.
+const Directory = lazy(() => import('./pages/Directory.jsx'));
+const Company = lazy(() => import('./pages/Company.jsx'));
+const Report = lazy(() => import('./pages/Report.jsx'));
+const Review = lazy(() => import('./pages/Review.jsx'));
+const Ingest = lazy(() => import('./pages/Ingest.jsx'));
+const NotFound = lazy(() => import('./pages/NotFound.jsx'));
+const Evidence = lazy(() => import('./pages/Evidence.jsx'));
+const Updates = lazy(() => import('./pages/Updates.jsx'));
 
 export default function App() {
   return (
     <ReviewerProvider>
       <Frame>
-        <Suspense fallback={<div className="home" />}>
+        <Suspense fallback={<div className="page-loading" aria-busy="true" />}>
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/companies" element={<Directory />} />
@@ -26,6 +28,7 @@ export default function App() {
             <Route path="/reports/:id/pages/:page" element={<Evidence />} />
             <Route path="/review" element={<Review />} />
             <Route path="/ingest" element={<Ingest />} />
+            <Route path="/updates" element={<Updates />} />
             <Route path="/globe" element={<Navigate to="/" replace />} />
             <Route path="*" element={<NotFound />} />
           </Routes>

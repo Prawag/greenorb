@@ -13,6 +13,18 @@ class ErrorBoundary extends React.Component {
     return { error };
   }
   componentDidCatch(error, info) {
+    // After a deploy, an open tab may ask for a page chunk that no longer exists: reload once.
+    if (/dynamically imported module|Importing a module script failed|Loading chunk/i.test(String(error?.message))) {
+      try {
+        if (!sessionStorage.getItem('greenorb.reloaded')) {
+          sessionStorage.setItem('greenorb.reloaded', '1');
+          window.location.reload();
+          return;
+        }
+      } catch {
+        /* storage unavailable: show the error */
+      }
+    }
     console.error('GreenOrb UI error:', error, info);
   }
   render() {
@@ -21,7 +33,7 @@ class ErrorBoundary extends React.Component {
         <div className="page">
           <h1>Something went wrong</h1>
           <p className="muted" style={{ margin: '12px 0 20px' }}>{String(this.state.error.message || this.state.error)}</p>
-          <button className="go-btn go-btn-primary" onClick={() => window.location.assign('/')}>Back to dashboard</button>
+          <button className="btn btn-primary" onClick={() => window.location.assign('/')}>Back to the overview</button>
         </div>
       );
     }
@@ -38,3 +50,8 @@ createRoot(document.getElementById('root')).render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+
+// v3 registered a service worker that cached stale bundles; remove it for returning visitors.
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+}

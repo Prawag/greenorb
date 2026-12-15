@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { createDb } from '../src/db.js';
 import { hasVectorColumn, migrate } from '../src/migrate.js';
 import { createLlm } from '../src/services/llm.js';
-import { createApp } from '../src/app.js';
+import { cachePolicy, clientKey, createApp } from '../src/app.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
 import { nameKey, slugify } from '../src/http.js';
@@ -29,6 +29,30 @@ describe('pure helpers', () => {
     for (const bad of ['http://localhost/a.pdf', 'http://127.0.0.1/a', 'http://10.0.0.5/a', 'http://169.254.169.254/latest', 'file:///etc/passwd', 'http://user:pw@example.com/', 'http://intranet/a', 'http://[::1]/a']) {
       expect(checkPublicUrl(bad)).not.toBeNull();
     }
+  });
+});
+
+describe('cache headers and rate-limit keys', () => {
+  const run = (method, path, headers = {}) => {
+    const set = {};
+    const req = { method, path, get: (h) => headers[h.toLowerCase()] };
+    const res = { set: (k, v) => { set[k] = v; } };
+    cachePolicy(req, res, () => {});
+    return set['Cache-Control'];
+  };
+  it('lets the CDN keep public reads and never stores private or failed ones', () => {
+    expect(run('GET', '/globe')).toMatch(/s-maxage=\d+, stale-while-revalidate/);
+    expect(run('GET', '/flags')).toMatch(/s-maxage=30/);
+    expect(run('GET', '/globe', { authorization: 'Bearer x' })).toBe('private, no-store');
+    expect(run('GET', '/auth/check')).toBe('private, no-store');
+    expect(run('GET', '/jobs/3')).toBe('private, no-store');
+    expect(run('POST', '/ask')).toBe('no-store');
+  });
+  it('keys proxied reads by visitor and everything else by connection', () => {
+    const req = (method, fwd) => ({ method, ip: '203.0.113.9', get: (h) => (h === 'x-vercel-forwarded-for' ? fwd : undefined) });
+    expect(clientKey(req('GET', '198.51.100.7, 10.0.0.1'))).toBe('198.51.100.7');
+    expect(clientKey(req('POST', '198.51.100.7'))).toBe('203.0.113.9');
+    expect(clientKey(req('GET', undefined))).toBe('203.0.113.9');
   });
 });
 
@@ -167,6 +191,14 @@ describe.skipIf(!url)('API (Postgres)', () => {
     expect((await request(app).get('/api/health')).body.database).toBe(true);
   });
 
+  it('marks error responses as not cacheable', async () => {
+    const r = await request(app).get('/api/companies/no-such-company');
+    expect(r.status).toBe(404);
+    expect(r.headers['cache-control']).toBe('no-store');
+    const ok = await request(app).get('/api/stats');
+    expect(ok.headers['cache-control']).toMatch(/public/);
+  });
+
   it('returns JSON 404s', async () => {
     const r = await request(app).get('/api/nope');
     expect(r.status).toBe(404);
@@ -217,6 +249,24 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(list.body.data).toHaveLength(0);
     const health = await request(app).get('/api/health');
     expect(typeof health.body.database_size_mb).toBe('number');
+  });
+
+  it('ignores targets read as data and implausibly small emissions', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('plausible-co', 'Plausible Co') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+    const add = (metric, year, value) => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+       VALUES ($1, $2, $3, $4, $5, 'tCO2e', 'table', 0.9, true, true, 3, 'q')`, [c.id, r.id, metric, year, value]);
+    await add('ghg_scope1', 2024, 51234);
+    await add('ghg_scope1', 2030, 20000); // a 2030 target read from a table
+    await add('ghg_scope2', 2024, 2); // an intensity or unit slip
+    const s = await db.one(`SELECT latest_year, scope1, scope2 FROM esg.company_summary WHERE company_id = $1`, [c.id]);
+    expect(s.latest_year).toBe(2024);
+    expect(s.scope1).toBe(51234);
+    expect(s.scope2).toBeNull();
+    const detail = await request(app).get('/api/companies/plausible-co');
+    const years = detail.body.metrics.find((m) => m.key === 'ghg_scope1').points.map((p) => p.fiscal_year);
+    expect(years).toEqual([2024]);
   });
 
   it('merges spelling variants of the same company', async () => {
