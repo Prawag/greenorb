@@ -10,12 +10,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "lucide-react": "^0.460.0",
+    "lucide-react": "^0.577.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-globe.gl": "^2.27.0",
     "react-router-dom": "^7.18.7",
-    "recharts": "^3.2.0",
+    "recharts": "^3.11.3",
     "three": "^0.187.0"
   },
   "devDependencies": {
