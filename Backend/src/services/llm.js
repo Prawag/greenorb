@@ -24,6 +24,8 @@ export function retryAfter(headers, text) {
   let v = Number(headers?.get?.('retry-after')) || 0;
   const m = !v && WAIT_TEXT.exec(text || '');
   if (m) v = Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+  const d = !v && /"retryDelay"\s*:\s*"([\d.]+)s"/.exec(text || '');
+  if (d) v = Number(d[1]);
   return v;
 }
 

@@ -45,6 +45,7 @@ _GONE = re.compile(r"model_not_found|decommission|does not exist|not found|no lo
 # day for gpt-oss-120b). A 429 that says so, or asks for a long wait, means "this model is spent for now".
 _DAILY = re.compile(r"per\s*day|PerDay|\bRPD\b|\bTPD\b|daily", re.I)
 _WAIT_TEXT = re.compile(r"(?:try again|retry) in\s+(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*([\d.]+)?s?", re.I)
+_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"([\d.]+)s"')
 
 
 def retry_after(headers, text: str) -> float:
@@ -56,6 +57,8 @@ def retry_after(headers, text: str) -> float:
     if not v and (m := _WAIT_TEXT.search(text or "")):
         h, mins, secs = m.groups()
         v = int(h or 0) * 3600 + int(mins or 0) * 60 + float(secs or 0)
+    if not v and (m := _RETRY_DELAY.search(text or "")):
+        v = float(m.group(1))
     return v
 
 
@@ -204,7 +207,8 @@ class LLMClient:
                 r = self._post(f"{p.base_url}/chat/completions", body, {"authorization": f"Bearer {p.api_key}"})
             except httpx.HTTPError as exc:
                 return -1, f"unreachable ({type(exc).__name__})"
-            code, text = r.status_code, r.text[:300]
+            code, full = r.status_code, r.text
+            text = full[:300]
             if code < 400:
                 try:
                     return 0, r.json()["choices"][0]["message"]["content"] or ""
@@ -227,8 +231,9 @@ class LLMClient:
                     p.send_json_mode = p.send_json_mode and "response_format" not in low
                 continue
             if code == 429 or code >= 500:
-                wait = retry_after(r.headers, text)
-                if code == 429 and (_DAILY.search(text) or wait > 120):
+                # Read the whole body: Gemini puts the quota name ("...PerDay...") and retry delay deep inside it.
+                wait = retry_after(r.headers, full)
+                if code == 429 and (_DAILY.search(full) or wait > 120):
                     # This model's allowance is used up for a while: rest it and use the next model.
                     self._resting[(p.name, p.model)] = time.time() + max(wait, 600)
                     if self._switch_model(p, "spent"):
