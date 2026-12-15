@@ -5,9 +5,60 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0c130e" />
-    <meta name="description" content="GreenOrb: emissions and ESG figures extracted from sustainability reports, with page citations and integrity flags." />
+    <meta name="description" content="GreenOrb reads company sustainability and BRSR reports and shows Scope 1, 2 and 3 emissions, energy, water and waste for hundreds of companies, with every figure linked to the page it came from." />
     <link rel="manifest" href="/manifest.json" />
-    <title>GreenOrb – ESG report intelligence</title>
+    <title>GreenOrb – ESG report intelligence: emissions data traced to the page</title>
+    <link rel="canonical" href="https://greenorb-gilt.vercel.app/" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="GreenOrb" />
+    <meta property="og:title" content="GreenOrb – sustainability data you can trace to the page" />
+    <meta property="og:description" content="Scope 1, 2 and 3 emissions, energy, water and waste from company sustainability and BRSR reports, each figure linked to its source page, with integrity flags." />
+    <meta property="og:url" content="https://greenorb-gilt.vercel.app/" />
+    <meta property="og:image" content="https://greenorb-gilt.vercel.app/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="GreenOrb – sustainability data you can trace to the page" />
+    <meta name="twitter:description" content="Emissions and ESG figures from company reports, each linked to the page it came from." />
+    <meta name="twitter:image" content="https://greenorb-gilt.vercel.app/og.jpg" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://greenorb-gilt.vercel.app/#org",
+            "name": "GreenOrb",
+            "url": "https://greenorb-gilt.vercel.app/",
+            "logo": "https://greenorb-gilt.vercel.app/logo.svg",
+            "description": "ESG report intelligence: emissions and sustainability figures read from company reports, each traced to its source page."
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://greenorb-gilt.vercel.app/#site",
+            "name": "GreenOrb",
+            "url": "https://greenorb-gilt.vercel.app/",
+            "publisher": { "@id": "https://greenorb-gilt.vercel.app/#org" },
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": "https://greenorb-gilt.vercel.app/companies?q={search_term_string}",
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "Dataset",
+            "name": "GreenOrb company emissions and ESG figures",
+            "description": "Scope 1, 2 and 3 greenhouse gas emissions, energy, water and waste figures read from company sustainability and BRSR reports, each with the report page it came from, plus integrity flags and products sold.",
+            "url": "https://greenorb-gilt.vercel.app/companies",
+            "creator": { "@id": "https://greenorb-gilt.vercel.app/#org" },
+            "keywords": ["ESG data", "BRSR", "Scope 1 emissions", "Scope 2 emissions", "Scope 3 emissions", "sustainability reports", "greenhouse gas", "India"],
+            "isAccessibleForFree": true,
+            "distribution": [{ "@type": "DataDownload", "encodingFormat": "text/csv", "contentUrl": "https://greenorb-gilt.vercel.app/api/companies/export.csv" }]
+          }
+        ]
+      }
+    </script>
     <link rel="preload" as="font" type="font/woff2" href="/fonts/manrope-var-latin.woff2" crossorigin />
     <!-- Start the overview's data requests while the JavaScript downloads. -->
     <link rel="preload" as="fetch" href="/api/stats" crossorigin />
@@ -16,6 +67,11 @@
   </head>
   <body>
     <div id="root"><div class="boot"><img src="/logo-light.svg" alt="GreenOrb" width="144" height="40" /></div></div>
+    <noscript>
+      <h1>GreenOrb: ESG report intelligence</h1>
+      <p>GreenOrb reads company sustainability and BRSR reports and shows Scope 1, 2 and 3 emissions, energy, water and waste, with every figure linked to the page it came from, plus integrity flags for review.</p>
+      <p><a href="/companies">Browse companies</a> · <a href="/products">Who sells what</a> · <a href="/updates">What’s changing in sustainability reporting</a></p>
+    </noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

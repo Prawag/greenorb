@@ -112,6 +112,7 @@ class LLMClient:
         self.providers = build_providers(settings)
         self.http = http or httpx.Client(timeout=settings.llm_timeout_s)
         self._cooldown: dict[str, float] = {}
+        self._auth_failed: set[str] = set()
 
     @property
     def configured(self) -> bool:
@@ -120,10 +121,50 @@ class LLMClient:
     def _post(self, url: str, body: dict, headers: dict) -> httpx.Response:
         return self.http.post(url, json=body, headers={"content-type": "application/json", **headers})
 
+    def check(self) -> dict[str, str]:
+        """Try each provider once with a tiny request: {"groq": "ok" | "key rejected (HTTP 401)" | ...}."""
+        out = {}
+        for p in self.providers:
+            body = {"model": p.model, "messages": [{"role": "user", "content": "Reply with {}"}], "max_tokens": 5, "temperature": 0}
+            try:
+                r = self._post(f"{p.base_url}/chat/completions", body, {"authorization": f"Bearer {p.api_key}"})
+            except httpx.HTTPError as exc:
+                out[p.name] = f"unreachable ({type(exc).__name__})"
+                continue
+            if r.status_code in (401, 403):
+                self._auth_failed.add(p.name)
+                self._cooldown[p.name] = time.time() + 3600
+                out[p.name] = f"key rejected (HTTP {r.status_code})"
+            elif r.status_code == 429:
+                out[p.name] = "ok, but rate limited right now"
+            elif r.status_code >= 400:
+                out[p.name] = f"error (HTTP {r.status_code})"
+            else:
+                out[p.name] = "ok"
+        return out
+
     def chat_json(self, system: str, user: str, *, max_tokens: int = 2048) -> tuple[dict | None, str]:
-        """Return (parsed JSON or None, provider name). Raises LLMUnavailable if every provider fails."""
+        """Return (parsed JSON or None, provider name). Raises LLMUnavailable if every provider fails.
+
+        When every working provider is only briefly rate limited, wait for the first to come back
+        instead of giving up: a report read without the LLM loses figures written in prose."""
         if not self.providers:
             raise LLMUnavailable("no LLM provider configured")
+        for _ in range(3):
+            usable = [p for p in self.providers if p.name not in self._auth_failed]
+            if not usable:
+                break
+            soonest = min(self._cooldown.get(p.name, 0) for p in usable)
+            wait = soonest - time.time()
+            if wait <= 0:
+                break
+            if wait > 90:
+                break
+            log.info("All LLM providers are rate limited; waiting %.0fs", wait)
+            time.sleep(wait + 0.5)
+        return self._chat_once(system, user, max_tokens=max_tokens)
+
+    def _chat_once(self, system: str, user: str, *, max_tokens: int) -> tuple[dict | None, str]:
         errors = []
         for p in self.providers:
             if self._cooldown.get(p.name, 0) > time.time():
@@ -152,6 +193,8 @@ class LLMClient:
                     continue
                 if r.status_code >= 400:
                     errors.append(f"{p.name}: HTTP {r.status_code} {r.text[:160]}")
+                    if r.status_code in (401, 403):
+                        self._auth_failed.add(p.name)
                     self._cooldown[p.name] = time.time() + (600 if r.status_code in (401, 403) else 60)
                     break
                 try:

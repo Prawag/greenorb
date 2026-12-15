@@ -260,7 +260,8 @@ def merge_duplicate_companies(conn: psycopg.Connection) -> int:
 def report_with_sha(conn: psycopg.Connection, sha256: str) -> dict | None:
     return conn.execute(
         "SELECT r.id, r.company_id, r.status, c.name AS company, "
-        "(SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count "
+        "(SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count, "
+        "coalesce(r.stats::text, '') ~* 'LLM unavailable|No LLM configured' AS llm_missed "
         "FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id "
         "WHERE r.file_sha256 = %s ORDER BY r.id LIMIT 1", (sha256,)).fetchone()
 

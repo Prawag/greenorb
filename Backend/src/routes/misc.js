@@ -139,3 +139,36 @@ export function authRouter({ config }) {
   });
   return r;
 }
+
+/** Sitemap for search engines: the main pages and every company with figures. */
+export function sitemapRouter({ db, config }) {
+  const r = Router();
+  r.get('/', async (_req, res) => {
+    const site = (config.ALLOWED_ORIGINS.find((o) => o.startsWith('https://')) || 'https://greenorb-gilt.vercel.app').replace(/\/$/, '');
+    const companies = await db.query(
+      `SELECT c.slug, greatest(c.updated_at, max(r.processed_at)) AS updated
+         FROM esg.companies c
+         JOIN esg.company_summary s ON s.company_id = c.id AND s.latest_year IS NOT NULL
+         LEFT JOIN esg.reports r ON r.company_id = c.id AND r.status = 'processed'
+        GROUP BY c.id, c.slug, c.updated_at
+        ORDER BY c.slug
+        LIMIT 45000`,
+    );
+    const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);
+    const urls = [
+      { loc: `${site}/`, priority: '1.0', changefreq: 'daily' },
+      { loc: `${site}/companies`, priority: '0.9', changefreq: 'daily' },
+      { loc: `${site}/products`, priority: '0.7', changefreq: 'weekly' },
+      { loc: `${site}/updates`, priority: '0.7', changefreq: 'weekly' },
+      ...companies.map((c) => ({ loc: `${site}/companies/${c.slug}`, lastmod: day(c.updated), priority: '0.6', changefreq: 'monthly' })),
+    ];
+    const body = urls
+      .map((u) => `  <url><loc>${esc(u.loc)}</loc>${u.lastmod ? `<lastmod>${u.lastmod}</lastmod>` : ''}<changefreq>${u.changefreq}</changefreq><priority>${u.priority}</priority></url>`)
+      .join('\n');
+    res.set('Content-Type', 'application/xml; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400');
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`);
+  });
+  return r;
+}

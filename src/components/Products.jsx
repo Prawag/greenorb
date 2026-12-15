@@ -45,7 +45,7 @@ export function ProductsPanel({ products = [], lca, className = '' }) {
     >
       {products.length ? (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table stack-table">
             <thead><tr><th>Product or service</th><th>NIC code</th><th>Share of turnover</th><th>Source</th></tr></thead>
             <tbody>
               {products.map((p, i) => (
