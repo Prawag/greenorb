@@ -28,3 +28,19 @@ def test_brsr_table_extraction(brsr_pdf):
     assert not any(c.metric == "ghg_scope12_total" for c in cands)
     assert all(c.page == 2 and c.grounded for c in cands)
     assert "8,56,434" in got[("ghg_scope1", 2024)].quote
+
+
+def test_current_year_columns_are_redated_when_the_tables_fix_the_report_year():
+    """The cover suggests 2026, a table with explicit periods says FY2024-25: 'Current year' columns follow the tables."""
+    from greenorb_worker.pdf import open_document
+    from greenorb_worker.pipeline import read_tables
+    from tests.conftest import make_pdf
+    cover = [(40, 80, "Annual Report"), (40, 100, "Published 2026. Outlook 2026. AGM 2026.")]
+    explicit = [(40, 100, "Parameter"), (250, 100, "Unit"), (400, 100, "FY 2024-25"), (480, 100, "FY 2023-24"),
+                (40, 114, "Total Scope 1 emissions"), (250, 114, "tCO2e"), (400, 114, "9,000"), (480, 114, "8,000")]
+    relative = [(40, 100, "Parameter"), (250, 100, "Unit"), (400, 100, "Current year"), (480, 100, "Previous year"),
+                (40, 114, "Total volume of water withdrawal"), (250, 114, "kilolitres"), (400, 114, "70,000"), (480, 114, "60,000")]
+    table, year, *_ = read_tables(open_document(make_pdf([cover, explicit, relative])))
+    assert year == 2025
+    water = {c.fiscal_year: c.value for c in table if c.metric == "water_withdrawal"}
+    assert water == {2025: 70000.0, 2024: 60000.0}

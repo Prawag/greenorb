@@ -119,6 +119,43 @@ def _header_columns(row: Row, doc_year: int | None) -> list[HeaderCol]:
     return cols
 
 
+def _stack(upper: Row, lower: Row) -> Row:
+    """Two header lines read as one: each lower cell joins the upper cell it sits under ("FY 2024-" over "25")."""
+    cells: list[Cell] = []
+    used: set[int] = set()
+    for u in upper.cells:
+        text, x0, x1 = u.text, u.x0, u.x1
+        for i, c in enumerate(lower.cells):
+            if i in used:
+                continue
+            overlap = min(u.x1, c.x1) - max(u.x0, c.x0)
+            if overlap > 0 or abs(u.xc - c.xc) <= max(8.0, (u.x1 - u.x0) / 2):
+                text, x0, x1 = f"{text} {c.text}", min(x0, c.x0), max(x1, c.x1)
+                used.add(i)
+        cells.append(Cell(x0, x1, text))
+    cells += [c for i, c in enumerate(lower.cells) if i not in used]
+    return Row(y=lower.y, cells=sorted(cells, key=lambda c: c.x0))
+
+
+def _header_at(rows: list[Row], k: int, doc_year: int | None) -> tuple[list[HeaderCol], int]:
+    """Period columns of the header that ends at row k, and the index of its first line.
+
+    A header cell often wraps: "FY 2024-" over "25", or "Current Financial Year" over "(2024-25)". When
+    row k alone gives no periods (or fewer than the lines above it would), the one or two lines right
+    above it are read together with it."""
+    best, top = _header_columns(rows[k], doc_year), k
+    merged = rows[k]
+    for j in (k - 1, k - 2):
+        if j < 0 or merged.y - rows[j].y > 16 * (k - j) or len(rows[j].cells) > 12:
+            break
+        merged = _stack(rows[j], merged)
+        cols = _header_columns(merged, doc_year)
+        explicit = sum(c.explicit for c in cols)
+        if explicit > sum(c.explicit for c in best):
+            best, top = cols, j
+    return best, top
+
+
 def _boundary_cols(row: Row) -> list[tuple[float, str]]:
     return [(c.xc, m.group(1).lower()) for c in row.cells if (m := _BOUNDARY.search(c.text))]
 
@@ -251,13 +288,13 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
         for k in range(i - 1, max(-1, i - 31), -1):
             if row.y - rows[k].y > 380:
                 break
-            cols = _header_columns(rows[k], doc_year)
+            cols, top = _header_at(rows, k, doc_year)
             # Side-by-side tables share rows: only use period headers that sit above these values.
             lo, hi = values[0].x0 - 70, values[-1].x1 + 70
             cols = [c for c in cols if lo <= c.xc <= hi]
             if cols and len(cols) >= min(2, len(values)):
-                header, header_idx = cols, k
-                for kk in range(k, max(-1, k - 4), -1):
+                header, header_idx = cols, top
+                for kk in range(k, max(-1, top - 4), -1):
                     if (b := _boundary_cols(rows[kk])):
                         bcols = b
                         break

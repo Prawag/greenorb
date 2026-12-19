@@ -117,7 +117,17 @@ case("header-split-over-rows", [COVER, grid(100, [
     ["", "", "25", "24"],
     ["Total Scope 1 emissions", "Metric tonnes of CO2 equivalent", "8,56,434", "7,90,112"],
 ], X4)], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112)],
-     status="known_gap", gap="_header_columns() reads one row at a time (E3).")
+     note="The period wraps inside the header cell.")
+
+# 5b. A three-line header: wording, then the period split over two more lines.
+case("header-three-lines", [COVER, grid(100, [
+    ["Parameter", "Unit", "Current Financial", "Previous Financial"],
+    ["", "", "Year (FY 2024-", "Year (FY 2023-"],
+    ["", "", "25)", "24)"],
+    ["Total Scope 1 emissions", "Metric tonnes of CO2 equivalent", "8,56,434", "7,90,112"],
+    ["Total volume of water withdrawal", "kilolitres", "4,56,789", "4,11,000"],
+], [40, 230, 390, 480], step=11)], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112),
+                                  E("water_withdrawal", 2025, 456789), E("water_withdrawal", 2024, 411000)])
 
 # 6. Current / previous year headers in a document whose year is not stated on the first pages.
 case("current-previous-year-headers", [[(40, 80, "Environment disclosures")], grid(100, [

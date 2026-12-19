@@ -60,6 +60,11 @@ def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, st
         if year is None or abs(top - year) <= 2:
             if top != year:
                 period_label = next((c.period_label for c in table if c.fiscal_year == top and c.period_label), period_label)
+            if top != year:
+                # "Current year" / "Previous year" columns were dated from the first guess: read them again.
+                table = []
+                for p in doc.pages:
+                    table.extend(extract_page(p, locale=locale, doc_year=top))
             year, year_method = top, "tables"
     return table, year, period_label, year_method, locale
 
