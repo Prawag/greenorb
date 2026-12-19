@@ -9,6 +9,8 @@ export default defineConfig({
       '/api': { target: process.env.VITE_PROXY_TARGET || 'http://localhost:5000', changeOrigin: true },
     },
   },
+  // Web tests only; the API (Backend/) and worker have their own suites.
+  test: { include: ['src/**/*.test.js'] },
   build: {
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
