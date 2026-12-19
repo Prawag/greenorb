@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from .metrics import METRICS, match_metric
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
-from .units import UnitMatch, match_unit, plausible, scale_words
+from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, scale_label
 
 
 @dataclass
@@ -289,7 +289,10 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
                 unit = UnitMatch(1.0, mdef.unit, f"assumed {mdef.unit}")
                 notes.append(f"Unit not stated near the row; assumed {mdef.unit}.")
                 conf -= 0.25
-        scale = scale_words(unit_src) if unit_src and unit.factor == 1.0 else 1.0
+        # "in lakh kilolitres", "'000 GJ": a scale word next to the unit multiplies every value in the row.
+        scale, scale_name = scale_label(unit_src) if unit_src and unit.label not in SCALED_LABELS else (1.0, None)
+        if scale_name:
+            notes.append(f"Values are stated in {scale_name} {unit.label}; multiplied by {scale:,.0f}.")
 
         numeric_vals = [c for c in values if not c.text.strip().endswith("%") or family == "pct"]
         if not numeric_vals:

@@ -129,3 +129,17 @@ def test_reports_that_missed_the_llm_are_read_again_within_limits(conn):
     assert _row(conn, "reports", ids["Missed A"][1])["status"] == "queued"
     assert db.requeue_llm_missed(conn, 10) == 0  # already waiting
     assert db.requeue_llm_missed(conn, 0) == 0
+
+
+def test_suspects_lists_tiny_totals_and_requeues_only_fetchable_reports(conn):
+    from greenorb_worker.units import SUSPECT_BELOW
+    c, r = _report(conn, "Tiny Water Co", status="processed")
+    c2, r2 = _report(conn, "Tiny Local Co", status="processed", url=None)
+    for company, report, value in ((c, r, 12.5), (c2, r2, 3.0), (c, r, 450000.0)):
+        conn.execute("""INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary)
+                        VALUES (%s, %s, 'water_withdrawal', %s, %s, 'm3', 'table', 0.8, true, true)""",
+                     (company, report, 2025 if value < 1000 else 2024, value))
+    rows = db.suspect_metrics(conn, SUSPECT_BELOW)
+    assert {(x["company"], x["value"], x["refetchable"]) for x in rows} == {("Tiny Water Co", 12.5, True), ("Tiny Local Co", 3.0, False)}
+    assert db.requeue_report(conn, r, c, "again") is True
+    assert db.requeue_report(conn, r, c, "again") is False

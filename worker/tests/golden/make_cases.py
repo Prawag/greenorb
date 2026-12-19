@@ -109,7 +109,7 @@ case("scale-lakh-kilolitres", [COVER, [(40, 60, "Water (all figures in lakh kilo
     ["Parameter", "FY 2024-25", "FY 2023-24"],
     ["Total volume of water withdrawal", "12.5", "11.9"],
 ], [40, 400, 480])], [E("water_withdrawal", 2025, 1250000), E("water_withdrawal", 2024, 1190000)],
-     status="known_gap", gap="scale_words() ignores lakh and crore, so 12.5 is stored as 12.5 m3 (E2).")
+     note="Scale word in a caption three rows above the values.")
 
 # 5. A period header split over two rows.
 case("header-split-over-rows", [COVER, grid(100, [

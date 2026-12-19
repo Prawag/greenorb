@@ -329,7 +329,7 @@ def requeue_llm_missed(conn: psycopg.Connection, limit: int, *, min_age_hours: i
         """SELECT r.id, r.company_id FROM esg.reports r
             WHERE r.status = 'processed' AND r.llm_status IN ('unavailable', 'not_configured')
               AND r.processed_at < now() - make_interval(hours => %s)
-              AND (r.source_url ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id))
+              AND (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id))
               AND NOT EXISTS (SELECT 1 FROM esg.jobs j WHERE j.report_id = r.id AND j.status IN ('queued', 'running'))
               AND (SELECT count(*) FROM esg.jobs j WHERE j.report_id = r.id) < %s
             ORDER BY r.processed_at LIMIT %s""",
@@ -344,6 +344,34 @@ def requeue_llm_missed(conn: psycopg.Connection, limit: int, *, min_age_hours: i
                  Jsonb([{"at": _now(), "level": "info", "message": "Read again: the LLM was unavailable the first time."}])),
             )
     return len(rows)
+
+
+def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[dict]:
+    """Stored primary figures too small to be company-wide totals (see units.SUSPECT_BELOW)."""
+    out = []
+    for metric, limit in bounds.items():
+        out += conn.execute(
+            """SELECT m.id, m.metric, m.fiscal_year, m.value, m.unit, m.raw_value, m.raw_unit, m.page, m.report_id, m.company_id,
+                      c.name AS company, r.source_type, r.file_name, r.status AS report_status,
+                      (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id)) AS refetchable
+                 FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+                WHERE m.metric = %s AND m.is_primary AND m.status = 'extracted' AND m.method <> 'legacy' AND m.value > 0 AND m.value < %s
+                ORDER BY c.name, m.fiscal_year DESC""",
+            (metric, limit),
+        ).fetchall()
+    return out
+
+
+def requeue_report(conn: psycopg.Connection, report_id: int, company_id: int, reason: str) -> bool:
+    """Queue a report the worker can fetch by itself, unless it is already waiting."""
+    with conn.transaction():
+        busy = conn.execute("SELECT 1 FROM esg.jobs WHERE report_id = %s AND status IN ('queued', 'running')", (report_id,)).fetchone()
+        if busy:
+            return False
+        conn.execute("UPDATE esg.reports SET status = 'queued', error = NULL WHERE id = %s", (report_id,))
+        conn.execute("INSERT INTO esg.jobs (kind, payload, company_id, report_id, logs) VALUES ('ingest_report', %s, %s, %s, %s)",
+                     (Jsonb({"report_id": report_id}), company_id, report_id, Jsonb([{"at": _now(), "level": "info", "message": reason}])))
+    return True
 
 
 def known_source_urls(conn: psycopg.Connection) -> set[str]:

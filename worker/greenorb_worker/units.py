@@ -102,16 +102,48 @@ def match_unit(text: str | None, family: str) -> UnitMatch | None:
     return None
 
 
+# Unit labels that already include their scale ("million tonnes", "megalitres"): never scale these twice.
+SCALED_LABELS = {
+    "billion tonnes", "million tonnes", "Mt (megatonnes)", "thousand tonnes", "billion litres", "million m3",
+    "million gallons", "megalitres", "thousand m3",
+}
+
+_MONEY = r"(?:₹|\brs\.?|\binr\b|\brupees?\b|\busd\b|\$|€|\beur\b)"
+# "per ₹ crore", "/ crore of turnover", "₹ in lakh": a money amount or an intensity denominator, not a scale.
+_NOT_A_SCALE = re.compile(
+    rf"(?:\bper\b|/)\s*(?:{_MONEY}\s*)?(?:in\s+)?(?:lakhs?|lacs?|crores?|millions?|mn|thousands?)\b"
+    rf"|{_MONEY}\s*(?:in\s+)?(?:lakhs?|lacs?|crores?|millions?|mn|billions?|bn|thousands?)\b"
+    rf"|(?:lakhs?|lacs?|crores?)\s+(?:of\s+)?(?:rupees|turnover|revenue)",
+    re.I,
+)
+_SCALES = [
+    (re.compile(r"\bcrores?\b|\bcr\.?(?=\s*(?:kl|lit|gj|kwh|units?)\b)", re.I), 1e7, "crore"),
+    (re.compile(r"\blakhs?\b|\blacs?\b", re.I), 1e5, "lakh"),
+    (re.compile(r"\bin\s+billions?\b|\(\s*billions?\s*\)|\b(?:billion|bn)\s+(?=[a-z])", re.I), 1e9, "billion"),
+    (re.compile(r"\bin\s+millions?\b|\(\s*(?:in\s+)?(?:millions?|mn)\s*\)|\b(?:million|mn)\s+(?=[a-z])", re.I), 1e6, "million"),
+    (re.compile(r"\bin\s+thousands?\b|\(\s*(?:in\s+)?thousands?\s*\)|['’`]\s*000s?\b|\b000s\b|\(\s*000s?\s*\)|\bthousand\s+(?=[a-z])", re.I), 1e3, "thousand"),
+]
+
+
+def scale_label(text: str | None) -> tuple[float, str | None]:
+    """Multiplier and name of a scale word attached to a unit or caption: ("in lakh kilolitres") -> (1e5, "lakh").
+
+    Indian filings state volumes in lakh (10^5) and crore (10^7); others use "in millions", "'000" or
+    "thousand GJ". Money amounts and intensity denominators ("per ₹ crore of turnover") are not scales."""
+    if not text:
+        return 1.0, None
+    t = _norm(text)
+    if _NOT_A_SCALE.search(t):
+        return 1.0, None
+    for pattern, factor, name in _SCALES:
+        if pattern.search(t):
+            return factor, name
+    return 1.0, None
+
+
 def scale_words(text: str | None) -> float:
     """Multiplier implied by scale words attached to a value or caption ("in millions", "lakh")."""
-    if not text:
-        return 1.0
-    t = text.lower()
-    if re.search(r"\bin\s+millions?\b|\(\s*millions?\s*\)", t):
-        return 1e6
-    if re.search(r"\bin\s+thousands?\b|\(\s*thousands?\s*\)", t):
-        return 1e3
-    return 1.0
+    return scale_label(text)[0]
 
 
 # Plausibility bounds on normalised values (largest emitters are ~10^9 tCO2e incl. Scope 3).
@@ -122,6 +154,25 @@ BOUNDS = {
     "t": (0.0, 5e9),
     "%": (0.0, 100.0),
 }
+
+
+# Company-wide totals below these are almost always a dropped scale ("12.5" lakh kL read as 12.5 m3) or a
+# ratio read as a total. They are kept, but flagged for review (flags.py, UNIT_SCALE_SUSPECT).
+SUSPECT_BELOW = {
+    "energy_total": 50.0,        # MWh: one small office uses more in a year
+    "water_withdrawal": 100.0,   # m3
+    "water_consumption": 100.0,  # m3
+    "ghg_scope1": 10.0,          # tCO2e
+    "ghg_scope2": 10.0,
+    "ghg_scope2_location": 10.0,
+    "ghg_scope12_total": 10.0,
+    "ghg_scope3": 10.0,
+}
+
+
+def suspiciously_small(metric: str, value: float | None) -> bool:
+    limit = SUSPECT_BELOW.get(metric)
+    return limit is not None and value is not None and 0 < value < limit
 
 
 def plausible(value: float, canonical: str) -> bool:

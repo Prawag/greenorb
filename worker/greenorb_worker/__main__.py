@@ -130,6 +130,29 @@ def cmd_analyse(settings: Settings, path: str, year: int | None, as_json: bool) 
     return 0
 
 
+def cmd_suspects(settings: Settings, requeue: bool) -> int:
+    """List stored figures that are too small to be company totals (usually a dropped "lakh" or "'000").
+    A dry run by default: nothing changes unless --requeue is given, and then the reports are only read again."""
+    from .units import SUSPECT_BELOW
+
+    conn = _connect(settings)
+    rows = db.suspect_metrics(conn, SUSPECT_BELOW)
+    reports: dict[int, dict] = {}
+    for r in rows:
+        print(f"{r['company'][:38]:38} report #{r['report_id']:<6} p.{r['page'] or '?':<4} {r['metric']:20} FY{r['fiscal_year']} "
+              f"{r['value']:>12,.2f} {r['unit']:5} (printed: {r['raw_value']} {r['raw_unit'] or ''})")
+        reports[r["report_id"]] = r
+    local = [r for r in reports.values() if not r["refetchable"]]
+    print(f"\n{len(rows)} figure(s) in {len(reports)} report(s) look too small. "
+          f"{len(local)} of those reports came from a local folder: read them again with `bulk <folder> --retry-suspect`.")
+    if requeue:
+        n = sum(db.requeue_report(conn, r["report_id"], r["company_id"], "Read again: a figure looked too small for its unit.")
+                for r in reports.values() if r["refetchable"])
+        print(f"Queued {n} report(s) to be read again.")
+    conn.close()
+    return 0
+
+
 def _page_set(spec: str | None) -> set[int] | None:
     """"41-44,60" -> {41, 42, 43, 44, 60}."""
     if not spec:
@@ -237,7 +260,7 @@ def _report_llm(settings: Settings) -> bool:
 
 def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, process: bool, pattern: str, batch: int,
              retry_empty: bool = False, workers: int = 1, screen: bool = True, db_limit_mb: float = 0,
-             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False) -> int:
+             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False, retry_suspect: bool = False) -> int:
     """Register local PDFs and read them, so figures appear while it runs.
 
     Safe to stop and restart: files already registered (by content hash) are skipped. Files that are not
@@ -247,6 +270,11 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
     conn = _connect(settings)
+    suspect_ids: set[int] = set()
+    if retry_suspect:
+        from .units import SUSPECT_BELOW
+        suspect_ids = {r["report_id"] for r in db.suspect_metrics(conn, SUSPECT_BELOW)}
+        log.info("%d report(s) hold a figure too small for its unit; their files will be read again.", len(suspect_ids))
     llm_ok = _report_llm(settings)
     if retry_no_llm and not llm_ok:
         log.warning("Not re-reading reports that missed the LLM: no working LLM key (see above).")
@@ -315,7 +343,7 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
             sha = hashlib.sha256(data).hexdigest()
             same = db.report_with_sha(conn, sha)
             redo = same and same["status"] in ("processed", "failed") and (
-                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")))
+                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")) or same["id"] in suspect_ids)
             if same and not redo:
                 counts["known"] += 1  # the old downloader saved one PDF under several names and years
                 continue
@@ -665,6 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--batch", type=int, default=20, help="process after every N newly registered files (default 20)")
     b.add_argument("--retry-empty", action="store_true", help="also re-read files whose earlier pass found no figures")
     b.add_argument("--retry-no-llm", action="store_true", help="also re-read files read while no LLM was available (needs a working key)")
+    b.add_argument("--retry-suspect", action="store_true", help="also re-read files with a figure too small for its unit (see `suspects`)")
     b.add_argument("--workers", type=int, default=1, help="read this many PDFs at once (default 1; 3 suits most laptops)")
     b.add_argument("--no-screen", action="store_true", help="load every PDF, even ones that don't look like this company's sustainability report")
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
@@ -678,6 +707,8 @@ def main(argv: list[str] | None = None) -> int:
     ev = sub.add_parser("eval", help="precision and recall of the table reader over worker/tests/golden")
     ev.add_argument("folder", nargs="?", default=None)
     ev.add_argument("--strict", action="store_true", help="exit 1 if a passing case fails or a known gap is fixed but not relabelled")
+    su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
+    su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
     rt.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
     rt.add_argument("--limit", type=int, default=None)
@@ -712,6 +743,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "suspects":
+        return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":
         return cmd_retext(settings, args.folder, args.limit)
     if args.cmd == "provenance":
@@ -719,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "bulk":
         return cmd_bulk(settings, args.folder, args.limit, args.store_files, not args.no_process, args.pattern, args.batch,
                         args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest,
-                        retry_no_llm=args.retry_no_llm)
+                        retry_no_llm=args.retry_no_llm, retry_suspect=args.retry_suspect)
     return 1
 
 
