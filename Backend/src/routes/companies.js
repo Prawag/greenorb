@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { HttpError, notFound, pageQuery, parse, requireAdmin, slugify } from '../http.js';
 import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
+import { COMPANY_SERIES_SQL } from '../publicMetrics.js';
 
 const SORTS = {
   name: 'c.name',
@@ -156,20 +157,7 @@ export function companiesRouter({ db, config }) {
                    CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END, created_at DESC`,
         [company.id],
       ),
-      db.query(
-        `SELECT m.id, m.metric, m.fiscal_year, m.period_label, m.value, m.unit, m.raw_value, m.raw_unit,
-                m.boundary, m.page, m.quote, m.method, m.confidence, m.grounded, m.status, m.report_id
-           FROM esg.metrics m
-          WHERE m.company_id = $1 AND m.status <> 'rejected'
-            -- Years after the report's own year are targets, not results (see migration 005).
-            AND m.fiscal_year <= LEAST(coalesce((SELECT r.fiscal_year FROM esg.reports r WHERE r.id = m.report_id), 9999),
-                                       EXTRACT(YEAR FROM now())::int)
-            AND (m.is_primary OR (m.value IS NULL AND NOT EXISTS (
-                  SELECT 1 FROM esg.metrics p WHERE p.company_id = m.company_id AND p.metric = m.metric
-                     AND p.fiscal_year = m.fiscal_year AND p.is_primary)))
-          ORDER BY m.metric, m.fiscal_year, m.id`,
-        [company.id],
-      ),
+      db.query(COMPANY_SERIES_SQL, [company.id]),
       // Products and services from the latest report that lists them (BRSR Section A).
       db.query(
         `SELECT p.name, p.nic_code, p.turnover_pct, p.raw_pct, p.page, p.report_id, p.fiscal_year

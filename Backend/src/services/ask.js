@@ -1,4 +1,5 @@
 import { METRIC_LABELS } from '../metrics.js';
+import { PUBLIC_SERIES_SQL } from '../publicMetrics.js';
 
 const STOP = new Set(
   `a an and are as at be by did do does for from has have how in is it its of on or that the their this to was were what when where which who why will with
@@ -73,12 +74,8 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
     [company.id],
   );
   const reportById = new Map(reports.map((r) => [r.id, r]));
-  const facts = await db.query(
-    `SELECT metric, fiscal_year, value, unit, page, report_id, method
-       FROM esg.metrics WHERE company_id = $1 AND is_primary
-      ORDER BY fiscal_year DESC, metric LIMIT 40`,
-    [company.id],
-  );
+  const facts = await db.query(`${PUBLIC_SERIES_SQL} LIMIT 120`, [company.id]);
+  facts.sort((a, b) => b.fiscal_year - a.fiscal_year || a.metric.localeCompare(b.metric));
 
   const sources = passages.map((p, i) => ({
     n: i + 1,
@@ -112,7 +109,7 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
     .map(
       (f) =>
         `- ${METRIC_LABELS[f.metric] || f.metric}, FY${f.fiscal_year}: ${fmt(f.value)} ${f.unit}` +
-        (f.page ? ` (report #${f.report_id}, page ${f.page}${f.method === 'legacy' ? ', unverified legacy import' : ''})` : ''),
+        (f.page ? ` (report #${f.report_id}, page ${f.page})` : ''),
     )
     .join('\n');
   const context = sources

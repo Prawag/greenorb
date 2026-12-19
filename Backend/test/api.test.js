@@ -292,6 +292,33 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const detail = await request(app).get('/api/companies/plausible-co');
     const years = detail.body.metrics.find((m) => m.key === 'ghg_scope1').points.map((p) => p.fiscal_year);
     expect(years).toEqual([2024]);
+    // The company page follows the same rule as the summary: the 2 tCO2e slip is not a public figure.
+    expect(detail.body.metrics.find((m) => m.key === 'ghg_scope2')).toBeUndefined();
+  });
+
+  it('applies one rule for public figures on the company page and in Ask', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('one-rule-co', 'One Rule Co') RETURNING id`);
+    const legacy = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'legacy', 'legacy', 2023) RETURNING id`, [c.id]);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+    const add = (report, metric, year, value, method, primary) => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+       VALUES ($1, $2, $3, $4, $5, 'tCO2e', $6, 0.9, true, $7, 3, 'q')`, [c.id, report, metric, year, value, method, primary]);
+    await add(legacy.id, 'ghg_scope1', 2023, 777777, 'legacy', true); // a v3 import that is still marked primary
+    await add(r.id, 'ghg_scope1', 2024, 51234, 'table', true);
+    await add(r.id, 'ghg_scope1', 2035, 20000, 'table', true); // a target
+    await add(r.id, 'ghg_scope3', 2024, null, 'table', false); // printed as "-"
+    const detail = await request(app).get('/api/companies/one-rule-co');
+    const s1 = detail.body.metrics.find((m) => m.key === 'ghg_scope1').points;
+    expect(s1.map((p) => [p.fiscal_year, p.value, p.method])).toEqual([[2024, 51234, 'table']]);
+    expect(detail.body.metrics.find((m) => m.key === 'ghg_scope3').points[0].value).toBeNull();
+
+    const { answerQuestion } = await import('../src/services/ask.js');
+    let prompt = '';
+    const llm = { configured: true, embeddingsProvider: 'none', chat: async ({ user }) => { prompt = user; return { text: 'ok', provider: 'test', model: 'm', latencyMs: 1 }; } };
+    await answerQuestion({ db, llm, useVector: false }, { company: { id: c.id, name: 'One Rule Co' }, question: 'What were scope 1 emissions?' });
+    expect(prompt).toContain('51,234');
+    expect(prompt).not.toContain('777,777');
+    expect(prompt).not.toContain('FY2035');
   });
 
   it('shows products, LCA and provenance, hiding personal details publicly', async () => {
