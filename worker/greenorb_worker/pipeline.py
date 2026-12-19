@@ -21,7 +21,7 @@ from .products import extract_lca, extract_products
 from . import provenance as prov
 from .select import merge
 from .signals import detect_assurance, detect_claims, detect_frameworks
-from .tables import extract_page
+from .tables import extract_page, table_tail
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,16 @@ class TransientError(RuntimeError):
         self.code = code
 
 
+def _read_pages(doc, locale: str, year: int | None) -> list:
+    """Every page's table readings, handing each page the header of a table left open on the one before."""
+    out: list = []
+    tail = None
+    for p in doc.pages:
+        out.extend(extract_page(p, locale=locale, doc_year=year, prev=tail))
+        tail = table_tail(p, year, tail)
+    return out
+
+
 def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, str | None, str, str]:
     """The deterministic pass: every table reading, plus the report year it implies.
 
@@ -50,9 +60,7 @@ def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, st
     texts = [p.text for p in doc.pages]
     locale = detect_locale("\n".join(texts))
     year, period_label, year_method = detect_report_year(texts, year_hint)
-    table: list = []
-    for p in doc.pages:
-        table.extend(extract_page(p, locale=locale, doc_year=year))
+    table = _read_pages(doc, locale, year)
     # The latest year with GHG data in the tables is the most reliable report year.
     ghg_years = Counter(c.fiscal_year for c in table if c.metric.startswith("ghg_") and c.value is not None)
     if ghg_years:
@@ -62,9 +70,7 @@ def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, st
                 period_label = next((c.period_label for c in table if c.fiscal_year == top and c.period_label), period_label)
             if top != year:
                 # "Current year" / "Previous year" columns were dated from the first guess: read them again.
-                table = []
-                for p in doc.pages:
-                    table.extend(extract_page(p, locale=locale, doc_year=top))
+                table = _read_pages(doc, locale, top)
             year, year_method = top, "tables"
     return table, year, period_label, year_method, locale
 

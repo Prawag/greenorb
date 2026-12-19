@@ -146,7 +146,37 @@ case("table-continued-next-page", [COVER, grid(760, [
     ["Total Scope 2 emissions", "Metric tonnes of CO2 equivalent", "1,23,456", "1,20,001"],
 ], X4)], [E("energy_total", 2025, 1234567 * 0.277777778), E("energy_total", 2024, 1122333 * 0.277777778), E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112),
           E("ghg_scope2", 2025, 123456), E("ghg_scope2", 2024, 120001)],
-     status="known_gap", gap="The header search stops at the top of the page (E4).")
+     note="Headings are only on the first page.")
+
+# 7b. The same over three pages, with a page number at the foot of each.
+case("table-spans-three-pages", [COVER, grid(746, [
+    ["Parameter", "Unit", "FY 2024-25", "FY 2023-24"],
+    ["Total energy consumed (A+B+C+D+E+F)", "GJ", "12,34,567", "11,22,333"],
+], X4) + [(290, 800, "41")], grid(80, [
+    ["Total volume of water withdrawal", "kilolitres", "4,56,789", "4,11,000"],
+    ["Total volume of water consumption", "kilolitres", "3,10,500", "2,98,400"],
+], X4) + [(290, 800, "42")], grid(80, [
+    ["Total Scope 1 emissions", "Metric tonnes of CO2 equivalent", "8,56,434", "7,90,112"],
+], X4) + [(290, 800, "43")]], [
+    E("energy_total", 2025, 1234567 * 0.277777778), E("energy_total", 2024, 1122333 * 0.277777778),
+    E("water_withdrawal", 2025, 456789), E("water_withdrawal", 2024, 411000), E("water_consumption", 2025, 310500), E("water_consumption", 2024, 298400),
+    E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112)])
+
+# 7c. A table that ends mid-page must not lend its headings to figures on the next page.
+case("closed-table-does-not-carry", [COVER, grid(200, [
+    ["Parameter", "Unit", "FY 2024-25", "FY 2023-24"],
+    ["Total energy consumed (A+B+C+D+E+F)", "GJ", "12,34,567", "11,22,333"],
+], X4) + [(40, 300 + 14 * i, f"Narrative paragraph line {i} about governance and policies of the company.") for i in range(20)],
+    grid(80, [["Total Scope 1 emissions", "Metric tonnes of CO2 equivalent", "8,56,434", "7,90,112"]], X4)],
+    [E("energy_total", 2025, 1234567 * 0.277777778), E("energy_total", 2024, 1122333 * 0.277777778)],
+    absent=["ghg_scope1"], note="Two unlabelled columns on the next page have no period of their own.")
+
+# 7d. Figures on the next page that do not sit under the carried columns are left alone.
+case("misaligned-next-page-does-not-carry", [COVER, grid(760, [
+    ["Parameter", "Unit", "FY 2024-25", "FY 2023-24"],
+    ["Total energy consumed (A+B+C+D+E+F)", "GJ", "12,34,567", "11,22,333"],
+], X4), grid(80, [["Total Scope 1 emissions", "tCO2e", "8,56,434", "7,90,112"]], [40, 180, 240, 310])],
+    [E("energy_total", 2025, 1234567 * 0.277777778), E("energy_total", 2024, 1122333 * 0.277777778)], absent=["ghg_scope1"])
 
 # 8. Standalone and consolidated columns under one period.
 case("standalone-consolidated", [COVER, [(330, 86, "Standalone"), (470, 86, "Consolidated")] + grid(100, [

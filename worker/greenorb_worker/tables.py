@@ -156,6 +156,39 @@ def _header_at(rows: list[Row], k: int, doc_year: int | None) -> tuple[list[Head
     return best, top
 
 
+@dataclass
+class Tail:
+    """The header of a table still open at the bottom of a page, for rows that continue on the next one."""
+    page: int
+    cols: list[HeaderCol]
+    bcols: list[tuple[float, str]]
+    caption: str  # header lines and the lines just above them, where the unit is usually stated
+
+
+def table_tail(page: Page, doc_year: int | None, prev: "Tail | None" = None) -> "Tail | None":
+    """The last period header on `page`, if its table runs to the bottom of the page.
+
+    A page with no header of its own passes the previous page's header on, so a table can span three pages."""
+    rows = page.rows
+    for k in range(len(rows) - 1, -1, -1):
+        cols, top = _header_at(rows, k, doc_year)
+        if len(cols) < 2:
+            continue
+        last_value = max((i for i in range(k + 1, len(rows)) if any(_is_value_cell(c) for c in rows[i].cells[1:])), default=None)
+        open_at_bottom = k >= len(rows) - 4 or (last_value is not None and last_value >= len(rows) - 4)
+        if not open_at_bottom:
+            return None
+        bcols: list[tuple[float, str]] = []
+        for kk in range(k, max(-1, top - 4), -1):
+            if (b := _boundary_cols(rows[kk])):
+                bcols = b
+                break
+        return Tail(page.number, cols, bcols, " ".join(r.text for r in rows[max(0, top - 3): k + 1]))
+    if prev is not None and prev.page == page.number - 1 and rows:
+        return Tail(page.number, prev.cols, prev.bcols, prev.caption)
+    return None
+
+
 def _boundary_cols(row: Row) -> list[tuple[float, str]]:
     return [(c.xc, m.group(1).lower()) for c in row.cells if (m := _BOUNDARY.search(c.text))]
 
@@ -223,8 +256,13 @@ def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
     return labels, units, values
 
 
-def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None) -> list[Candidate]:
+def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None, prev: Tail | None = None) -> list[Candidate]:
+    """Readings from one page. `prev` is the header of a table left open on the page before (see table_tail)."""
     rows = page.rows
+    if prev is not None and prev.page != page.number - 1:
+        prev = None
+    # Rows above this page's first own header may belong to the table carried over from the previous page.
+    first_header = next((k for k, r in enumerate(rows) if len(_header_columns(r, doc_year)) >= 2), len(rows)) if prev else 0
     parts = [_row_parts(r) for r in rows]
     has_values = [bool(v) and any(parse_number(c.text, locale) is not None or is_null_token(c.text) for c in v) for _, _, v in parts]
     out: list[Candidate] = []
@@ -300,6 +338,16 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
                         break
                 break
         # Same-row headers are rare but appear in charts ("2023 1,234"): ignore them.
+        carried = False
+        if not header and prev is not None and i < first_header:
+            lo, hi = values[0].x0 - 70, values[-1].x1 + 70
+            cols = [c for c in prev.cols if lo <= c.xc <= hi]
+            xs = sorted(c.xc for c in cols)
+            tol = max(25.0, min((b - a for a, b in zip(xs, xs[1:])), default=80.0) * 0.6)
+            nums = [c for c in values if not is_null_token(c.text) and not c.text.strip().endswith("%")]
+            # Every number must sit under one of the carried columns, or this is some other block of figures.
+            if cols and nums and all(min(abs(h.xc - c.xc) for h in cols) <= tol for c in nums):
+                header, bcols, carried = cols, prev.bcols, True
 
         # Unit: own row, label, then captions between the header and this row.
         unit: UnitMatch | None = None
@@ -315,8 +363,13 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
                 if (u := match_unit(rows[k].text, family)):
                     unit, unit_src = u, rows[k].text
                     break
+        if unit is None and carried and (u := match_unit(prev.caption, family)):
+            unit, unit_src = u, prev.caption
         notes: list[str] = []
         conf = 0.82
+        if carried:
+            notes.append(f"Column headings are on page {prev.page}; this table continues from there.")
+            conf -= 0.1
         if unit is None:
             if family == "pct":
                 unit = UnitMatch(1.0, "%", "%")
