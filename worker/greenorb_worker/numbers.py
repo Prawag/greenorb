@@ -184,22 +184,59 @@ _BRSR_YEAR = re.compile(
 )
 
 
+_YEAR_ENDED = re.compile(
+    r"(?:financial\s+|fiscal\s+|reporting\s+)?(?:year|period)\s+end(?:ed|ing)\s+(?:on\s+)?(?:\d{1,2}(?:st|nd|rd|th)?\s+)?"
+    r"(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?)?((?:19|20)\d{2})",
+    re.I,
+)
+_TITLE_YEAR = re.compile(
+    r"(?:sustainab\w+|esg|annual|integrated|impact|responsib\w+|brsr|csr|climate|non-financial|tcfd)(?:\s+(?:and|&)\s+\w+)?\s+"
+    r"(?:report|review|statement|disclosures?)\s*(?:for\s+)?(?:the\s+)?(?:financial\s+year\s+|fiscal\s+year\s+|year\s+)?[-–:|]?\s*"
+    r"((?:F\.?Y\.?\s*'?)?(?:(?:19|20)\d{2}\s*[-–/]\s*(?:19|20)?\d{2}|(?:19|20)\d{2}|\d{2}\s*[-–/]\s*\d{2}|\d{2})\b)",
+    re.I,
+)
+# Years named as goals, not as the period reported on.
+_GOAL_BEFORE = re.compile(r"(?:\bby|\btargets?|\bgoals?|\bambitions?|\btowards|\buntil|\bnet[\s-]?zero|\bvision|\broadmap|\bstrategy|\boutlook|\bagenda)\W{0,12}(?:for\s+|of\s+)?$", re.I)
+_GOAL_AFTER = re.compile(r"^\W{0,3}(?:targets?|goals?|ambitions?|commitments?|vision|roadmap|strategy|agenda)\b", re.I)
+
+
+def _is_goal_year(text: str, start: int, end: int) -> bool:
+    return bool(_GOAL_BEFORE.search(text[max(0, start - 40):start]) or _GOAL_AFTER.search(text[end:end + 24]))
+
+
 def detect_report_year(pages_text: list[str], hint: int | None = None) -> tuple[int | None, str | None, str]:
-    """Best guess of the fiscal year a report covers. Returns (year, label, method)."""
+    """Best guess of the fiscal year a report covers. Returns (year, label, method).
+
+    In order: the BRSR statement of the reporting year, the report's own title ("Sustainability Report
+    2024"), a "year ended 31 March 2025" statement, then the year named most often on the first pages,
+    leaving out years named as targets ("by 2030", "2025 goals")."""
     joined = "\n".join(pages_text[:40])
     m = _BRSR_YEAR.search(joined)
     if m:
         p = parse_period(f"{m.group(1)}-{m.group(2)}")
         if p:
             return p[0], p[1], "brsr_statement"
+    front = "\n".join(pages_text[:3])
+    for m in _TITLE_YEAR.finditer(front):
+        token = m.group(1)
+        p = parse_period(token if re.search(r"(?:19|20)\d{2}|F\.?Y", token, re.I) else f"FY{token}")
+        if p and not _is_goal_year(front, m.start(1), m.end(1)):
+            return p[0], p[1], "title"
+    m = _YEAR_ENDED.search("\n".join(pages_text[:6]))
+    if m:
+        return int(m.group(1)), m.group(0).strip()[:60], "year_ended"
     counts: Counter[int] = Counter()
     labels: dict[int, str] = {}
     for t in pages_text[:6]:
-        for y, label in periods_in_text(t):
-            counts[y] += 1
-            labels.setdefault(y, label)
-        for y in re.findall(r"\b(20[12]\d)\b", t):
-            counts[int(y)] += 0.5
+        for pat in (_SHORT_RANGE, *_PERIOD_PATTERNS[:2]):
+            for pm in pat.finditer(t):
+                p = parse_period(pm.group(0))
+                if p and not _is_goal_year(t, pm.start(), pm.end()):
+                    counts[p[0]] += 1
+                    labels.setdefault(p[0], p[1])
+        for ym in re.finditer(r"\b(20[12]\d)\b", t):
+            if not _is_goal_year(t, ym.start(), ym.end()):
+                counts[int(ym.group(1))] += 0.5
     if counts:
         year = max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
         return year, labels.get(year), "cover_pages"

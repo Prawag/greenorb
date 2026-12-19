@@ -202,7 +202,7 @@ case("report-year-on-cover", [[(40, 80, "Sustainability Report 2024"), (40, 110,
     ["Parameter", "Unit", "Current year", "Previous year"],
     ["Total Scope 1 emissions", "tCO2e", "8,56,434", "7,90,112"],
 ], X4)], [E("ghg_scope1", 2024, 856434), E("ghg_scope1", 2023, 790112)],
-     status="known_gap", gap="detect_report_year() counts year mentions, so the target year wins (E8).")
+     note="The title names the report year once; a target year appears more often.")
 
 # 11. European number formats.
 case("european-decimal-commas", [[(40, 60, "Nachhaltigkeitsbericht 2024"), (40, 80, "Anteil 12,5 % und 33,1 % sowie 1.234.567,8 und 2.345.678,9 und 7,25 %")] + grid(110, [

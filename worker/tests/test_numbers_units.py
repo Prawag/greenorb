@@ -116,3 +116,22 @@ def test_tiny_company_totals_are_flagged():
     flags = evaluate([c, ok], report_year=2025, assurance=Assurance(), claims=Claims(), conflicts=[], history={})
     hit = [f for f in flags if f.code == "UNIT_SCALE_SUSPECT"]
     assert len(hit) == 1 and hit[0].metric == ("water_withdrawal", 2025) and hit[0].evidence["page"] == 4
+
+
+def test_report_year_prefers_title_and_year_end_over_target_years():
+    from greenorb_worker.numbers import detect_report_year as d
+    cases = [
+        ("Sustainability Report 2024\nOur 2025 goals: 2025 water target, 2025 waste target\nOn track for 2025", 2024, "title"),
+        ("Integrated Annual Report 2024-25\nNet zero by 2040. 2030 targets.", 2025, "title"),
+        ("ESG Report FY23", 2023, "title"),
+        ("Sustainability Report 23-24", 2024, "title"),
+        ("Business Responsibility & Sustainability Report\nfor the financial year ended 31st March, 2025", 2025, "year_ended"),
+        ("Annual Report and Accounts\nFor the year ended 31 December 2023", 2023, "year_ended"),
+        ("Climate Report\nPublished in 2024. Covering 2023 2023 2023 performance. Roadmap 2030", 2023, "cover_pages"),
+        ("Our Vision 2030\nSustainability Report", None, "hint"),
+    ]
+    for text, year, method in cases:
+        got = d([text])
+        assert (got[0], got[2]) == (year, method), text
+    assert d(["Financial Year for which reporting is being done: 2023-24", "Sustainability Report 2022"])[2] == "brsr_statement"
+    assert d(["no years here"], hint=2021) == (2021, None, "hint")
