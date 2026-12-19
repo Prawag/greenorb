@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { HttpError, notFound, pageQuery, parse, requireAdmin, slugify } from '../http.js';
 import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
-import { COMPANY_SERIES_SQL } from '../publicMetrics.js';
+import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
+import { buildSeries } from '../services/trends.js';
 
 const SORTS = {
   name: 'c.name',
@@ -178,6 +179,41 @@ export function companiesRouter({ db, config }) {
       (metrics[row.metric] ||= { key: row.metric, ...METRICS[row.metric], points: [] }).points.push(row);
     }
     res.json({ company, summary, reports, flags, metrics: Object.values(metrics), products, lca: lca ? { report_id: lca.report_id, fiscal_year: lca.fiscal_year, ...lca.lca } : null });
+  });
+
+  // Multi-year series per metric with year-on-year change and compound growth, ready to draw.
+  r.get('/:slug/series', async (req, res) => {
+    const company = await findCompany(db, req.params.slug);
+    if (!company) throw notFound('Company');
+    const [rows, spread] = await Promise.all([
+      db.query(PUBLIC_SERIES_SQL, [company.id]),
+      // The same metric and year read from two reports with figures more than 5% apart: a restatement.
+      db.query(
+        `SELECT metric, fiscal_year FROM esg.public_metrics WHERE company_id = $1
+          GROUP BY metric, fiscal_year
+         HAVING count(DISTINCT report_id) > 1 AND max(value) - min(value) > 0.05 * max(value)`,
+        [company.id],
+      ),
+    ]);
+    const restated = new Map();
+    for (const s of spread) (restated.get(s.metric) || restated.set(s.metric, new Set()).get(s.metric)).add(s.fiscal_year);
+    const byMetric = new Map();
+    for (const row of rows) {
+      const { quote, page, report_id: reportId, raw_value: rawValue, raw_unit: rawUnit, period_label: periodLabel, id, metric, ...rest } = row;
+      (byMetric.get(metric) || byMetric.set(metric, []).get(metric)).push({
+        ...rest, metric_id: id, period_label: periodLabel, raw_value: rawValue, raw_unit: rawUnit, source: { report_id: reportId, page, quote },
+      });
+    }
+    const metrics = Object.entries(METRICS)
+      .filter(([key]) => byMetric.has(key))
+      .map(([key, def]) => ({ key, ...def, ...buildSeries(byMetric.get(key), { kind: def.kind, restated: restated.get(key) }) }));
+    const years = rows.map((x) => x.fiscal_year);
+    res.json({
+      company: { slug: company.slug, name: company.name, sector: company.sector, country: company.country },
+      first_year: years.length ? Math.min(...years) : null,
+      last_year: years.length ? Math.max(...years) : null,
+      metrics,
+    });
   });
 
   const companyBody = z.object({
