@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { createDb } from '../src/db.js';
 import { hasVectorColumn, migrate } from '../src/migrate.js';
 import { createLlm } from '../src/services/llm.js';
-import { cachePolicy, clientKey, createApp } from '../src/app.js';
+import { cachePolicy, clientKey, createApp, keySource } from '../src/app.js';
 import { csvCell } from '../src/routes/companies.js';
 import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
@@ -51,10 +51,17 @@ describe('cache headers and rate-limit keys', () => {
     expect(run('POST', '/ask')).toBe('no-store');
   });
   it('keys proxied reads by visitor and everything else by connection', () => {
-    const req = (method, fwd) => ({ method, ip: '203.0.113.9', get: (h) => (h === 'x-vercel-forwarded-for' ? fwd : undefined) });
+    const req = (method, fwd, real) => ({
+      method,
+      ip: '203.0.113.9',
+      get: (h) => (h === 'x-vercel-forwarded-for' ? fwd : h === 'x-real-ip' ? real : undefined),
+    });
     expect(clientKey(req('GET', '198.51.100.7, 10.0.0.1'))).toBe('198.51.100.7');
     expect(clientKey(req('POST', '198.51.100.7'))).toBe('203.0.113.9');
     expect(clientKey(req('GET', undefined))).toBe('203.0.113.9');
+    expect(clientKey(req('GET', undefined, '198.51.100.8'))).toBe('198.51.100.8');
+    expect(clientKey(req('POST', undefined, '198.51.100.8'))).toBe('203.0.113.9');
+    expect(keySource(req('GET', '198.51.100.7'))[0]).toBe('visitor');
   });
 });
 

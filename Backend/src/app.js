@@ -35,6 +35,11 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
 
   app.use(compression());
   app.use(express.json({ limit: '256kb' }));
+  // Says which address the rate limit counted (not the address itself), so a shared key is easy to spot.
+  app.use('/api', (req, res, next) => {
+    res.set('X-RateLimit-Key', keySource(req)[0]);
+    next();
+  });
   app.use(
     '/api',
     rateLimit({
@@ -69,13 +74,23 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
 }
 
 /**
- * Rate-limit key. Public reads reach us through the web host's proxy (vercel.json), so the
- * connecting address is the proxy's; Vercel overwrites x-vercel-forwarded-for with the visitor's
- * address. Only GETs trust it: writes and sign-in checks are always keyed on the real connection.
+ * Where a request's rate-limit key comes from. Public reads reach us through the web host's proxy
+ * (vercel.json), so the connecting address is a proxy's that many visitors share; Vercel puts the
+ * visitor's own address in x-vercel-forwarded-for (and x-real-ip). Only GETs trust those: writes
+ * and sign-in checks are always keyed on the real connection.
  */
+export function keySource(req) {
+  if (req.method === 'GET') {
+    const vercel = String(req.get('x-vercel-forwarded-for') || '').split(',')[0].trim();
+    if (vercel) return ['visitor', vercel];
+    const real = String(req.get('x-real-ip') || '').trim();
+    if (real) return ['real-ip', real];
+  }
+  return ['connection', req.ip || ''];
+}
+
 export function clientKey(req) {
-  const fwd = req.method === 'GET' ? String(req.get('x-vercel-forwarded-for') || '').split(',')[0].trim() : '';
-  return ipKeyGenerator(fwd || req.ip || '');
+  return ipKeyGenerator(keySource(req)[1]);
 }
 
 /**
