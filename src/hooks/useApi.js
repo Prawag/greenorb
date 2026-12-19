@@ -40,6 +40,11 @@ export function useApi(path, { poll = 0, enabled = true, cache = false } = {}) {
   const [loading, setLoading] = useState(Boolean(path && enabled));
   const [stale, setStale] = useState(() => Boolean(useCache && path && readCache(path)));
   const ctrl = useRef(null);
+  const retry = useRef(null);
+  const dataRef = useRef(data);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   const load = useCallback(
     async (quiet = false) => {
@@ -55,17 +60,28 @@ export function useApi(path, { poll = 0, enabled = true, cache = false } = {}) {
         setStale(false);
         if (useCache) writeCache(path, d);
       } catch (e) {
-        if (e.name !== 'AbortError') setError(e);
+        if (e.name === 'AbortError') return;
+        if (e.transient && dataRef.current != null) {
+          // Keep showing what we have (marked as not current) and try again shortly, instead of
+          // replacing good figures with an error because the server was briefly busy.
+          setStale(true);
+          setError(null);
+          clearTimeout(retry.current);
+          if (!poll) retry.current = setTimeout(() => load(true), 30000);
+        } else setError(e);
       } finally {
         if (ctrl.current === c) setLoading(false);
       }
     },
-    [path, enabled, useCache],
+    [path, enabled, useCache, poll],
   );
 
   useEffect(() => {
     load();
-    return () => ctrl.current?.abort();
+    return () => {
+      ctrl.current?.abort();
+      clearTimeout(retry.current);
+    };
   }, [load]);
 
   useEffect(() => {

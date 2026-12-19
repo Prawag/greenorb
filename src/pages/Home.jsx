@@ -407,7 +407,7 @@ export default function Home() {
 
       <aside className="home-side">
         {(globe.stale || stats.stale) && !(globe.error || stats.error) && (
-          <p className="small muted stale-note" role="status">Showing figures from your last visit. Updating…</p>
+          <p className="small muted stale-note" role="status">Showing the most recent figures we have. Refreshing…</p>
         )}
         {(globe.error || stats.error) && <ErrorNotice error={globe.error || stats.error} onRetry={() => { globe.reload(); stats.reload(); }} />}
         {empty ? (
