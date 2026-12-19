@@ -1,0 +1,114 @@
+{
+  "note": "The metric catalogue. Two identical copies: Backend/src/metrics.catalog.json and worker/greenorb_worker/metrics_catalog.json. A test in each suite fails when they differ. A new key also needs a migration that adds it to esg.metric_defs.",
+  "metrics": [
+    {
+      "key": "ghg_scope1",
+      "label": "Scope 1 emissions",
+      "family": "ghg",
+      "unit": "tCO2e",
+      "kind": "absolute"
+    },
+    {
+      "key": "ghg_scope2_location",
+      "label": "Scope 2 emissions (location-based)",
+      "family": "ghg",
+      "unit": "tCO2e",
+      "kind": "absolute"
+    },
+    {
+      "key": "ghg_scope2_market",
+      "label": "Scope 2 emissions (market-based)",
+      "family": "ghg",
+      "unit": "tCO2e",
+      "kind": "absolute"
+    },
+    {
+      "key": "ghg_scope2",
+      "label": "Scope 2 emissions",
+      "family": "ghg",
+      "unit": "tCO2e",
+      "kind": "absolute"
+    },
+    {
+      "key": "ghg_scope3",
+      "label": "Scope 3 emissions",
+      "family": "ghg",
+      "unit": "tCO2e",
+      "kind": "absolute"
+    },
+    {
+      "key": "ghg_scope12_total",
+      "label": "Scope 1 + 2 emissions (reported total)",
+      "family": "ghg",
+      "unit": "tCO2e",
+      "kind": "absolute"
+    },
+    {
+      "key": "energy_total",
+      "label": "Total energy consumption",
+      "family": "energy",
+      "unit": "MWh",
+      "kind": "absolute"
+    },
+    {
+      "key": "energy_renewable_pct",
+      "label": "Renewable energy share",
+      "family": "pct",
+      "unit": "%",
+      "kind": "share"
+    },
+    {
+      "key": "water_withdrawal",
+      "label": "Water withdrawal",
+      "family": "water",
+      "unit": "m3",
+      "kind": "absolute"
+    },
+    {
+      "key": "water_consumption",
+      "label": "Water consumption",
+      "family": "water",
+      "unit": "m3",
+      "kind": "absolute"
+    },
+    {
+      "key": "waste_generated",
+      "label": "Waste generated",
+      "family": "waste",
+      "unit": "t",
+      "kind": "absolute"
+    },
+    {
+      "key": "intensity_ghg_revenue",
+      "label": "Scope 1 + 2 intensity per revenue (as reported)",
+      "family": "intensity",
+      "unit": "tCO2e/INR crore",
+      "kind": "intensity",
+      "of": "ghg"
+    },
+    {
+      "key": "intensity_energy_revenue",
+      "label": "Energy intensity per revenue (as reported)",
+      "family": "intensity",
+      "unit": "MWh/INR crore",
+      "kind": "intensity",
+      "of": "energy"
+    },
+    {
+      "key": "intensity_water_revenue",
+      "label": "Water intensity per revenue (as reported)",
+      "family": "intensity",
+      "unit": "m3/INR crore",
+      "kind": "intensity",
+      "of": "water"
+    },
+    {
+      "key": "intensity_waste_revenue",
+      "label": "Waste intensity per revenue (as reported)",
+      "family": "intensity",
+      "unit": "t/INR crore",
+      "kind": "intensity",
+      "of": "waste"
+    }
+  ]
+}

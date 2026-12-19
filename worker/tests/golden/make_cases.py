@@ -87,8 +87,29 @@ case("brsr-wrapped-labels", [COVER, [
     (40, 162, "CH4, N2O, HFCs, PFCs, SF6, NF3, if available)"),
     (40, 185, "Total Scope 1 and Scope 2 emissions per rupee of"),
     (200, 191, "tCO2e/crore"), (360, 191, "19.06"), (460, 191, "22.65"), (40, 197, "turnover"),
-]], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 711746), E("ghg_scope2", 2025, 83179), E("ghg_scope2", 2024, 72053)],
-     absent=["ghg_scope12_total"], note="An intensity row must not be read as a Scope 1+2 total.")
+]], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 711746), E("ghg_scope2", 2025, 83179), E("ghg_scope2", 2024, 72053),
+      E("intensity_ghg_revenue", 2025, 19.06), E("intensity_ghg_revenue", 2024, 22.65)],
+     absent=["ghg_scope12_total"], note="The intensity row is a reported intensity, never a Scope 1+2 total.")
+
+# 2b. BRSR Core intensity rows in their usual unit spellings; PPP and physical-output rows are other measures.
+XI = [40, 330, 440, 510]
+case("brsr-intensity-rows", [COVER, grid(100, [
+    ["Parameter", "Unit", "FY 2024-25", "FY 2023-24"],
+    ["Total Scope 1 emissions", "tCO2e", "8,56,434", "7,90,112"],
+    ["Total Scope 1 and Scope 2 emissions per rupee of turnover", "tCO2e / Rs. crore", "19.06", "22.65"],
+    ["Total Scope 1 and Scope 2 emission intensity per rupee of turnover (PPP)", "tCO2e / Rs. crore", "400", "420"],
+    ["Total Scope 1 and Scope 2 emission intensity in terms of physical output", "tCO2e / tonne", "1.9", "2.1"],
+    ["Energy intensity per rupee of turnover", "GJ per rupee", "0.0000052", "0.0000061"],
+    ["Water intensity per rupee of turnover", "kL / Rs. lakh", "0.12", "0.15"],
+    ["Waste intensity per rupee of turnover", "MT / INR million", "0.004", "0.005"],
+], XI, step=13)], [
+    E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112),
+    E("intensity_ghg_revenue", 2025, 19.06), E("intensity_ghg_revenue", 2024, 22.65),
+    E("intensity_energy_revenue", 2025, 0.0000052 * 1e7 * 0.277777778), E("intensity_energy_revenue", 2024, 0.0000061 * 1e7 * 0.277777778),
+    E("intensity_water_revenue", 2025, 12.0), E("intensity_water_revenue", 2024, 15.0),
+    E("intensity_waste_revenue", 2025, 0.04), E("intensity_waste_revenue", 2024, 0.05),
+], absent=["ghg_scope12_total", "energy_total", "water_withdrawal", "water_consumption", "waste_generated"],
+     note="Stored per INR crore of revenue: per rupee x 10^7, per lakh x 100, per million x 10.")
 
 # 3. Calendar years as bare column heads, thousand tonnes, market and location Scope 2.
 case("gri-calendar-years-kt", [[(40, 60, "Sustainability Report 2024"), (40, 80, "GHG emissions (thousand tonnes CO2e)")] + grid(110, [

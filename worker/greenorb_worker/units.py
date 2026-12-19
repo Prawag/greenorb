@@ -146,6 +146,46 @@ def scale_words(text: str | None) -> float:
     return scale_label(text)[0]
 
 
+# ── Ratio units for reported revenue intensity ────────────────────────────────────────────────
+_INR = re.compile(r"₹|\brs\.?(?![a-z])|\binr\b|\brupees?\b|\bcrores?\b|\blakhs?\b|\blacs?\b", re.I)
+_FOREIGN = re.compile(r"\$|\busd\b|€|\beur\b|£|\bgbp\b|\bdollars?\b|\byen\b", re.I)
+# How many of the printed denominator make one crore rupees: a value per rupee is 10^7 times smaller than per crore.
+_DENOMINATORS = [
+    (re.compile(r"\bcrores?\b|\bcr\b\.?", re.I), 1.0, "INR crore"),
+    (re.compile(r"\blakhs?\b|\blacs?\b", re.I), 100.0, "INR lakh"),
+    (re.compile(r"\bbillions?\b|\bbn\b", re.I), 0.01, "INR billion"),
+    (re.compile(r"\bmillions?\b|\bmn\b", re.I), 10.0, "INR million"),
+    (re.compile(r"\bthousands?\b", re.I), 1e4, "INR thousand"),
+    (re.compile(r"₹|\brs\.?(?![a-z])|\binr\b|\brupees?\b", re.I), 1e7, "rupee"),
+]
+
+
+def ratio_unit(unit_text: str | None, label: str, family: str) -> UnitMatch | None:
+    """Unit of a reported revenue intensity, normalised to <canonical unit> per INR crore.
+
+    The numerator must be a recognised unit ("tCO2e", "GJ", "kL") and the denominator must be rupees
+    ("/ crore", "per rupee of turnover", "/ ₹ lakh"); anything else returns None, so nothing is guessed."""
+    unit_text, label = _norm(unit_text or ""), _norm(label)
+    both = f"{unit_text} {label}"
+    if _FOREIGN.search(both) or not _INR.search(both):
+        return None
+    parts = re.split(r"/|\bper\b", unit_text, maxsplit=1, flags=re.I)
+    numerator_text, denominator_text = (parts[0], parts[1]) if len(parts) == 2 and parts[1].strip() else (unit_text, "")
+    numerator = match_unit(numerator_text, family) or match_unit(re.split(r"\bper\b|/", label, maxsplit=1, flags=re.I)[0], family)
+    if numerator is None:
+        return None
+    if not denominator_text:
+        tail = re.split(r"\bper\b|/", label, maxsplit=1, flags=re.I)
+        denominator_text = tail[1] if len(tail) == 2 else ""
+    for pattern, per_crore, name in _DENOMINATORS:
+        if pattern.search(denominator_text):
+            canonical = FAMILIES[family][1]
+            scale, scale_name = scale_label(numerator_text) if numerator.label not in SCALED_LABELS else (1.0, None)
+            return UnitMatch(numerator.factor * scale * per_crore, f"{canonical}/INR crore",
+                             f"{(scale_name + ' ') if scale_name else ''}{numerator.label} per {name}")
+    return None
+
+
 # Plausibility bounds on normalised values (largest emitters are ~10^9 tCO2e incl. Scope 3).
 BOUNDS = {
     "tCO2e": (0.0, 5e9),

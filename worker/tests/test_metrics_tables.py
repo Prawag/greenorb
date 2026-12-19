@@ -44,3 +44,33 @@ def test_current_year_columns_are_redated_when_the_tables_fix_the_report_year():
     assert year == 2025
     water = {c.fiscal_year: c.value for c in table if c.metric == "water_withdrawal"}
     assert water == {2025: 70000.0, 2024: 60000.0}
+
+
+def test_reported_intensity_labels_and_ratio_units():
+    from greenorb_worker.metrics import METRICS, match_intensity, match_metric
+    from greenorb_worker.units import ratio_unit
+    assert match_intensity("Total Scope 1 and Scope 2 emissions per rupee of turnover") == "intensity_ghg_revenue"
+    assert match_intensity("Energy intensity per rupee of turnover (Total energy consumed / Revenue from operations)") == "intensity_energy_revenue"
+    assert match_intensity("Water intensity per rupee of turnover") == "intensity_water_revenue"
+    for other in ["Total Scope 1 and Scope 2 emission intensity per rupee of turnover adjusted for Purchasing Power Parity (PPP)",
+                  "Total Scope 1 and Scope 2 emission intensity in terms of physical output", "Total Scope 3 emissions per rupee of turnover",
+                  "Energy intensity (optional) - the relevant metric may be selected by the entity", "Emissions per employee", "Revenue from operations"]:
+        assert match_intensity(other) is None, other
+        assert match_metric(other) is None, other  # and still never an absolute total
+    label = "Total Scope 1 and Scope 2 emissions per rupee of turnover"
+    assert ratio_unit("tCO2e/crore", label, "ghg").factor == 1.0
+    assert ratio_unit("Metric tonnes of CO2 equivalent", label, "ghg").factor == 1e7           # per rupee
+    assert ratio_unit("MT CO2e / Rs. lakh", label, "ghg").factor == 100.0
+    assert ratio_unit("kL / INR million", "Water intensity per rupee of turnover", "water").factor == 10.0
+    assert round(ratio_unit("GJ / Rs. crore", "Energy intensity per rupee of turnover", "energy").factor, 6) == 0.277778
+    assert ratio_unit("tCO2e/USD million", "GHG intensity per revenue", "ghg") is None            # not rupees
+    assert ratio_unit("", "Scope 1 and 2 intensity per rupee of turnover", "ghg") is None         # no numerator unit
+    assert ratio_unit("tCO2e", "Emission intensity per revenue", "ghg") is None                  # currency not stated
+    assert METRICS["intensity_ghg_revenue"].kind == "intensity" and METRICS["intensity_ghg_revenue"].of == "ghg"
+
+
+def test_catalogue_copies_are_identical():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    worker, api = root / "worker/greenorb_worker/metrics_catalog.json", root / "Backend/src/metrics.catalog.json"
+    assert worker.read_bytes() == api.read_bytes()

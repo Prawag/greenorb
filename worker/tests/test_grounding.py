@@ -56,6 +56,10 @@ def test_invented_number_and_wrong_page_are_handled():
     assert moved.page == 2 and "Model cited page 1" in " ".join(moved.notes)
 
 
+def test_the_llm_cannot_supply_intensities():
+    assert read("intensity_ghg_revenue", "19.06", unit="tCO2e/crore") is None
+
+
 def test_period_not_on_the_page_lowers_confidence():
     base = read("water_withdrawal", "4,56,789", unit="kilolitres")
     other = read("water_withdrawal", "4,56,789", unit="kilolitres", period_label="FY 2019-20")

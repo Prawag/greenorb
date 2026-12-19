@@ -13,10 +13,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .metrics import METRICS, match_metric
+from .metrics import METRICS, match_intensity, match_metric
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
-from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, scale_label
+from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, ratio_unit, scale_label
 
 
 @dataclass
@@ -333,8 +333,14 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
         if metric is None and below and (not own or _continuation(below)):
             label_text = " ".join(([own] if own else above[-1:]) + [below]).strip()
             metric = match_metric(label_text, page.text)
+        intensity = False
         if metric is None:
-            continue
+            # A ratio the report prints itself ("... per rupee of turnover") is kept as a reported intensity.
+            label_text = " ".join(x for x in [*above, own, below] if x).strip() if (not own or _continuation(own, " ".join(above))) else f"{own} {below}".strip()
+            metric = match_intensity(label_text)
+            if metric is None:
+                continue
+            intensity = True
         mdef = METRICS[metric]
         # Ratios hide in unit cells and wrapped continuations ("… (MnT)/ | Revenue from operations"),
         # so also read the label lines below this row, up to the start of the next label.
@@ -347,7 +353,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 break
             trailing.append(t)
         context = " ".join([" ".join(c.text for c in units), below, *trailing])
-        if mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)) and metric != "energy_renewable_pct":
+        if not intensity and mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)) and metric != "energy_renewable_pct":
             if not re.search(r"break-?up", own + label_text, re.I):
                 continue
 
@@ -384,8 +390,13 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
         # Unit: own row, label, then captions between the header and this row.
         unit: UnitMatch | None = None
         unit_src = None
-        family = mdef.family
-        for text in [" ".join(c.text for c in units), label_text, below]:
+        family = mdef.of if intensity else mdef.family
+        if intensity:
+            unit = ratio_unit(" ".join(c.text for c in units), " ".join([label_text, *trailing]), family)
+            if unit is None:
+                continue  # numerator or rupee denominator not stated: never guess a ratio
+            unit_src = None
+        for text in ([] if intensity else [" ".join(c.text for c in units), label_text, below]):
             if text and (u := match_unit(text, family)):
                 unit, unit_src = u, text
                 break
@@ -395,7 +406,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 if (u := match_unit(rows[k].text, family)):
                     unit, unit_src = u, rows[k].text
                     break
-        if unit is None and carried and (u := match_unit(prev.caption, family)):
+        if unit is None and carried and not intensity and (u := match_unit(prev.caption, family)):
             unit, unit_src = u, prev.caption
         notes: list[str] = []
         conf = 0.82

@@ -11,6 +11,10 @@ from psycopg.types.json import Jsonb
 
 log = logging.getLogger(__name__)
 
+# The metric keys allowed by the CHECK constraint of migration 001.
+LEGACY_METRICS = {"ghg_scope1", "ghg_scope2_location", "ghg_scope2_market", "ghg_scope2", "ghg_scope3", "ghg_scope12_total",
+                  "energy_total", "energy_renewable_pct", "water_withdrawal", "water_consumption", "waste_generated"}
+
 
 def connect(url: str) -> psycopg.Connection:
     return psycopg.connect(url, autocommit=True, row_factory=dict_row, connect_timeout=15)
@@ -176,8 +180,14 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         conn.execute("DELETE FROM esg.flags WHERE report_id = %s AND status = 'open'", (report_id,))
         conn.execute("DELETE FROM esg.chunks WHERE report_id = %s", (report_id,))
 
+        # Metrics added after migration 001 need esg.metric_defs (migration 008); until the API has applied
+        # it, they are left out rather than failing the whole report on the old CHECK constraint.
+        catalogue = conn.execute("SELECT to_regclass('esg.metric_defs') IS NOT NULL AS ok").fetchone()["ok"]
+        known = {r["key"] for r in conn.execute("SELECT key FROM esg.metric_defs").fetchall()} if catalogue else LEGACY_METRICS
         metric_ids: dict[tuple[str, int], int] = {}
         for c in sorted(result["candidates"], key=lambda c: -c.confidence):
+            if c.metric not in known:
+                continue
             row = conn.execute(
                 """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, period_label, value, unit, raw_value,
                                             raw_unit, boundary, page, quote, method, confidence, grounded, status, notes)

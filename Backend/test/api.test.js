@@ -317,6 +317,29 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(detail.body.metrics.find((m) => m.key === 'ghg_scope2')).toBeUndefined();
   });
 
+  it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
+    const { CATALOG, METRICS } = await import('../src/metrics.js');
+    const { readFileSync, existsSync } = await import('node:fs');
+    const rows = await db.query(`SELECT key, label, family, unit, kind FROM esg.metric_defs ORDER BY ord`);
+    expect(rows).toEqual(CATALOG.map(({ key, label, family, unit, kind }) => ({ key, label, family, unit, kind })));
+    const worker = new URL('../../worker/greenorb_worker/metrics_catalog.json', import.meta.url);
+    if (existsSync(worker)) expect(readFileSync(worker, 'utf8')).toBe(readFileSync(new URL('../src/metrics.catalog.json', import.meta.url), 'utf8'));
+    // Intensities are stored and served, but never count as an emissions figure or set the latest year.
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('intensity-co', 'Intensity Co') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                    VALUES ($1, $2, 'intensity_ghg_revenue', 2025, 3.2, 'tCO2e/INR crore', 'table', 0.87, true, true, 4, 'q')`, [c.id, r.id]);
+    const s = await db.one(`SELECT latest_year, scope1 FROM esg.company_summary WHERE company_id = $1`, [c.id]);
+    expect(s.latest_year).toBeNull();
+    const detail = await request(app).get('/api/companies/intensity-co');
+    const m = detail.body.metrics.find((x) => x.key === 'intensity_ghg_revenue');
+    expect(m.kind).toBe('intensity');
+    expect(m.points[0].value).toBe(3.2);
+    expect(METRICS.intensity_ghg_revenue.unit).toBe('tCO2e/INR crore');
+    await expect(db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method)
+                           VALUES ($1, $2, 'not_a_metric', 2025, 1, 't', 'table')`, [c.id, r.id])).rejects.toThrow();
+  });
+
   it('applies one rule for public figures on the company page and in Ask', async () => {
     const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('one-rule-co', 'One Rule Co') RETURNING id`);
     const legacy = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'legacy', 'legacy', 2023) RETURNING id`, [c.id]);

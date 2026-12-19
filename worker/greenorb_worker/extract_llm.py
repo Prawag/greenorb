@@ -255,8 +255,8 @@ def _to_candidate(it: dict, doc: Document, locale: str, batch_pages: list[int], 
     if not isinstance(it, dict):
         return None
     metric = str(it.get("metric") or "").strip()
-    if metric not in METRICS:
-        return None
+    if metric not in METRICS or METRICS[metric].kind == "intensity":
+        return None  # intensities come from the table reader only, where the ratio's unit is checked
     mdef = METRICS[metric]
     raw = str(it.get("value") or "").strip()
     num = parse_number(raw, locale)
