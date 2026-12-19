@@ -28,8 +28,42 @@ def has_vector(conn: psycopg.Connection) -> bool:
     return bool(row)
 
 
+_COLUMNS: dict[tuple[str, str], bool] = {}
+
+
+def has_column(conn: psycopg.Connection, table: str, column: str) -> bool:
+    """True when esg.<table> has <column>. Newer columns arrive when the API applies a migration; the
+    worker keeps working against an older schema until then. A "yes" is remembered for the process."""
+    key = (table, column)
+    if not _COLUMNS.get(key):
+        _COLUMNS[key] = bool(conn.execute(
+            "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = 'esg' AND table_name = %s AND column_name = %s",
+            (table, column)).fetchone())
+    return _COLUMNS[key]
+
+
+def _set_code(conn: psycopg.Connection, table: str, row_id: int | None, code: str | None) -> None:
+    if row_id is not None and has_column(conn, table, "error_code"):
+        conn.execute(f"UPDATE esg.{table} SET error_code = %s WHERE id = %s", (code, row_id))
+
+
 # ── Queue ─────────────────────────────────────────────────────────────────────
 def requeue_stale(conn: psycopg.Connection, minutes: int) -> int:
+    """Put jobs whose worker went silent back in the queue. A job that has already used all its
+    attempts is failed instead: a PDF that kills the worker every time must not loop forever."""
+    msg = "The worker stopped while reading this report on every attempt (out of memory or a crash in the PDF reader)."
+    dead = conn.execute(
+        """UPDATE esg.jobs SET status = 'failed', finished_at = now(), locked_at = NULL, locked_by = NULL, error = %s,
+                  logs = logs || %s::jsonb
+            WHERE status = 'running' AND locked_at < now() - make_interval(mins => %s) AND attempts >= max_attempts
+        RETURNING id, report_id""",
+        (msg, json.dumps([{"at": _now(), "level": "error", "message": f"Failed: {msg}"}]), minutes),
+    ).fetchall()
+    for j in dead:
+        _set_code(conn, "jobs", j["id"], "crash")
+        if j["report_id"]:
+            conn.execute("UPDATE esg.reports SET status = 'failed', error = %s WHERE id = %s AND status IN ('queued', 'processing')", (msg, j["report_id"]))
+            _set_code(conn, "reports", j["report_id"], "crash")
     cur = conn.execute(
         """UPDATE esg.jobs SET status = 'queued', locked_at = NULL, locked_by = NULL,
                   logs = logs || %s::jsonb
@@ -70,6 +104,7 @@ def job_log(conn: psycopg.Connection, job_id: int, message: str, *, stage: str |
 
 
 def job_succeeded(conn: psycopg.Connection, job_id: int, message: str) -> None:
+    _set_code(conn, "jobs", job_id, None)
     conn.execute(
         """UPDATE esg.jobs SET status = 'succeeded', stage = 'done', progress = 100, finished_at = now(),
                   locked_at = NULL, logs = logs || %s::jsonb WHERE id = %s""",
@@ -77,8 +112,9 @@ def job_succeeded(conn: psycopg.Connection, job_id: int, message: str) -> None:
     )
 
 
-def job_failed(conn: psycopg.Connection, job: dict, error: str, *, retryable: bool) -> str:
+def job_failed(conn: psycopg.Connection, job: dict, error: str, *, retryable: bool, code: str | None = None) -> str:
     attempts, max_attempts = job["attempts"], job["max_attempts"]
+    _set_code(conn, "jobs", job["id"], code)
     if retryable and attempts < max_attempts:
         delay = 60 * (4 ** (attempts - 1))  # 1 min, 4 min, 16 min
         conn.execute(
@@ -94,6 +130,7 @@ def job_failed(conn: psycopg.Connection, job: dict, error: str, *, retryable: bo
     )
     if job.get("report_id"):
         conn.execute("UPDATE esg.reports SET status = 'failed', error = %s WHERE id = %s", (error[:2000], job["report_id"]))
+        _set_code(conn, "reports", job["report_id"], code)
     return "failed"
 
 
@@ -187,6 +224,9 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
             (result["page_count"], result["fiscal_year"], result["period_label"], result["frameworks"], a.level, a.provider, a.page,
              Jsonb(result["stats"]), result.get("title"), result.get("sha256"), result.get("size"), result.get("final_url"), report_id),
         )
+        if has_column(conn, "reports", "llm_status"):
+            conn.execute("UPDATE esg.reports SET llm_status = %s, error_code = NULL WHERE id = %s",
+                         ((result.get("stats") or {}).get("llm_status"), report_id))
         if store_file is not None:
             conn.execute(
                 "INSERT INTO esg.report_files (report_id, content) VALUES (%s, %s) ON CONFLICT (report_id) DO NOTHING",
@@ -261,7 +301,8 @@ def report_with_sha(conn: psycopg.Connection, sha256: str) -> dict | None:
     return conn.execute(
         "SELECT r.id, r.company_id, r.status, c.name AS company, "
         "(SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count, "
-        "coalesce(r.stats::text, '') ~* 'LLM unavailable|No LLM configured' AS llm_missed "
+        "(coalesce(r.stats->>'llm_status', '') IN ('unavailable', 'not_configured') "
+        " OR coalesce(r.stats::text, '') ~* 'LLM unavailable|No LLM configured') AS llm_missed "
         "FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id "
         "WHERE r.file_sha256 = %s ORDER BY r.id LIMIT 1", (sha256,)).fetchone()
 
@@ -276,6 +317,33 @@ def requeue_local(conn: psycopg.Connection, report: dict, path: str, reason: str
             (Jsonb({"report_id": report["id"], "local_path": path}), report["company_id"], report["id"],
              Jsonb([{"at": _now(), "level": "info", "message": reason}])),
         ).fetchone()["id"]
+
+
+def requeue_llm_missed(conn: psycopg.Connection, limit: int, *, min_age_hours: int = 6, max_jobs_per_report: int = 4) -> int:
+    """Queue again the reports that were read while no LLM was available and that the worker can fetch
+    by itself (a stored file or a public URL). Local-folder reports are retried by `bulk --retry-no-llm`.
+    Bounded three ways: `limit` per call, a minimum age, and a cap on the jobs one report may ever get."""
+    if limit <= 0 or not has_column(conn, "reports", "llm_status"):
+        return 0
+    rows = conn.execute(
+        """SELECT r.id, r.company_id FROM esg.reports r
+            WHERE r.status = 'processed' AND r.llm_status IN ('unavailable', 'not_configured')
+              AND r.processed_at < now() - make_interval(hours => %s)
+              AND (r.source_url ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id))
+              AND NOT EXISTS (SELECT 1 FROM esg.jobs j WHERE j.report_id = r.id AND j.status IN ('queued', 'running'))
+              AND (SELECT count(*) FROM esg.jobs j WHERE j.report_id = r.id) < %s
+            ORDER BY r.processed_at LIMIT %s""",
+        (min_age_hours, max_jobs_per_report, limit),
+    ).fetchall()
+    for r in rows:
+        with conn.transaction():
+            conn.execute("UPDATE esg.reports SET status = 'queued', error = NULL WHERE id = %s", (r["id"],))
+            conn.execute(
+                "INSERT INTO esg.jobs (kind, payload, company_id, report_id, logs) VALUES ('ingest_report', %s, %s, %s, %s)",
+                (Jsonb({"report_id": r["id"]}), r["company_id"], r["id"],
+                 Jsonb([{"at": _now(), "level": "info", "message": "Read again: the LLM was unavailable the first time."}])),
+            )
+    return len(rows)
 
 
 def known_source_urls(conn: psycopg.Connection) -> set[str]:

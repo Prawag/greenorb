@@ -50,16 +50,22 @@ def _connect(settings: Settings):
 
 
 def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = None, local_files: bool = False,
-            only_local: bool = False) -> int:
+            only_local: bool = False, retry_no_llm: int = 0) -> int:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
     llm = LLMClient(settings)
+    llm_ok = False
     if llm.providers:
         for name, st in llm.check().items():
             (log.info if st.startswith("ok") else log.warning)("LLM %s: %s", name, st)
+            llm_ok = llm_ok or st.startswith("ok, model")
     log.info("GreenOrb worker %s (%s) · LLM: %s · embeddings: %s", __version__, settings.worker_id,
              " → ".join(f"{p.name}({p.model})" for p in llm.providers) or "none (tables only)", llm.embeddings_provider)
     conn = _connect(settings)
+    if retry_no_llm and llm_ok:
+        n = db.requeue_llm_missed(conn, retry_no_llm)
+        if n:
+            log.info("Queued %d report(s) again that were read while the LLM was unavailable.", n)
     done = 0
     last_stale_check = 0.0
     while not _stop:
@@ -640,6 +646,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--max-jobs", type=int, default=None)
     d.add_argument("--local-files", action="store_true", help="also take bulk-import jobs whose PDF is on this machine")
     d.add_argument("--harvest", type=int, default=0, metavar="N", help="first queue up to N new reports from the seed lists")
+    d.add_argument("--retry-no-llm", type=int, default=5, metavar="N",
+                   help="also read again up to N reports that missed the LLM, when a provider works now (default 5; 0 turns it off)")
     d.add_argument("--seeds", nargs="*", default=[str(Path(__file__).resolve().parent.parent / "seeds")])
     h = sub.add_parser("harvest", help="queue public reports from seed lists (CSV: company,country,sector,year,url)")
     h.add_argument("--count", type=int, default=20)
@@ -699,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "drain":
         if args.harvest:
             cmd_harvest(settings, args.seeds, args.harvest)
-        return cmd_run(settings, drain=True, max_jobs=args.max_jobs, local_files=args.local_files)
+        return cmd_run(settings, drain=True, max_jobs=args.max_jobs, local_files=args.local_files, retry_no_llm=args.retry_no_llm)
     if args.cmd == "harvest":
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
