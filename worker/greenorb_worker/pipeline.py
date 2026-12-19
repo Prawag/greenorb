@@ -30,6 +30,28 @@ class PermanentError(RuntimeError):
     """Errors that retrying will not fix (bad PDF, blocked URL, ...)."""
 
 
+def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, str | None, str, str]:
+    """The deterministic pass: every table reading, plus the report year it implies.
+
+    Returns (candidates, fiscal_year, period_label, year_method, locale). Shared by `analyse` and the
+    golden-corpus evaluation, so the corpus measures exactly what production runs."""
+    texts = [p.text for p in doc.pages]
+    locale = detect_locale("\n".join(texts))
+    year, period_label, year_method = detect_report_year(texts, year_hint)
+    table: list = []
+    for p in doc.pages:
+        table.extend(extract_page(p, locale=locale, doc_year=year))
+    # The latest year with GHG data in the tables is the most reliable report year.
+    ghg_years = Counter(c.fiscal_year for c in table if c.metric.startswith("ghg_") and c.value is not None)
+    if ghg_years:
+        top = max(ghg_years)
+        if year is None or abs(top - year) <= 2:
+            if top != year:
+                period_label = next((c.period_label for c in table if c.fiscal_year == top and c.period_label), period_label)
+            year, year_method = top, "tables"
+    return table, year, period_label, year_method, locale
+
+
 def analyse(
     data: bytes,
     *,
@@ -53,22 +75,8 @@ def analyse(
         raise PermanentError("The PDF has no extractable text (scanned images and OCR unavailable).")
     progress("parse", f"{doc.page_count} pages, {text_pages} with text, {sum(p.ocr for p in doc.pages)} OCR'd", 25)
 
-    texts = [p.text for p in doc.pages]
-    locale = detect_locale("\n".join(texts))
-    year, period_label, year_method = detect_report_year(texts, year_hint)
-
     progress("extract", "Parsing tables", 35)
-    table: list = []
-    for p in doc.pages:
-        table.extend(extract_page(p, locale=locale, doc_year=year))
-    # The latest year with GHG data in the tables is the most reliable report year.
-    ghg_years = Counter(c.fiscal_year for c in table if c.metric.startswith("ghg_") and c.value is not None)
-    if ghg_years:
-        top = max(ghg_years)
-        if year is None or abs(top - year) <= 2:
-            if top != year:
-                period_label = next((c.period_label for c in table if c.fiscal_year == top and c.period_label), period_label)
-            year, year_method = top, "tables"
+    table, year, period_label, year_method, locale = read_tables(doc, year_hint)
     progress("extract", f"Table parser found {len(table)} readings", 45)
 
     have_families = {METRICS[c.metric].family for c in table if c.value is not None and c.fiscal_year == year}

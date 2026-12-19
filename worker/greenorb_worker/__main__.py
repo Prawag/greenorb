@@ -124,6 +124,51 @@ def cmd_analyse(settings: Settings, path: str, year: int | None, as_json: bool) 
     return 0
 
 
+def _page_set(spec: str | None) -> set[int] | None:
+    """"41-44,60" -> {41, 42, 43, 44, 60}."""
+    if not spec:
+        return None
+    out: set[int] = set()
+    for part in spec.split(","):
+        a, _, b = part.strip().partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
+def cmd_dump(path: str, pages: str | None, out: str | None, name: str | None) -> int:
+    """Write a golden-corpus case skeleton for a PDF: its pages' words, with `expected` left to fill in."""
+    from .golden import dump_document
+
+    src = Path(path)
+    case = {"name": name or src.stem.lower().replace(" ", "-"), "source": src.name, "status": "pass", "expected": [],
+            "pages": dump_document(src.read_bytes(), _page_set(pages))}
+    target = Path(out) if out else src.with_suffix(".case.json")
+    target.write_text(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"Wrote {target} ({len(case['pages'])} pages). Fill in \"expected\" with the values printed on those pages, "
+          "then move it to worker/tests/golden/.")
+    return 0
+
+
+def cmd_eval(folder: str | None, strict: bool) -> int:
+    """Precision and recall of the table reader over the golden corpus."""
+    from .golden import evaluate
+
+    r = evaluate(Path(folder) if folder else None)
+    bad = 0
+    for x in r["results"]:
+        if x.status == "known_gap":
+            mark = "gap  " if not x.ok else "FIXED"   # FIXED: the case now passes; set its status to "pass"
+            bad += x.ok
+        else:
+            mark = "ok   " if x.ok else "FAIL "
+            bad += not x.ok
+        print(f"{mark} {x.name:36} {x.found}/{x.expected}" + (f"  +{len(x.wrong)} wrong" if x.wrong else ""))
+        for line in (x.missed + x.wrong) if mark in ("FAIL ", "gap  ") else []:
+            print(f"        {line}")
+    print(f"\n{r['cases']} cases · recall {r['found']}/{r['expected']} = {r['recall']} · precision {r['precision']} · {r['wrong']} wrong")
+    return 1 if strict and bad else 0
+
+
 _FILENAME = re.compile(r"^(?P<name>.+?)[_\s-]+(?:sustainability|esg|brsr|annual|integrated|csr|impact)[_\s-]*(?:report)?[_\s-]*(?P<year>(?:19|20)\d{2})?", re.I)
 
 
@@ -617,6 +662,14 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
     b.add_argument("--db-limit-mb", type=float, default=float(os.environ.get("DB_LIMIT_MB", 0) or 0),
                    help="stop before the database grows past this size (free Neon: use 470)")
+    dm = sub.add_parser("dump", help="write a golden-corpus case skeleton (page words) for a PDF")
+    dm.add_argument("pdf")
+    dm.add_argument("--pages", default=None, help='pages to keep, e.g. "41-44,60" (default: all)')
+    dm.add_argument("--out", default=None)
+    dm.add_argument("--name", default=None)
+    ev = sub.add_parser("eval", help="precision and recall of the table reader over worker/tests/golden")
+    ev.add_argument("folder", nargs="?", default=None)
+    ev.add_argument("--strict", action="store_true", help="exit 1 if a passing case fails or a known gap is fixed but not relabelled")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
     rt.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
     rt.add_argument("--limit", type=int, default=None)
@@ -634,6 +687,10 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=handlers)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.cmd == "dump":
+        return cmd_dump(args.pdf, args.pages, args.out, args.name)
+    if args.cmd == "eval":
+        return cmd_eval(args.folder, args.strict)
     if args.cmd == "analyse":
         os.environ.setdefault("DATABASE_URL", "unused")
     settings = Settings.from_env()
