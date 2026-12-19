@@ -228,6 +228,35 @@ def _split_trailing_numbers(cells: list[Cell]) -> list[Cell]:
     return out
 
 
+def _starts_label(c: Cell) -> bool:
+    t = c.text.strip()
+    if _is_value_cell(c) or t.endswith("%") or _is_unit_cell(c) or _FY_LIKE.search(t):
+        return False
+    return len(re.findall(r"[A-Za-z]{2,}", t)) >= 2 or (len(t) >= 8 and t[0].isalpha())
+
+
+def _split_side_by_side(rows: list[Row]) -> list[Row]:
+    """Two tables printed side by side share baselines, so one visual row reads
+    "Scope 1 | 8,56,434 | 7,90,112 | Water withdrawal | 4,11,000 | 4,56,789". Split such a row where a new
+    label follows numbers and has numbers of its own, so each half keeps its own label and columns."""
+    out: list[Row] = []
+    for row in rows:
+        cells = row.cells
+        cuts = [0]
+        seen_value = False
+        for i, c in enumerate(cells):
+            if _is_value_cell(c) and parse_number(c.text) is not None:
+                seen_value = True
+            elif seen_value and _starts_label(c) and any(parse_number(x.text) is not None for x in cells[i + 1:]):
+                cuts.append(i)
+                seen_value = False
+        if len(cuts) == 1:
+            out.append(row)
+        else:
+            out.extend(Row(y=row.y, cells=cells[a:b]) for a, b in zip(cuts, cuts[1:] + [len(cells)]))
+    return out
+
+
 def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
     """Split a row into label cells, unit cells and value cells (values are right of the label)."""
     cells = _split_trailing_numbers(row.cells)
@@ -258,7 +287,7 @@ def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
 
 def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None, prev: Tail | None = None) -> list[Candidate]:
     """Readings from one page. `prev` is the header of a table left open on the page before (see table_tail)."""
-    rows = page.rows
+    rows = _split_side_by_side(page.rows)
     if prev is not None and prev.page != page.number - 1:
         prev = None
     # Rows above this page's first own header may belong to the table carried over from the previous page.
@@ -283,12 +312,15 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
 
         above: list[str] = []
         j = i - 1
+        while j >= 0 and rows[j].y == row.y:
+            j -= 1  # the other half of a side-by-side row
         while j >= 0 and not has_values[j] and len(above) < 3 and rows[i].y - rows[j].y < 40:
             t = col_text(rows[j])
             if t:
                 above.insert(0, t)
             j -= 1
-        below = col_text(rows[i + 1]) if i + 1 < len(rows) and not has_values[i + 1] and rows[i + 1].y - rows[i].y < 13 else ""
+        nxt = next((k for k in range(i + 1, min(len(rows), i + 4)) if rows[k].y > row.y), None)
+        below = col_text(rows[nxt]) if nxt is not None and not has_values[nxt] and rows[nxt].y - rows[i].y < 13 else ""
 
         # A short continuation line right below belongs to this label ("Total energy consumed from" /
         # "renewable sources (A+B+C)"), so match on the joined text first.

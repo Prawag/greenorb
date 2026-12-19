@@ -196,6 +196,22 @@ case("narrative-beside-table", [COVER, [(40, 100 + 14 * i, t) for i, t in enumer
     ["Scope 2 (tCO2e)", "1,23,456", "1,20,001"],
 ], [300, 440, 510])], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112), E("ghg_scope2", 2025, 123456), E("ghg_scope2", 2024, 120001)])
 
+# 9b. Two tables side by side, sharing baselines but not periods.
+case("side-by-side-tables", [COVER, grid(100, [["Parameter", "FY 2024-25", "FY 2023-24"], ["Scope 1 (tCO2e)", "8,56,434", "7,90,112"],
+                                               ["Scope 2 (tCO2e)", "1,23,456", "1,20,001"]], [40, 160, 230], step=12)
+      + grid(100, [["Parameter", "2022", "2023"], ["Total water withdrawal (kL)", "4,11,000", "4,56,789"],
+                   ["Total waste generated (MT)", "900", "950"]], [320, 470, 530], step=12)], [
+    E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112), E("ghg_scope2", 2025, 123456), E("ghg_scope2", 2024, 120001),
+    E("water_withdrawal", 2022, 411000), E("water_withdrawal", 2023, 456789), E("waste_generated", 2022, 900), E("waste_generated", 2023, 950)],
+     note="Before E5 the water figures were stored as Scope 1 for 2022 and 2023.")
+
+# 9c. A remarks column after the numbers is not a second table.
+case("remarks-column-after-values", [COVER, grid(100, [
+    ["Parameter", "Unit", "FY 2024-25", "FY 2023-24", "Remarks"],
+    ["Total Scope 1 emissions", "tCO2e", "8,56,434", "7,90,112", "Increase due to 2 new plants"],
+    ["Total Scope 2 emissions", "tCO2e", "1,23,456", "1,20,001", "Lower by 3 per cent"],
+], [40, 200, 300, 370, 440])], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112), E("ghg_scope2", 2025, 123456), E("ghg_scope2", 2024, 120001)])
+
 # 10. A cover that names the report year once and a target year several times.
 case("report-year-on-cover", [[(40, 80, "Sustainability Report 2024"), (40, 110, "Our 2025 goals: 2025 water target, 2025 waste target"),
                                (40, 130, "On track for 2025")], grid(100, [
