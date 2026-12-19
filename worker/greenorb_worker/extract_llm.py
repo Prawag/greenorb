@@ -80,46 +80,132 @@ def _page_block(page: Page, limit: int) -> str:
     return f"=== PAGE {page.number} ===\n{body[:limit]}"
 
 
-def pack_pages(doc: Document, page_numbers: list[int], chars_per_call: int, max_calls: int) -> list[str]:
-    batches: list[str] = []
-    cur = ""
+def pack_pages(doc: Document, page_numbers: list[int], chars_per_call: int, max_calls: int, dropped: dict | None = None) -> list[str]:
+    """Pages packed into prompts. `dropped` (if given) receives {"cut": [pages cut short], "left_out": [pages not sent]}."""
+    batches: list[list[tuple[int, str]]] = []
+    cur: list[tuple[int, str]] = []
+    size = 0
+    cut: list[int] = []
     for n in page_numbers:
         page = doc.page(n)
         if not page:
             continue
         block = _page_block(page, chars_per_call)
-        if cur and len(cur) + len(block) > chars_per_call:
+        body = page.text if page.columns or not page.rows else page.table_text()
+        if len(body) > chars_per_call:
+            cut.append(n)
+        if cur and size + len(block) > chars_per_call:
             batches.append(cur)
-            cur = ""
-        cur += ("\n\n" if cur else "") + block
+            cur, size = [], 0
+        cur.append((n, block))
+        size += len(block) + 2
     if cur:
         batches.append(cur)
-    return batches[:max_calls]
+    if dropped is not None:
+        dropped["cut"] = cut
+        dropped["left_out"] = [n for batch in batches[max_calls:] for n, _ in batch]
+    return ["\n\n".join(block for _, block in batch) for batch in batches[:max_calls]]
 
 
-def _digits(s: str) -> str:
-    return re.sub(r"\D", "", s)
+# What must stand beside a number for it to be this metric (the row's label, or the line above it).
+_LABEL = {
+    "ghg_scope1": r"scope\s*[-–]?\s*(?:1|i|one)\b|\bdirect\b(?!\s+and\s+indirect)",
+    "ghg_scope2": r"scope\s*[-–]?\s*(?:2|ii|two)\b|\bindirect\b|purchased",
+    "ghg_scope2_location": r"scope\s*[-–]?\s*(?:2|ii|two)\b|\bindirect\b|purchased|location",
+    "ghg_scope2_market": r"scope\s*[-–]?\s*(?:2|ii|two)\b|\bindirect\b|purchased|market",
+    "ghg_scope3": r"scope\s*[-–]?\s*(?:3|iii|three)\b|value[\s-]chain|other\s+indirect",
+    "ghg_scope12_total": r"scope\s*[-–]?\s*(?:1|i)\b.{0,24}(?:2|ii)\b|\btotal\b",
+    "energy_total": r"energy",
+    "energy_renewable_pct": r"renewable",
+    "water_withdrawal": r"withdraw",
+    "water_consumption": r"consum",
+    "waste_generated": r"waste",
+}
+_LABEL_RE = {k: re.compile(v, re.I) for k, v in _LABEL.items()}
+_SCOPE_N = re.compile(r"scope\s*[-–]?\s*(1|2|3|iii|ii|i|one|two|three)\b", re.I)
+_SCOPE_OF = {"1": 1, "i": 1, "one": 1, "2": 2, "ii": 2, "two": 2, "3": 3, "iii": 3, "three": 3}
+_SCOPE_WANTED = {"ghg_scope1": {1}, "ghg_scope2": {2}, "ghg_scope2_location": {2}, "ghg_scope2_market": {2}, "ghg_scope3": {3}}
 
 
-def locate_value(doc: Document, raw: str, value: float, pages: list[int], locale: str) -> tuple[int | None, str | None]:
-    """Find the page (preferring `pages` in order) whose text contains this exact number."""
-    raw_digits = _digits(raw)
-    exact = re.compile(r"(?<![\d.,])" + re.escape(raw.strip()) + r"(?![\d])") if len(raw_digits) >= 2 else None
+_S12_ROW = re.compile(r"scope\s*[-–]?\s*(?:1|i)\b\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?[-–]?\s*(?:2|ii)\b", re.I)
+
+
+def label_quality(metric: str, line: str, above: str = "") -> str:
+    """How well the text around a number supports reading it as `metric`:
+    "label" (its label is there), "wrong_label" (it is labelled as a different scope), or "bare".
+
+    `line` is the number's own line or table row; `above` is the line or two before it, where a wrapped
+    label starts. For the single scopes the nearest scope named decides, so the row above cannot lend its label."""
+    wanted = _SCOPE_WANTED.get(metric)
+    if wanted:
+        for text in (line, above):
+            if _S12_ROW.search(text):
+                return "wrong_label"  # a combined Scope 1 + 2 row is neither scope alone
+            scopes = [_SCOPE_OF[m.group(1).lower()] for m in _SCOPE_N.finditer(text)]
+            if scopes:
+                return "label" if scopes[-1] in wanted else "wrong_label"
+            if _LABEL_RE[metric].search(text):
+                return "label"
+        return "bare"
+    return "label" if _LABEL_RE[metric].search(f"{above} {line}") else "bare"
+
+
+def _same_number(tok: str, value: float, locale: str) -> bool:
+    """Is this printed token the value the model returned? Tried in both number conventions, never by digits alone
+    ("12.34" is not "1,234")."""
+    for loc in (locale, "eu" if locale == "us" else "us"):
+        v = parse_number(tok, loc)
+        if v is not None and abs(v - value) <= max(1e-9, abs(value) * 1e-6):
+            return True
+    return False
+
+
+def _contexts(page: Page, raw: str, value: float, locale: str):
+    """Every place the number is printed on the page: (its line, the lines above, snippet for the quote)."""
+    text = page.text
+    lines = text.split("\n")
+    starts, pos = [], 0
+    for ln in lines:
+        starts.append(pos)
+        pos += len(ln) + 1
+    exact = re.compile(r"(?<![\d.,])" + re.escape(raw.strip()) + r"(?![\d])") if len(re.sub(r"\D", "", raw)) >= 2 else None
+    spans = [m.span() for m in exact.finditer(text)] if exact else []
+    spans += [m.span() for m in NUM_IN_TEXT.finditer(text) if _same_number(m.group(0), value, locale)]
+    seen = set()
+    for a, b in spans:
+        if a in seen:
+            continue
+        seen.add(a)
+        i = max(k for k, st in enumerate(starts) if st <= a)
+        # The number's own line, and up to two lines above it where a wrapped label starts.
+        yield lines[i][:420], " ".join(lines[max(0, i - 2): i])[-300:], _snippet(text, a, b, 100)
+    # The same search over visual rows: page text read in columns can put a label far from its number.
+    for i, row in enumerate(page.rows):
+        if any(_same_number(c.text, value, locale) for c in row.cells):
+            above = [r.text for r in page.rows[max(0, i - 2): i] if row.y - r.y < 30]
+            yield row.text[:420], " ".join(above)[-300:], row.as_table_line()[:220]
+
+
+def locate_value(doc: Document, raw: str, value: float, pages: list[int], locale: str, metric: str | None = None) -> tuple[int | None, str | None, str]:
+    """Find where this number is printed, preferring `pages` in order and places where its label stands beside it.
+
+    Returns (page, quote, quality). quality is "label", "bare" (printed, but no label beside it),
+    "wrong_label" (printed only under another scope's label) or "missing"."""
+    rank = {"label": 0, "bare": 1, "wrong_label": 2}
+    best: tuple[int, int, str, str] | None = None  # (rank, page, quote, quality)
     for n in pages:
         page = doc.page(n)
         if not page:
             continue
-        if exact and (m := exact.search(page.text)):
-            return n, _snippet(page.text, m.start(), m.end(), 100)
-        for m in NUM_IN_TEXT.finditer(page.text):
-            tok = m.group(0)
-            v = parse_number(tok, locale)
-            if v is None:
-                continue
-            same = abs(v - value) <= max(1e-9, abs(value) * 1e-6) or (len(raw_digits) >= 3 and _digits(tok) == raw_digits)
-            if same:
-                return n, _snippet(page.text, m.start(), m.end(), 100)
-    return None, None
+        for line, above, snippet in _contexts(page, raw, value, locale):
+            q = label_quality(metric, line, above) if metric in _LABEL_RE else "label"
+            if best is None or rank[q] < best[0]:
+                best = (rank[q], n, snippet, q)
+            if q == "label":
+                return n, snippet, q
+    if best is None:
+        return None, None, "missing"
+    return best[1], best[2], best[3]
 
 
 def extract_with_llm(
@@ -139,7 +225,12 @@ def extract_with_llm(
     page_numbers = choose_pages(doc, missing_families)
     if not page_numbers:
         return [], ["No pages with emissions/energy/water keywords found for LLM review."]
-    batches = pack_pages(doc, page_numbers, chars_per_call, max_calls)
+    dropped: dict = {}
+    batches = pack_pages(doc, page_numbers, chars_per_call, max_calls, dropped)
+    if dropped.get("left_out"):
+        notes.append(f"LLM call limit reached: pages {', '.join(map(str, dropped['left_out']))} were not sent.")
+    if dropped.get("cut"):
+        notes.append(f"Pages {', '.join(map(str, dropped['cut']))} were longer than one LLM call and were cut short.")
     out: list[Candidate] = []
     for idx, batch in enumerate(batches, 1):
         if log_fn:
@@ -198,14 +289,27 @@ def _to_candidate(it: dict, doc: Document, locale: str, batch_pages: list[int], 
     except (TypeError, ValueError):
         cited = None
     order = ([cited] if cited else []) + [n for n in batch_pages if n != cited]
-    page, snippet = locate_value(doc, raw, num, order, locale)
-    grounded = page is not None
-    if not grounded:
+    page, snippet, quality = locate_value(doc, raw, num, order, locale, metric)
+    grounded = quality in ("label", "bare")
+    if quality == "missing":
         notes.append("Number not found on the cited page: possible hallucination, excluded.")
         conf = 0.15
-    elif cited and page != cited:
-        notes.append(f"Model cited page {cited}; number found on page {page}.")
-        conf -= 0.05
+    elif quality == "wrong_label":
+        notes.append(f"On page {page} this number is printed under a different scope's label: excluded.")
+        conf = 0.15
+    else:
+        if quality == "bare":
+            notes.append(f"The number is printed on page {page}, but its label is not beside it: check the page.")
+            conf = min(conf, 0.45)
+        if cited and page != cited:
+            notes.append(f"Model cited page {cited}; number found on page {page}.")
+            conf -= 0.05
+        label = re.sub(r"\s+", "", str(it.get("period_label") or "")).lower()
+        found = doc.page(page)
+        if len(label) >= 4 and found and label not in re.sub(r"\s+", "", found.text).lower() \
+                and not re.search(r"current|previous|reporting\s+year", found.text, re.I):
+            notes.append(f"The period '{it.get('period_label')}' is not printed on page {page}.")
+            conf -= 0.1
     boundary = it.get("boundary")
     boundary = boundary.lower() if isinstance(boundary, str) and boundary.lower() in ("consolidated", "standalone") else None
     return Candidate(
