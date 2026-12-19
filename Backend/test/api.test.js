@@ -13,6 +13,7 @@ import { csvCell } from '../src/routes/companies.js';
 import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
+import { citedOnly } from '../src/services/ask.js';
 import { nameKey, slugify } from '../src/http.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -78,6 +79,26 @@ describe('exports and redaction', () => {
       .toBe('Registered local file tata_2024.pdf');
     expect(redactPaths({ logs: [{ message: 'read /home/runner/work/x/report.pdf ok' }] })).toEqual({ logs: [{ message: 'read report.pdf ok' }] });
     expect(redactPaths('https://www.ril.com/sites/default/files/r.pdf')).toBe('https://www.ril.com/sites/default/files/r.pdf');
+  });
+});
+
+describe('ask citations', () => {
+  const src = (n, page) => ({ n, chunk_id: 100 + n, report_id: 1, page, excerpt: `passage ${n}` });
+  const sources = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n, 10 + n));
+  it('returns only cited passages, renumbered in order of appearance', () => {
+    const out = citedOnly('Scope 1 fell [7]. Targets are set [2][7], see also [3, 8].', sources);
+    expect(out.answer).toBe('Scope 1 fell [1]. Targets are set [2][1], see also [3][4].');
+    expect(out.sources.map((s) => [s.n, s.page])).toEqual([[1, 17], [2, 12], [3, 13], [4, 18]]);
+  });
+  it('drops markers that point at no passage and keeps every shown marker resolvable', () => {
+    const out = citedOnly('Net zero by 2040 [9]. Assured by DNV [1] [12].', sources);
+    expect(out.answer).toBe('Net zero by 2040. Assured by DNV [1].');
+    expect(out.sources).toHaveLength(1);
+    for (const m of out.answer.matchAll(/\[(\d+)\]/g)) expect(out.sources.some((s) => s.n === Number(m[1]))).toBe(true);
+  });
+  it('expands ranges and returns no sources for an uncited answer', () => {
+    expect(citedOnly('Stated on [1-3].', sources).sources).toHaveLength(3);
+    expect(citedOnly('The reports do not say.', sources)).toEqual({ answer: 'The reports do not say.', sources: [] });
   });
 });
 

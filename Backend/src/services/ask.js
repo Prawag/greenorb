@@ -55,6 +55,36 @@ export async function retrieve(db, { companyId, reportId = null, question, embed
   return [...ranked.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+/**
+ * Keep only the passages the answer actually cites, renumbered in the order they first appear, and
+ * rewrite the answer's [n] markers to match. A marker that points at no passage is removed, so every
+ * [n] a reader sees has a source under it.
+ */
+export function citedOnly(answer, sources) {
+  const byN = new Map(sources.map((s) => [s.n, s]));
+  const order = [];
+  const renumber = (n) => {
+    if (!byN.has(n)) return null;
+    if (!order.includes(n)) order.push(n);
+    return order.indexOf(n) + 1;
+  };
+  const text = String(answer)
+    .replace(/\[(\d{1,2}(?:\s*[,;–-]\s*\d{1,2})*)\]/g, (_m, inner) => {
+      const nums = [];
+      for (const part of inner.split(/\s*[,;]\s*/)) {
+        const range = part.split(/\s*[–-]\s*/).map(Number);
+        const [a, b] = range.length === 2 && range[1] >= range[0] && range[1] - range[0] < 10 ? range : [range[0], range[0]];
+        for (let n = a; n <= b; n += 1) nums.push(n);
+      }
+      const kept = [...new Set(nums.map(renumber).filter(Boolean))];
+      return kept.length ? kept.map((n) => `[${n}]`).join('') : '';
+    })
+    .replace(/[ \t]+([.,;:])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  return { answer: text, sources: order.map((n, i) => ({ ...byN.get(n), n: i + 1 })) };
+}
+
 function fmt(v) {
   return Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
@@ -124,5 +154,6 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
   const user = `Extracted metrics (primary values):\n${factLines || '(none)'}\n\nReport passages:\n${context || '(none)'}\n\nQuestion: ${question}`;
 
   const out = await llm.chat({ system, user, maxTokens: 700, temperature: 0.1 });
-  return { answer: out.text.trim(), mode: 'generative', provider: out.provider, model: out.model, latency_ms: out.latencyMs, sources };
+  const cited = citedOnly(out.text.trim(), sources);
+  return { answer: cited.answer, mode: 'generative', provider: out.provider, model: out.model, latency_ms: out.latencyMs, sources: cited.sources };
 }
