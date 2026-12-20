@@ -143,3 +143,19 @@ def test_suspects_lists_tiny_totals_and_requeues_only_fetchable_reports(conn):
     assert {(x["company"], x["value"], x["refetchable"]) for x in rows} == {("Tiny Water Co", 12.5, True), ("Tiny Local Co", 3.0, False)}
     assert db.requeue_report(conn, r, c, "again") is True
     assert db.requeue_report(conn, r, c, "again") is False
+
+
+def test_fill_adds_esg_pages_left_out_by_the_old_limit(conn):
+    from greenorb_worker.__main__ import fill_pages
+    from tests.conftest import make_pdf
+    esg = [(40, 60 + 12 * i, f"Scope 1 emissions line {i}: 8,56,{400 + i} tCO2e, energy consumption and water withdrawal assured") for i in range(12)]
+    plain = [(40, 60 + 12 * i, f"Directors report line {i} about the board and its committees this year") for i in range(12)]
+    data = make_pdf([plain, esg, esg, plain])
+    c, r = _report(conn, "Fill Pages Co", status="processed")
+    conn.execute("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s, %s, 2, 0, 'kept as it was')", (r, c))
+    s = Settings(database_url="unused", worker_id="test")
+    assert fill_pages(conn, {"id": r, "company_id": c}, data, s) == 1
+    pages = [x["page"] for x in conn.execute("SELECT DISTINCT page FROM esg.chunks WHERE report_id = %s ORDER BY page", (r,)).fetchall()]
+    assert pages == [2, 3]
+    assert conn.execute("SELECT content FROM esg.chunks WHERE report_id = %s AND page = 2", (r,)).fetchone()["content"] == "kept as it was"
+    assert fill_pages(conn, {"id": r, "company_id": c}, data, s) == 0

@@ -142,7 +142,7 @@ def analyse(
         cited.update(p for p in [ev.get("page"), *(ev.get("pages") or [])] if isinstance(p, int))
     if assurance and isinstance(getattr(assurance, "page", None), int):
         cited.add(assurance.page)
-    chunks = select_chunks(chunk_document(doc), cited, settings.passage_limit)
+    chunks = select_chunks(chunk_document(doc), cited, settings.passage_limit, settings.passage_char_budget)
     embeddings = None
     if llm.embeddings_provider != "none" and chunks:
         try:

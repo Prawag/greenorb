@@ -54,7 +54,8 @@ class Settings:
     ollama_base_url: str = ""
     ollama_model: str = "llama3.1:8b"
     embeddings_provider: str = "auto"
-    passage_limit: int = 16
+    passage_limit: int = 0
+    passage_char_budget: int = 60000
     gemini_embed_model: str = "gemini-embedding-001"
     openai_embed_model: str = "text-embedding-3-small"
     ollama_embed_model: str = "nomic-embed-text"
@@ -89,7 +90,8 @@ class Settings:
             ollama_base_url=os.environ.get("OLLAMA_BASE_URL", ""),
             ollama_model=os.environ.get("OLLAMA_MODEL", "llama3.1:8b"),
             embeddings_provider=os.environ.get("EMBEDDINGS_PROVIDER", "auto"),
-            passage_limit=_int("PASSAGE_LIMIT", 16),
+            passage_limit=_int("PASSAGE_LIMIT", 0),
+            passage_char_budget=_int("PASSAGE_CHAR_BUDGET", 60000),
             gemini_embed_model=os.environ.get("GEMINI_EMBED_MODEL", "gemini-embedding-001"),
             openai_embed_model=os.environ.get("OPENAI_EMBED_MODEL", "text-embedding-3-small"),
             ollama_embed_model=os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text"),

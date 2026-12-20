@@ -47,22 +47,54 @@ def chunk_page(page: int, text: str, *, size: int = 1100, overlap: int = 150, mi
 
 _ESG = re.compile(
     r"scope\s*[123]|greenhouse|\bghg\b|emission|carbon|co2|energy|renewable|electricity|fuel|water|"
-    r"effluent|waste|recycl|assurance|net[\s-]?zero|climate|target|biodivers|sustainab",
+    r"effluent|waste|recycl|assurance|assured|verif|net[\s-]?zero|climate|target|biodivers|sustainab|"
+    r"\bgj\b|\bmwh\b|kilolit|tonnes?|intensity|materiality|\bbrsr\b|\bgri\b|\btcfd\b",
     re.I,
 )
 
 
-def select_chunks(chunks: list[Chunk], keep_pages: set[int], limit: int) -> list[Chunk]:
-    """Keep every passage from cited pages, then the most ESG-dense passages up to `limit` in total.
+def _relevance(c: Chunk) -> float:
+    """ESG keywords per 1,000 characters, with a small lift for passages that carry figures (tables)."""
+    hits = len(_ESG.findall(c.content))
+    digits = sum(ch.isdigit() for ch in c.content) / max(1, len(c.content))
+    return hits / max(200, len(c.content)) * 1000 * (1 + 2 * min(digits, 0.25))
 
-    Storing every passage of a 300-page annual report costs ~1 MB per report, which would fill a
-    small database after a few hundred reports. limit <= 0 keeps everything.
+
+def select_chunks(chunks: list[Chunk], keep_pages: set[int], limit: int, char_budget: int = 0) -> list[Chunk]:
+    """Which passages of a report to store.
+
+    Always kept: every passage of a page a figure or flag cites. Then whole ESG-relevant pages
+    (tables, disclosures, assurance, targets), most relevant first, until `char_budget` characters are
+    stored; a page is kept or left out as a whole, so the evidence view never shows half a page.
+    `limit` > 0 is the older flat cap on passages and, when set, applies on top. With neither a budget
+    nor a limit, everything is kept.
+
+    Why a budget: all the text of a 300-page annual report is about 1 MB, which would fill a 512 MB
+    database after a few hundred reports. 60,000 characters keep the ESG section of a typical report.
     """
-    if limit <= 0 or len(chunks) <= limit:
+    if limit <= 0 and char_budget <= 0:
         return chunks
     must = [c for c in chunks if c.page in keep_pages]
-    rest = [c for c in chunks if c.page not in keep_pages]
-    scored = sorted(rest, key=lambda c: len(_ESG.findall(c.content)) / max(200, len(c.content)), reverse=True)
-    extra = [c for c in scored[: max(0, limit - len(must))] if _ESG.search(c.content)]
-    keep = {id(c) for c in must + extra}
+    by_page: dict[int, list[Chunk]] = {}
+    for c in chunks:
+        if c.page not in keep_pages:
+            by_page.setdefault(c.page, []).append(c)
+    pages = []
+    for page, cs in by_page.items():
+        hits = sum(len(_ESG.findall(c.content)) for c in cs)
+        if hits >= 3:  # a passing mention is not an ESG page
+            pages.append((max(_relevance(c) for c in cs), -page, cs))
+    pages.sort(reverse=True)
+    keep = {id(c) for c in must}
+    used = sum(len(c.content) for c in must)
+    count = len(must)
+    for _, _, cs in pages:
+        size = sum(len(c.content) for c in cs)
+        if char_budget > 0 and used + size > char_budget:
+            continue  # a shorter page further down may still fit
+        if limit > 0 and count + len(cs) > limit:
+            continue
+        keep.update(id(c) for c in cs)
+        used += size
+        count += len(cs)
     return [c for c in chunks if id(c) in keep]
