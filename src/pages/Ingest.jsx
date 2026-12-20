@@ -94,7 +94,7 @@ export default function Ingest() {
       <PageHead title="Add a report">
         Upload a sustainability, BRSR or annual report, or paste a link to one. GreenOrb reads the emissions, energy, water and waste figures and links each one to its page.
       </PageHead>
-      {health?.worker?.stalled && <Notice tone="warn">Reports have waited over two minutes. The report reader (worker) may not be running.</Notice>}
+      {health?.worker?.stalled && <Notice tone="warn">Reports have waited over three hours. The scheduled report reader may not be running.</Notice>}
       {!canSubmit && <Notice tone="info" action={<button className="btn btn-sm" onClick={reviewer.open}>Reviewer sign-in</button>}>Adding reports requires reviewer access.</Notice>}
 
       <div className="grid grid-main">

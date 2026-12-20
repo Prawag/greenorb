@@ -116,6 +116,8 @@ export function deriveIntensity(byKey) {
         revenue: rev.value,
         sources: [...parts.map((p) => p.source), rev.source].filter(Boolean),
         reported: reported ? { value: reported.value, source: reported.source } : null,
+        // More than three times apart: one of the inputs (usually revenue) or the reported figure was misread.
+        mismatch: reported ? reported.value / (numerator / rev.value) > 3 || reported.value / (numerator / rev.value) < 1 / 3 : false,
       });
     }
     if (points.length) out.push({ key: d.key, label: d.label, unit: d.unit, kind: 'derived', ...buildSeries(points, { kind: 'absolute' }) });

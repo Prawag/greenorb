@@ -195,8 +195,11 @@ export function healthRouter({ db, config, llm, features }) {
       worker = await db
         .one(`SELECT max(coalesce(locked_at, finished_at)) FILTER (WHERE attempts > 0) AS last_seen,
                      count(*) FILTER (WHERE status = 'queued') AS queued,
+                     -- Files from a local folder: only the laptop worker can read them, the scheduled one never takes them.
+                     count(*) FILTER (WHERE status = 'queued' AND payload ? 'local_path') AS queued_local,
                      count(*) FILTER (WHERE status = 'running') AS running,
-                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now()))::int AS oldest_queued_s
+                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now()))::int AS oldest_queued_s,
+                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now() AND NOT (payload ? 'local_path')))::int AS oldest_cloud_s
                 FROM esg.jobs`)
         .catch(() => null);
     }
@@ -215,8 +218,12 @@ export function healthRouter({ db, config, llm, features }) {
       },
       worker: worker && {
         ...worker,
-        // Jobs have waited > 2 minutes with nothing running: the worker is probably not started.
-        stalled: Boolean(worker.queued > 0 && worker.running === 0 && worker.oldest_queued_s > 120),
+        queued: Number(worker.queued),
+        queued_local: Number(worker.queued_local),
+        // The scheduled worker runs every few hours (GitHub delays its 30-minute schedule), so it is only
+        // "not responding" when a job it can take has waited over three hours. Local-folder jobs wait for the
+        // laptop by design and never count.
+        stalled: Boolean(worker.running === 0 && worker.oldest_cloud_s > 3 * 3600),
       },
     });
   });

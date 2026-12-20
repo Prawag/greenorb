@@ -289,12 +289,14 @@ describe('derived intensity', () => {
     });
     const ghg = out.find((d) => d.key === 'derived_ghg_intensity_revenue');
     expect(ghg.points).toHaveLength(1); // 2024 has no Scope 2, so no Scope 1 + 2 intensity
-    expect(ghg.points[0]).toMatchObject({ fiscal_year: 2025, value: 8, derived: true, numerator: 10000, revenue: 1250, reported: { value: 8.1 } });
+    expect(ghg.points[0]).toMatchObject({ fiscal_year: 2025, value: 8, derived: true, numerator: 10000, revenue: 1250, reported: { value: 8.1 }, mismatch: false });
     expect(ghg.points[0].sources.map((s) => s.page)).toEqual([40, 40, 3]);
     expect(out.find((d) => d.key === 'derived_energy_intensity_revenue').points[0].value).toBe(40);
     expect(out.find((d) => d.key === 'derived_water_intensity_revenue')).toBeUndefined();
   });
   it('prefers a reported Scope 1 + 2 total and refuses mismatched boundaries or missing revenue', () => {
+    const tata = deriveIntensity({ revenue: [p(2025, 2024, 'INR crore', 8)], ghg_scope12_total: [p(2025, 84000000, 'tCO2e', 48)], intensity_ghg_revenue: [p(2025, 400, 'tCO2e/INR crore', 48)] });
+    expect(tata[0].points[0]).toMatchObject({ mismatch: true }); // revenue misread as 2,024 crore
     const total = deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3)], ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)], ghg_scope1: [p(2025, 1, 'tCO2e', 9)] });
     expect(total[0].points[0].value).toBe(5);
     expect(deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3, 'standalone')], waste_generated: [p(2025, 50, 't', 9, 'consolidated')] })).toEqual([]);
@@ -728,6 +730,27 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const text = await request(app).post('/api/ask/compare').send({ companies: ['bench-1', 'bench-2'], question: 'Why did their strategy change?' });
     expect(text.body.mode).toBe('empty'); // no stored passages for these companies
     expect(text.body.missing).toHaveLength(2);
+  });
+
+  it('keeps years, impossible emissions and impossible intensities out of public figures', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('guard-co', 'Guard Co') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    const add = (metric, fy, value, raw, status = 'extracted') => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, method, confidence, grounded, is_primary, page, quote, status)
+       VALUES ($1, $2, $3, $4, $5, 'tCO2e', $6, 'table', 0.9, true, true, 4, 'q', $7)`, [c.id, r.id, metric, fy, value, raw, status]);
+    await add('ghg_scope1', 2023, 2023000000, '2023');          // Holcim: a column year times a million
+    await add('ghg_scope1', 2024, 2024, '2024');                // Acciona: a year ending a sentence
+    await add('ghg_scope1', 2025, 48500, '48,500');             // a real figure
+    await add('ghg_scope3', 2025, 2050, '2050');                // a target year
+    await add('ghg_scope2', 2025, 2065000000, '2065');          // CG Power: 'MtCO2e' read as megatonnes
+    await add('waste_generated', 2025, 2040, '2,040');          // printed with a separator: a figure
+    await add('intensity_ghg_revenue', 2025, 2441000000, '244.10'); // Coal India
+    await add('intensity_energy_revenue', 2025, 36.99, '133.17');
+    await add('ghg_scope12_total', 2024, 2024, '2024', 'verified'); // a reviewer said it is right
+    const pub = await db.query(`SELECT metric, fiscal_year FROM esg.public_metrics WHERE company_id = $1 ORDER BY metric, fiscal_year`, [c.id]);
+    expect(pub.map((x) => `${x.metric} ${x.fiscal_year}`)).toEqual(['ghg_scope1 2025', 'ghg_scope12_total 2024', 'intensity_energy_revenue 2025', 'waste_generated 2025']);
+    const health = await request(app).get('/api/health');
+    expect(health.body.worker).toHaveProperty('queued_local');
   });
 
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
