@@ -15,6 +15,7 @@ import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
 import { citedOnly } from '../src/services/ask.js';
 import { benchmark, sectorKey } from '../src/services/benchmarks.js';
+import { buildCoverage, integrityChecks } from '../src/services/coverage.js';
 import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
 
@@ -112,6 +113,44 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('coverage and integrity checks', () => {
+  const CAT = [['ghg_scope1', 'absolute'], ['ghg_scope2_location', 'absolute'], ['ghg_scope2_market', 'absolute'], ['ghg_scope2', 'absolute'], ['ghg_scope3', 'absolute'],
+    ['energy_total', 'absolute'], ['water_withdrawal', 'absolute'], ['water_consumption', 'absolute'], ['waste_generated', 'absolute'], ['revenue', 'denominator']]
+    .map(([key, kind]) => ({ key, label: key, kind }));
+  const pub = (metric, fy, value, extra = {}) => ({ metric, fiscal_year: fy, value, unit: 'tCO2e', boundary: null, report_id: 1, page: 5, ...extra });
+  it('states what each year covers', () => {
+    const c = buildCoverage(
+      [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 110), pub('ghg_scope2_market', 2025, 40), pub('energy_total', 2025, 9)],
+      [{ metric: 'ghg_scope3', fiscal_year: 2025, value: null, status: 'extracted', report_id: 1, page: 6 },
+        { metric: 'waste_generated', fiscal_year: 2025, value: 7, status: 'rejected', report_id: 1, page: 7 },
+        { metric: 'ghg_scope1', fiscal_year: 2025, value: 999, status: 'rejected', report_id: 1, page: 8 }],
+      CAT,
+    );
+    expect(c.years).toEqual([2024, 2025]);
+    const state = (k) => c.rows.find((r) => r.key === k).cells.map((x) => x.state);
+    expect(state('ghg_scope1')).toEqual(['reported', 'reported']);
+    expect(state('ghg_scope2')).toEqual(['not_found', 'reported']); // either method counts
+    expect(state('ghg_scope3')).toEqual(['not_found', 'nil']);
+    expect(state('waste_generated')).toEqual(['not_found', 'rejected']);
+    expect(c.rows.find((r) => r.key === 'revenue')).toBeUndefined(); // optional rows appear only when read
+    expect(c.rows.find((r) => r.key === 'ghg_scope2_market')).toBeUndefined();
+    expect(c.completeness).toEqual([{ fiscal_year: 2024, reported: 1, of: 7, pct: 14 }, { fiscal_year: 2025, reported: 3, of: 7, pct: 43 }]);
+  });
+  it('finds sums that do not add up, boundary switches, scale jumps and restatements', () => {
+    const byKey = new Map([
+      ['ghg_scope1', [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 100)]],
+      ['ghg_scope2', [pub('ghg_scope2', 2025, 50)]],
+      ['ghg_scope12_total', [pub('ghg_scope12_total', 2025, 400)]],
+      ['water_withdrawal', [pub('water_withdrawal', 2024, 12.5), pub('water_withdrawal', 2025, 1250000)]],
+      ['energy_total', [pub('energy_total', 2024, 10, { boundary: 'standalone' }), pub('energy_total', 2025, 90, { boundary: 'consolidated' })]],
+    ]);
+    const checks = integrityChecks(byKey, new Map([['ghg_scope3', new Set([2023])]]));
+    expect(checks.map((c) => [c.code, c.metric, c.fiscal_year])).toEqual([
+      ['scope_sum', 'ghg_scope12_total', 2025], ['scale_jump', 'water_withdrawal', 2025], ['boundary_switch', 'energy_total', 2025], ['restatement', 'ghg_scope3', 2023]]);
+    expect(integrityChecks(new Map([['ghg_scope1', [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 140)]]]))).toEqual([]);
   });
 });
 
@@ -416,6 +455,11 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(s1.cagr).toEqual({ from: 2022, to: 2025, years: 3, pct: -6.78 });
     expect(res.body.metrics.find((m) => m.key === 'energy_renewable_pct').kind).toBe('share');
     expect((await request(app).get('/api/companies/no-such-co/series')).status).toBe(404);
+    const cov = await request(app).get('/api/companies/trend-co/coverage');
+    expect(cov.body.years).toEqual([2022, 2023, 2024, 2025]);
+    expect(cov.body.rows.find((x) => x.key === 'ghg_scope1').cells.every((x) => x.state === 'reported')).toBe(true);
+    expect(cov.body.checks).toEqual([expect.objectContaining({ code: 'restatement', metric: 'ghg_scope1', fiscal_year: 2023 })]);
+    expect(cov.body.completeness[3]).toMatchObject({ fiscal_year: 2025, reported: 1, of: 7 });
   });
 
   it('benchmarks a metric across the companies of a sector', async () => {

@@ -6,6 +6,8 @@ import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
 import { buildSeries, deriveIntensity } from '../services/trends.js';
 import { benchmark, sectorKey } from '../services/benchmarks.js';
+import { buildCoverage, integrityChecks } from '../services/coverage.js';
+import { CATALOG } from '../metrics.js';
 
 const SORTS = {
   name: 'c.name',
@@ -217,6 +219,32 @@ export function companiesRouter({ db, config }) {
       // Intensity computed here from two sourced figures; shown as "derived", after any figure the report prints itself.
       derived: deriveIntensity(byMetric),
     });
+  });
+
+  // Which metric is covered in which year (reported, printed as nil, rejected, not found), and integrity checks.
+  r.get('/:slug/coverage', async (req, res) => {
+    const company = await findCompany(db, req.params.slug);
+    if (!company) throw notFound('Company');
+    const [pub, other, spread] = await Promise.all([
+      db.query(PUBLIC_SERIES_SQL, [company.id]),
+      db.query(
+        `SELECT m.metric, m.fiscal_year, m.value, m.status, m.report_id, m.page
+           FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
+          WHERE m.company_id = $1 AND m.method <> 'legacy' AND (m.value IS NULL OR m.status = 'rejected')
+            AND m.fiscal_year <= LEAST(coalesce(r.fiscal_year, 9999), EXTRACT(YEAR FROM now())::int)`,
+        [company.id],
+      ),
+      db.query(
+        `SELECT metric, fiscal_year FROM esg.public_metrics WHERE company_id = $1
+          GROUP BY metric, fiscal_year HAVING count(DISTINCT report_id) > 1 AND max(value) - min(value) > 0.05 * max(value)`,
+        [company.id],
+      ),
+    ]);
+    const byKey = new Map();
+    for (const row of pub) (byKey.get(row.metric) || byKey.set(row.metric, []).get(row.metric)).push(row);
+    const restated = new Map();
+    for (const s of spread) (restated.get(s.metric) || restated.set(s.metric, new Set()).get(s.metric)).add(s.fiscal_year);
+    res.json({ company: { slug: company.slug, name: company.name }, ...buildCoverage(pub, other, CATALOG), checks: integrityChecks(byKey, restated) });
   });
 
   const companyBody = z.object({
