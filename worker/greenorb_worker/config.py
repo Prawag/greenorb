@@ -56,6 +56,9 @@ class Settings:
     embeddings_provider: str = "auto"
     passage_limit: int = 0
     passage_char_budget: int = 60000
+    snapshot_bytes: int = 100_000
+    snapshot_pages: int = 6
+    snapshot_width: int = 900
     gemini_embed_model: str = "gemini-embedding-001"
     openai_embed_model: str = "text-embedding-3-small"
     ollama_embed_model: str = "nomic-embed-text"
@@ -92,6 +95,9 @@ class Settings:
             embeddings_provider=os.environ.get("EMBEDDINGS_PROVIDER", "auto"),
             passage_limit=_int("PASSAGE_LIMIT", 0),
             passage_char_budget=_int("PASSAGE_CHAR_BUDGET", 60000),
+            snapshot_bytes=_int("SNAPSHOT_BYTES", 100_000),
+            snapshot_pages=_int("SNAPSHOT_PAGES", 6),
+            snapshot_width=_int("SNAPSHOT_WIDTH", 900),
             gemini_embed_model=os.environ.get("GEMINI_EMBED_MODEL", "gemini-embedding-001"),
             openai_embed_model=os.environ.get("OPENAI_EMBED_MODEL", "text-embedding-3-small"),
             ollama_embed_model=os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text"),

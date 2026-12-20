@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, ExternalLink, FileText } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
-import { fileUrl } from '../api.js';
+import { fileUrl, readUrl } from '../api.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Basis, Empty, ErrorNotice, Figure, Notice, PageHead, Panel, Skel, evidenceHref } from '../components/ui.jsx';
 import { StructuredPage } from '../components/PageText.jsx';
@@ -52,6 +52,31 @@ export function locate(text, quote) {
     }
   }
   return out.sort((a, b) => a[0] - b[0]);
+}
+
+/** Which figure boxes to mark strongly: those whose printed value appears in the quote being shown. */
+export function activeBoxes(boxes, quote) {
+  const q = String(quote || '').replace(/\s+/g, ' ');
+  return (boxes || []).map((b) => ({ ...b, active: Boolean(q) && Boolean(b.raw) && q.includes(b.raw) }));
+}
+
+/** The page as printed, with a mark over each figure read from it. Coordinates are fractions of the page. */
+export function PageImage({ image, quote, alt }) {
+  const boxes = activeBoxes(image.boxes, quote);
+  const any = boxes.some((b) => b.active);
+  return (
+    <div className="page-image" style={{ aspectRatio: `${image.width} / ${image.height}` }}>
+      <img src={readUrl(image.url)} width={image.width} height={image.height} alt={alt} loading="lazy" decoding="async" />
+      {boxes.flatMap((b, i) => b.rects.map(([x0, y0, x1, y1], k) => (
+        <span
+          key={`${i}-${k}`}
+          className={`page-box${b.active ? ' on' : any ? ' dim' : ''}`}
+          style={{ left: `${x0 * 100}%`, top: `${y0 * 100}%`, width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%` }}
+          title={`${b.raw} (FY${b.fiscal_year})`}
+        />
+      )))}
+    </div>
+  );
 }
 
 function Highlighted({ text, ranges }) {
@@ -115,9 +140,15 @@ export default function Evidence() {
         {r ? `${r.title || r.file_name || 'Report'}${r.fiscal_year ? `, FY${r.fiscal_year}` : ''}. The text below is what GreenOrb read from this page.` : 'Loading the page…'}
       </PageHead>
 
-      <div className="grid grid-main">
+      <div className={data?.image ? 'evidence-split' : 'grid grid-main'}>
+        {data?.image && (
+          <Panel title="As printed" hint="A snapshot of the page. Marked figures are the ones GreenOrb read; the one you opened is outlined." className="evidence-print">
+            <PageImage image={data.image} quote={q} alt={`Page ${page} of the report as printed`} />
+          </Panel>
+        )}
+        <div className={data?.image ? 'grid evidence-read' : 'contents'}>
         <Panel
-          title={`Page ${page}`}
+          title={data?.image ? 'As read' : `Page ${page}`}
           hint={raw ? 'Exactly as extracted from the PDF’s text layer.' : 'Laid out from the PDF’s text layer: headings, paragraphs and table rows.'}
           action={data?.has_text && (
             <div className="segmented" role="group" aria-label="View">
@@ -168,7 +199,7 @@ export default function Evidence() {
             ) : <div className="panel-body small muted">No figures were taken from this page.</div>}
           </Panel>
 
-          <Panel title="Original document">
+          <Panel title="Original document" className={data?.image ? 'evidence-original' : ''}>
             {!r ? <Skel h={40} /> : pdf ? (
               <>
                 <p className="small muted" style={{ marginBottom: 12 }}>Open the PDF at this page to see it as printed, including charts and layout.</p>
@@ -182,6 +213,7 @@ export default function Evidence() {
               </Notice>
             )}
           </Panel>
+        </div>
         </div>
       </div>
     </div>

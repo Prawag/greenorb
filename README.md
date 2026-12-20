@@ -222,6 +222,7 @@ PDFs (`bulk`) to replace them with cited values.
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | API, worker | `llama3.1:8b` | Fully local option. |
 | `EMBEDDINGS_PROVIDER` | API, worker | `auto` | `gemini` / `openai` / `ollama` / `none`. On the worker `auto` means `none` (vectors are opt-in to save space). **Must match** on API and worker (768-dim). |
 | `PASSAGE_CHAR_BUDGET` | worker | `60000` | Characters of page text kept per report for Ask and evidence: every cited or flagged page, then whole ESG-relevant pages, most relevant first. About 60 KB a report. `retext --fill` applies it to reports already read (no LLM). |
+| `SNAPSHOT_BYTES` | worker | `100000` | Bytes of page snapshots kept per report for the side-by-side evidence view: cited pages only, most-cited first, as WebP (a text page is 5 to 30 KB). `0` turns snapshots off. `SNAPSHOT_PAGES` (6) caps the pages and `SNAPSHOT_WIDTH` (900) sets the pixel width. `retext --fill` adds them to reports already read. |
 | `PASSAGE_LIMIT` | worker | `0` | Optional flat cap on passages per report, on top of the budget (`0` = no cap). |
 | `MAX_UPLOAD_MB` | API | `40` | |
 | `STORE_FETCHED_PDFS` | worker | `false` | Keep URL-downloaded PDFs in Postgres. |

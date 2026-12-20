@@ -580,6 +580,25 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect((await request(app).get('/api/companies/city-co')).body.company.hq_source.page).toBe(3);
   });
 
+  it('serves the snapshot of a cited page with its figure boxes', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('snap-co', 'Snap Co') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'local', 'processed', 2025) RETURNING id`, [c.id]);
+    const bytes = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8L', 'latin1');
+    await db.query(`INSERT INTO esg.page_images (report_id, page, width, height, content, boxes) VALUES ($1, 41, 900, 1274, $2, $3)`,
+      [r.id, bytes, JSON.stringify([{ metric: 'ghg_scope1', fiscal_year: 2025, raw: '8,56,434', rects: [[0.5, 0.13, 0.55, 0.14]] }])]);
+    await db.query(`INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES ($1, $2, 41, 0, 'Total Scope 1 emissions 8,56,434 tCO2e for the year.')`, [r.id, c.id]);
+    const page = await request(app).get(`/api/reports/${r.id}/pages/41`);
+    expect(page.body.image).toMatchObject({ width: 900, height: 1274, format: 'webp', url: `/reports/${r.id}/pages/41/image` });
+    expect(page.body.image.boxes[0].rects[0]).toEqual([0.5, 0.13, 0.55, 0.14]);
+    const img = await request(app).get(`/api/reports/${r.id}/pages/41/image`).buffer(true).parse((res, cb) => { const b = []; res.on('data', (d) => b.push(d)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    expect(img.status).toBe(200);
+    expect(img.headers['content-type']).toBe('image/webp');
+    expect(img.headers['cache-control']).toContain('max-age=86400');
+    expect(Buffer.compare(img.body, bytes)).toBe(0);
+    expect((await request(app).get(`/api/reports/${r.id}/pages/42/image`)).status).toBe(404);
+    expect((await request(app).get(`/api/reports/${r.id}/pages/42`)).body.image).toBeNull();
+  });
+
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
     const { CATALOG, METRICS } = await import('../src/metrics.js');
     const { readFileSync, existsSync } = await import('node:fs');

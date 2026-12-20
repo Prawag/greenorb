@@ -22,6 +22,7 @@ from .pdf import open_document
 from .products import extract_lca, extract_products
 from . import provenance as prov
 from .select import merge
+from .snapshots import cited_pages, render_pages
 from .signals import detect_assurance, detect_claims, detect_frameworks
 from .tables import extract_page, table_tail
 
@@ -245,7 +246,9 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             source_url=None if local_path else report.get("source_url"), final_url=final_url,
             http=prov.http_info(fetch_info.get("headers")), local_path=local_path,
         )
-        progress("store", "Saving metrics, flags and passages", 92)
+        result["snapshots"] = render_pages(data, cited_pages(result["candidates"]), width=settings.snapshot_width,
+                                           byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages)
+        progress("store", f"Saving metrics, flags, passages and {len(result['snapshots'])} page snapshot(s)", 92)
         counts = db.save_results(conn, report=report, result=result, store_file=store_file)
         kept = result["stats"]["metrics_kept"]
         db.job_succeeded(conn, job_id, f"Done: {kept} metrics, {counts['flags']} flags, {counts['chunks']} passages in {result['stats']['seconds']}s.")
