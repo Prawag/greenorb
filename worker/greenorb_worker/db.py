@@ -316,13 +316,177 @@ def storage_tight(conn: psycopg.Connection, settings) -> bool:
         return False
 
 
+def cluster_mb(conn: psycopg.Connection) -> float:
+    """Every database on the server, templates included: what Neon's project size limit counts."""
+    row = conn.execute("""SELECT sum(pg_database_size(datname)) / 1048576.0 AS mb FROM pg_database
+                           WHERE has_database_privilege(datname, 'CONNECT')""").fetchone()
+    return float(row["mb"] or 0)
+
+
+def size_limit_mb(conn: psycopg.Connection, default: int) -> int:
+    """Neon's own limit when the server reports one (neon.max_cluster_size), otherwise STORAGE_LIMIT_MB."""
+    row = conn.execute("SELECT setting, unit FROM pg_settings WHERE name = 'neon.max_cluster_size'").fetchone()
+    try:
+        value = int(row["setting"]) if row else -1
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    scale = {"kB": 1 / 1024, "8kB": 8 / 1024, "MB": 1, "GB": 1024}.get(row["unit"] or "MB", 1)
+    return int(value * scale)
+
+
 def storage_report(conn: psycopg.Connection) -> list[dict]:
-    """The esg tables by size, largest first, with what their rows hold."""
+    """Tables in every schema of this database by size, largest first, split into the table itself, its long
+    values (TOAST) and its indexes."""
     return conn.execute(
-        """SELECT c.relname AS name, pg_total_relation_size(c.oid) / 1048576.0 AS mb, c.reltuples::bigint AS rows
+        r"""SELECT CASE WHEN n.nspname = 'esg' THEN c.relname ELSE n.nspname || '.' || c.relname END AS name,
+                  pg_total_relation_size(c.oid) / 1048576.0 AS mb, c.reltuples::bigint AS rows,
+                  pg_relation_size(c.oid) / 1048576.0 AS heap_mb,
+                  coalesce(pg_total_relation_size(nullif(c.reltoastrelid, 0)), 0) / 1048576.0 AS toast_mb,
+                  pg_indexes_size(c.oid) / 1048576.0 AS index_mb
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'esg' AND c.relkind = 'r' ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 12"""
+            WHERE c.relkind IN ('r', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_%'
+            ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 14"""
     ).fetchall()
+
+
+# The two tables a trim shrinks, and the columns that hold their bulk.
+_COMPACT = {"esg.chunks": ("trim_chunks", ("content", "tsv", "embedding")),
+            "esg.page_images": ("trim_images", ("content", "boxes"))}
+_ROW_OVERHEAD = 64     # tuple header, line pointer and the fixed-width columns of a row
+_SLACK = 1.25          # page fill, TOAST chunk headers and the TOAST index: errs towards needing more room
+
+
+def table_indexes(conn: psycopg.Connection, table: str) -> list[dict]:
+    """A table's indexes: name, size, the statement that recreates it, its method, the column it covers, and
+    whether a constraint (the primary key) owns it, which a compaction never drops."""
+    return conn.execute(
+        """SELECT quote_ident(n.nspname) || '.' || quote_ident(ic.relname) AS name, pg_relation_size(i.indexrelid) AS bytes,
+                  pg_get_indexdef(i.indexrelid) AS def, am.amname AS method,
+                  (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attnum = i.indkey[0]) AS col,
+                  EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid) AS owned
+             FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace
+             JOIN pg_am am ON am.oid = ic.relam
+            WHERE i.indrelid = %s::regclass ORDER BY pg_relation_size(i.indexrelid) DESC""",
+        (table,),
+    ).fetchall()
+
+
+def measure_tables(conn: psycopg.Connection, *, trimmed: bool) -> list[dict]:
+    """For each table a trim shrinks: its size now and what a rewrite of the rows kept would take. With
+    trimmed=True the rows trim_plan chose are counted as gone (a dry run); otherwise every live row is kept."""
+    out = []
+    for table, (trim_table, wanted) in _COMPACT.items():
+        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (table,)).fetchone()["ok"]:
+            continue
+        cols = [r["attname"] for r in conn.execute(
+            "SELECT attname FROM pg_attribute WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped", (table,)).fetchall()
+            if r["attname"] in wanted]
+        size = lambda c: f"coalesce(sum(pg_column_size(t.{c})), 0)::float8 AS {c}"
+        gone = (f"EXISTS (SELECT 1 FROM pg_temp.{trim_table} x WHERE x.report_id = t.report_id AND x.page = t.page)"
+                if trimmed and conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"pg_temp.{trim_table}",)).fetchone()["ok"]
+                else "false")
+        rows = conn.execute(
+            f"SELECT ({gone}) AS gone, count(*)::float8 AS n, {', '.join(size(c) for c in cols)} FROM {table} t GROUP BY 1").fetchall()
+        total = {k: sum(r[k] for r in rows) for k in ["n", *cols]}
+        kept = {k: sum(r[k] for r in rows if not r["gone"]) for k in ["n", *cols]}
+        frac = lambda k: kept[k] / total[k] if total[k] else 0.0
+        indexes = []
+        for ix in table_indexes(conn, table):
+            share = frac(ix["col"]) if ix["col"] in cols else frac("n")      # GIN on tsv, HNSW on embedding, else by rows
+            indexes.append({**ix, "rebuilt": ix["bytes"] * share * 1.1})
+        sz = conn.execute("""SELECT pg_total_relation_size(%s::regclass) AS total""", (table,)).fetchone()
+        out.append({"table": table, "total": float(sz["total"]), "rows": int(total["n"]), "rows_kept": int(kept["n"]),
+                    "heap_kept": (sum(kept[c] for c in cols) + kept["n"] * _ROW_OVERHEAD) * _SLACK, "indexes": indexes})
+    return out
+
+
+def plan_compaction(tables: list[dict], free_bytes: float) -> list[dict]:
+    """The order and way to rewrite each table so the server never needs more room than it has.
+
+    A rewrite (VACUUM FULL) writes the kept rows and fresh indexes before it lets go of the old files, so it
+    needs room for both at once. When that does not fit, the table's own indexes (not the primary key) are
+    dropped first, which frees their space at once, and rebuilt after the rewrite. When even that does not
+    fit, the table is only vacuumed: its free space is reused by new rows, but the files keep their size."""
+    steps = []
+    for t in sorted(tables, key=lambda t: t["total"] - (t["heap_kept"] + sum(i["rebuilt"] for i in t["indexes"])), reverse=True):
+        owned = [i for i in t["indexes"] if i["owned"]]
+        loose = [i for i in t["indexes"] if not i["owned"]]
+        after = t["heap_kept"] + sum(i["rebuilt"] for i in t["indexes"])
+        step = {"table": t["table"], "before": t["total"], "after": after, "drop": [], "need": after}
+        if t["total"] - after < 1048576:
+            continue                                                     # less than 1 MB to gain
+        if after <= free_bytes:
+            step["action"] = "rewrite"
+            free_bytes += t["total"] - after
+        else:
+            freed = sum(i["bytes"] for i in loose)
+            core = t["heap_kept"] + sum(i["rebuilt"] for i in owned)
+            rebuild = sum(i["rebuilt"] for i in loose)
+            room_after_rewrite = free_bytes + t["total"] - core
+            if loose and core <= free_bytes + freed and rebuild <= room_after_rewrite:
+                step.update(action="rewrite-without-indexes", drop=loose, need=core, freed=freed, rebuild=rebuild)
+                free_bytes = room_after_rewrite - rebuild
+            else:
+                step.update(action="vacuum", after=t["total"])
+        steps.append(step)
+    return steps
+
+
+def restore_indexes(conn: psycopg.Connection, defs: list[tuple[str, str]]) -> list[str]:
+    """Recreate any of these indexes that is missing. Returns the names it could not recreate."""
+    failed = []
+    for name, sql in defs:
+        if conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (name,)).fetchone()["ok"]:
+            continue
+        try:
+            conn.execute(sql)
+        except Exception as exc:
+            log.error("Could not recreate %s: %s", name, str(exc).splitlines()[0])
+            failed.append(name)
+    return failed
+
+
+def compact(conn: psycopg.Connection, step: dict, pending=None) -> None:
+    """Carry out one plan_compaction step. Dropped indexes are written to `pending` (a Path) first and are
+    rebuilt whatever happens to the rewrite, so a failed or interrupted step never leaves search without them."""
+    table = step["table"]
+    conn.execute("SET lock_timeout = '60s'")
+    if step["action"] == "vacuum":
+        conn.execute(f"VACUUM {table}")
+        return
+    if step["action"] == "rewrite":
+        conn.execute(f"VACUUM FULL {table}")
+        return
+    defs = [(i["name"], i["def"]) for i in step["drop"]]
+    if pending is not None:
+        pending.write_text("".join(f"-- {n}\n{d};\n" for n, d in defs), encoding="utf-8")
+    try:
+        for name, _ in defs:
+            conn.execute(f"DROP INDEX IF EXISTS {name}")
+        conn.execute(f"VACUUM FULL {table}")
+    finally:
+        try:
+            conn.execute("SET maintenance_work_mem = '128MB'")
+        except Exception:
+            pass
+        if not restore_indexes(conn, defs) and pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def pending_index_defs(pending) -> list[tuple[str, str]]:
+    """Indexes an interrupted compaction dropped and did not rebuild, from its pending file."""
+    if pending is None or not pending.exists():
+        return []
+    out, name = [], None
+    for line in pending.read_text(encoding="utf-8").splitlines():
+        if line.startswith("-- "):
+            name = line[3:].strip()
+        elif line.strip() and name:
+            out.append((name, line.strip().rstrip(";")))
+            name = None
+    return out
 
 
 _RELEVANT = r"(scope\s*[123]|emission|greenhouse|ghg|tco2|energy|electricity|fuel|renewable|water|effluent|waste|recycl|assur|target|net[ -]?zero|kilolit|\mgj\M|\mmwh\M)"
@@ -527,7 +691,7 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
     # The patterns the 20 Dec reader fixes correct (and migration 016 hides from public figures): bare years
     # read as figures, emissions or intensities no company reaches, and water too small for the workforce.
     out += conn.execute(
-        """SELECT m.id, m.metric, m.fiscal_year, m.value, m.unit, m.raw_value, m.raw_unit, m.page, m.report_id, m.company_id,
+        r"""SELECT m.id, m.metric, m.fiscal_year, m.value, m.unit, m.raw_value, m.raw_unit, m.page, m.report_id, m.company_id,
                   c.name AS company, r.source_type, r.file_name, r.status AS report_status,
                   (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id)) AS refetchable
              FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id

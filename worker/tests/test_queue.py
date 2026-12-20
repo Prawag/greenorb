@@ -244,3 +244,100 @@ def test_suspects_include_years_impossible_values_and_water_per_employee(conn):
     add("employees_total", 2025, 15138, "15,138", "people")
     got = {(x["metric"], x["fiscal_year"]) for x in db.suspect_metrics(conn, SUSPECT_BELOW) if x["company"] == "Suspect Patterns Co"}
     assert got == {("ghg_scope1", 2023), ("intensity_ghg_revenue", 2025), ("water_withdrawal", 2025)}
+
+
+MB = 1048576
+
+
+def _sized(name, total, heap, indexes):
+    return {"table": name, "total": total * MB, "heap_kept": heap * MB,
+            "indexes": [{"name": n, "bytes": b * MB, "rebuilt": r * MB, "owned": o, "def": "", "method": "", "col": None} for n, b, r, o in indexes]}
+
+
+def test_compaction_plan_never_needs_more_room_than_there_is():
+    chunks = _sized("esg.chunks", 370, 40, [("pk", 4, 1, True), ("gin", 120, 20, False), ("hnsw", 60, 10, False)])
+    images = _sized("esg.page_images", 73, 52, [("pk", 1, 0.5, True)])
+    # Plenty of room: both rewritten as they are, the bigger gain first.
+    steps = db.plan_compaction([images, chunks], 500 * MB)
+    assert [(s["table"], s["action"]) for s in steps] == [("esg.chunks", "rewrite"), ("esg.page_images", "rewrite")]
+    # Almost full, as on 20 Dec: the text table fits only with its search indexes dropped first, and the room
+    # its rewrite frees then lets the snapshots be rewritten too.
+    steps = db.plan_compaction([images, chunks], 6 * MB)
+    assert [(s["table"], s["action"]) for s in steps] == [("esg.chunks", "rewrite-without-indexes"), ("esg.page_images", "rewrite")]
+    assert [i["name"] for i in steps[0]["drop"]] == ["gin", "hnsw"] and steps[0]["need"] == 41 * MB
+    # No room and nothing to drop: vacuum only, and the size is not promised to fall.
+    steps = db.plan_compaction([images], -10 * MB)
+    assert steps[0]["action"] == "vacuum" and steps[0]["after"] == images["total"]
+    # Nothing to gain: no step.
+    assert db.plan_compaction([_sized("esg.page_images", 10, 9.5, [])], 500 * MB) == []
+
+
+def _seed_pages(conn, name, pages, *, cited=()):
+    import random
+    rng = random.Random(name)
+    words = ("scope emissions energy water waste board committee revenue tonnes plant renewable policy audit "
+             "kilolitres gigajoules supplier training safety community governance risk").split()
+    c, r = _report(conn, name, status="processed")
+    for page in range(1, pages + 1):
+        text = " ".join(rng.choice(words) + str(rng.randint(0, 999)) for _ in range(450))
+        conn.execute("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s, %s, %s, 0, %s)", (r, c, page, text))
+    for page in cited:
+        conn.execute("""INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, page)
+                        VALUES (%s, %s, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', %s)""", (c, r, page))
+    return c, r
+
+
+def _chunk_indexes(conn):
+    return sorted(i["name"].removeprefix("esg.") for i in db.table_indexes(conn, "esg.chunks"))
+
+
+def test_compaction_shrinks_the_table_and_rebuilds_its_indexes(conn, tmp_path):
+    _seed_pages(conn, "Compact Co", 300, cited=(7, 9))
+    indexes = _chunk_indexes(conn)
+    assert {"chunks_tsv_idx", "chunks_report_idx", "chunks_company_idx", "chunks_pkey"} <= set(indexes)
+    db.trim_plan(conn, text_chars=20_000, snapshot_bytes=40_000)
+    planned = next(t for t in db.measure_tables(conn, trimmed=True) if t["table"] == "esg.chunks")
+    assert planned["rows_kept"] < planned["rows"] and planned["heap_kept"] > 0
+    assert all(i["rebuilt"] < i["bytes"] for i in planned["indexes"] if i["bytes"] > 65536)
+    rows_before = conn.execute("SELECT count(*) AS n FROM esg.chunks").fetchone()["n"]
+    n_text, _ = db.trim_apply(conn)
+    assert n_text > 250
+    t = next(t for t in db.measure_tables(conn, trimmed=False) if t["table"] == "esg.chunks")
+    assert t["rows"] == rows_before - n_text
+    step = {"table": "esg.chunks", "action": "rewrite-without-indexes", "drop": [i for i in t["indexes"] if not i["owned"]]}
+    pending = tmp_path / "pending.sql"
+    db.compact(conn, step, pending)
+    after = conn.execute("SELECT pg_total_relation_size('esg.chunks') AS b").fetchone()["b"]
+    assert after < t["total"] / 2
+    assert _chunk_indexes(conn) == indexes and not pending.exists()
+    assert conn.execute("SELECT count(*) AS n FROM esg.chunks").fetchone()["n"] == t["rows"]
+
+
+def test_a_failed_rewrite_still_rebuilds_the_dropped_indexes(conn, tmp_path):
+    indexes = _chunk_indexes(conn)
+    t = next(t for t in db.measure_tables(conn, trimmed=False) if t["table"] == "esg.chunks")
+    step = {"table": "esg.chunks", "action": "rewrite-without-indexes", "drop": [i for i in t["indexes"] if not i["owned"]]}
+
+    class FullServer:                                   # the rewrite fails as Neon fails it past its size limit
+        def execute(self, sql, *args):
+            if sql.startswith("VACUUM FULL"):
+                raise RuntimeError("could not extend file because project size limit (512 MB) has been exceeded")
+            return conn.execute(sql, *args)
+
+    pending = tmp_path / "pending.sql"
+    with pytest.raises(RuntimeError):
+        db.compact(FullServer(), step, pending)
+    assert _chunk_indexes(conn) == indexes and not pending.exists()
+    # An interrupted run leaves its pending file; the next run rebuilds what it lists.
+    tsv = next(i for i in t["indexes"] if i["name"].endswith("chunks_tsv_idx"))
+    pending.write_text(f"-- {tsv['name']}\n{tsv['def']};\n", encoding="utf-8")
+    conn.execute(f"DROP INDEX {tsv['name']}")
+    assert db.restore_indexes(conn, db.pending_index_defs(pending)) == []
+    assert _chunk_indexes(conn) == indexes
+
+
+def test_server_size_and_limit_read_from_the_server(conn):
+    assert db.cluster_mb(conn) >= db.database_mb(conn) > 0
+    assert db.size_limit_mb(conn, 512) == 512                       # plain Postgres has no neon.max_cluster_size
+    names = [t["name"] for t in db.storage_report(conn)]
+    assert "chunks" in names and all({"heap_mb", "toast_mb", "index_mb"} <= set(t) for t in db.storage_report(conn))

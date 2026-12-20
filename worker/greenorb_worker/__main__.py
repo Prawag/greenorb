@@ -201,37 +201,84 @@ def cmd_geocode(settings: Settings, apply: bool) -> int:
     return 0
 
 
+PENDING_INDEXES = Path(__file__).resolve().parents[1] / "storage-pending-indexes.sql"
+COMPACT_MARGIN_MB = 16          # kept free throughout: catalog growth, writes from the site and the queue, estimate error
+
+
+def _mb(b: float) -> str:
+    return f"{b / 1048576:,.0f} MB"
+
+
+def _print_steps(steps: list[dict]) -> None:
+    for n, st in enumerate(steps, 1):
+        name = st["table"].removeprefix("esg.")
+        if st["action"] == "rewrite":
+            how = f"rewrite it (needs {_mb(st['need'])} free while it runs)"
+        elif st["action"] == "rewrite-without-indexes":
+            how = (f"drop its other {len(st['drop'])} indexes ({_mb(st['freed'])}), rewrite it (needs {_mb(st['need'])}), "
+                   f"then rebuild the indexes ({_mb(st['rebuild'])})")
+        else:
+            how = "vacuum only: there is not room to rewrite it, so new rows reuse its free space but the size stays"
+        print(f"  {n}. {name}: {how}.  {_mb(st['before'])} -> {_mb(st['after'])}")
+
+
 def cmd_storage(settings: Settings, apply: bool, text_chars: int, snapshot_bytes: int) -> int:
     """Show what takes space in the database and what `--apply` would free. A dry run by default."""
     conn = _connect(settings)
-    before = db.database_mb(conn)
-    print(f"Database: {before:,.0f} MB of {settings.storage_limit_mb} MB"
+    limit = db.size_limit_mb(conn, settings.storage_limit_mb)
+    before, server = db.database_mb(conn), db.cluster_mb(conn)
+    print(f"Database: {before:,.0f} MB (every database on the server: {server:,.0f} MB) of {limit} MB"
           f"{'  (near the limit: new reports store no snapshots or extra page text)' if db.storage_tight(conn, settings) else ''}\n")
     for t in db.storage_report(conn):
-        print(f"  {t['name']:22} {t['mb']:8.1f} MB  {t['rows']:>10,} rows")
+        rows = f"{t['rows']:>10,} rows" if t["rows"] >= 0 else f"{'-':>10} rows"
+        split = (f"   table {t['heap_mb']:,.0f}, long values {t['toast_mb']:,.0f}, indexes {t['index_mb']:,.0f}"
+                 if t["mb"] >= 10 else "")
+        print(f"  {t['name']:24} {t['mb']:8.1f} MB  {rows}{split}")
+    for table in ("esg.chunks", "esg.page_images"):
+        for ix in db.table_indexes(conn, table) if conn.execute("SELECT to_regclass(%s) AS t", (table,)).fetchone()["t"] else []:
+            if ix["bytes"] >= 5 * 1048576:
+                print(f"      {ix['name'].removeprefix('esg.'):26} {ix['method']:6} {ix['bytes'] / 1048576:8.1f} MB")
+    pending = db.pending_index_defs(PENDING_INDEXES)
+    if pending:
+        print(f"\nAn earlier compaction stopped before rebuilding {', '.join(n for n, _ in pending)}."
+              f" {'Rebuilding now.' if apply else 'Run with --apply to rebuild them (search is slower until then).'}")
+        if apply and not db.restore_indexes(conn, pending):
+            PENDING_INDEXES.unlink(missing_ok=True)
     plan = db.trim_plan(conn, text_chars=text_chars, snapshot_bytes=snapshot_bytes)
     print(f"\nTrim to {text_chars:,} characters of page text and {snapshot_bytes:,} bytes of snapshots a report:")
-    print(f"  page text: {plan['text_pages']:,} pages in {plan['text_reports']:,} reports, {plan['text_chars'] / 1e6:,.1f} M characters "
-          f"(about {plan['text_chars'] * 3 / 1048576:,.0f} MB with the search index)")
+    print(f"  page text: {plan['text_pages']:,} pages in {plan['text_reports']:,} reports, {plan['text_chars'] / 1e6:,.1f} M characters")
     print(f"  snapshots: {plan['image_pages']:,} pages in {plan['image_reports']:,} reports, {plan['image_bytes'] / 1048576:,.1f} MB")
     print("  Pages a figure or flag cites, and each report's most-cited snapshot, are always kept. No figure changes.")
+    free = (limit - server - COMPACT_MARGIN_MB) * 1048576
+    steps = db.plan_compaction(db.measure_tables(conn, trimmed=True), free)
+    saved = sum(st["before"] - st["after"] for st in steps)
+    print(f"\nThen compact, never using more than {limit - COMPACT_MARGIN_MB} MB while it runs:")
+    _print_steps(steps)
+    verdict = "fits" if steps and all(st["action"] != "vacuum" for st in steps) else "does not fully fit"
+    print(f"  Compaction {verdict}: the database goes from about {before:,.0f} MB to about {before - saved / 1048576:,.0f} MB.")
     if not apply:
-        print("\nNothing was changed. Add --apply to delete these rows and compact the two tables.")
+        print("\nNothing was changed. Add --apply to delete these rows and compact the tables"
+              " (search and the evidence pages pause for a minute or two while a table is rewritten).")
         conn.close()
         return 0
     n_text, n_img = db.trim_apply(conn)
-    print(f"\nDeleted {n_text:,} passages and {n_img:,} snapshots. Compacting tables (the site's evidence pages pause for a moment)...")
+    print(f"\nDeleted {n_text:,} passages and {n_img:,} snapshots. Compacting as planned above...")
     conn.autocommit = True
-    for table in ("esg.page_images", "esg.chunks"):
+    for st in steps:                    # deleting rows does not shrink the files, so the room the plan counted on is unchanged
+        started = time.monotonic()
         try:
-            conn.execute(f"VACUUM FULL {table}")
-        except Exception as exc:  # a rewrite needs room for the rows kept; plain VACUUM still lets new rows reuse the space
-            log.warning("VACUUM FULL %s failed (%s); running VACUUM instead.", table, str(exc).splitlines()[0])
-            conn.execute(f"VACUUM {table}")
-        print(f"  {table}: database now {db.database_mb(conn):,.0f} MB")
+            db.compact(conn, st, PENDING_INDEXES)
+        except Exception as exc:
+            log.warning("%s: %s failed (%s); vacuuming it instead.", st["table"], st["action"], str(exc).splitlines()[0])
+            db.compact(conn, {**st, "action": "vacuum"})
+        print(f"  {st['table'].removeprefix('esg.')}: done in {time.monotonic() - started:,.0f} s; database now {db.database_mb(conn):,.0f} MB")
+    conn.execute("ANALYZE esg.chunks")
+    left = db.pending_index_defs(PENDING_INDEXES)
+    if left:
+        print(f"\nCould not rebuild {', '.join(n for n, _ in left)}; run `storage --apply` again to retry. Their statements are in {PENDING_INDEXES}.")
     print(f"\nDatabase: {before:,.0f} MB -> {db.database_mb(conn):,.0f} MB")
     conn.close()
-    return 0
+    return 1 if left else 0
 
 
 def _page_set(spec: str | None) -> set[int] | None:
