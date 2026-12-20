@@ -122,7 +122,9 @@ export function reportsRouter({ db, config }) {
       [id],
     );
     if (!report) throw notFound('Report');
-    const [chunks, pages, metrics] = await Promise.all([
+    const [image, chunks, pages, metrics] = await Promise.all([
+      // The page as printed, when the worker kept a snapshot of it (migration 011).
+      db.one(`SELECT width, height, format, boxes FROM esg.page_images WHERE report_id = $1 AND page = $2`, [id, page]).catch(() => null),
       db.query(`SELECT content FROM esg.chunks WHERE report_id = $1 AND page = $2 ORDER BY ord`, [id, page]),
       db.query(`SELECT DISTINCT page FROM esg.chunks WHERE report_id = $1 ORDER BY page`, [id]),
       db.query(
@@ -142,8 +144,18 @@ export function reportsRouter({ db, config }) {
       prev_page: [...nums].reverse().find((n) => n < page) ?? null,
       next_page: nums.find((n) => n > page) ?? null,
       pages_with_text: nums.length,
+      image: image ? { ...image, url: `/reports/${id}/pages/${page}/image` } : null,
       metrics: metrics.map((m) => ({ ...m, label: METRICS[m.metric]?.label || m.metric })),
     });
+  });
+
+  // The snapshot of a cited page: a compressed image a few kilobytes in size, shown beside the extracted text.
+  r.get('/:id/pages/:page/image', async (req, res) => {
+    const { id, page } = parse(z.object({ id: z.coerce.number().int().positive(), page: z.coerce.number().int().positive().max(5000) }), req.params);
+    const img = await db.one(`SELECT format, content FROM esg.page_images WHERE report_id = $1 AND page = $2`, [id, page]);
+    if (!img) throw new HttpError(404, 'No snapshot is stored for this page.');
+    res.set({ 'content-type': `image/${img.format === 'png' ? 'png' : 'webp'}`, 'cache-control': 'public, max-age=86400, s-maxage=604800', 'x-content-type-options': 'nosniff' });
+    res.send(img.content);
   });
 
   // Serve the stored PDF (so citations can open at #page=N) or redirect to the original URL.

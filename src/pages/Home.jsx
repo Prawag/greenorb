@@ -14,6 +14,7 @@ const Earth = lazy(() => import('../components/Earth.jsx'));
 const LAYERS = [
   { id: 'flags', label: 'Flags' },
   { id: 'disclosure', label: 'Disclosure' },
+  { id: 'assurance', label: 'Assurance' },
   { id: 'emissions', label: 'Emissions' },
 ];
 
@@ -39,25 +40,70 @@ export function buildPlaces(points) {
     g.companies.push(p);
     map.set(key, g);
   }
-  return [...map.values()].map((g) => {
-    const cs = g.companies.sort((a, b) => s12(b) - s12(a));
-    const scored = cs.filter((c) => c.disclosure_score != null);
-    return {
-      ...g,
-      count: cs.length,
-      total: cs.reduce((a, c) => a + s12(c), 0),
-      open: cs.reduce((a, c) => a + (c.open_flags || 0), 0),
-      material: cs.reduce((a, c) => a + (c.open_material_flags || 0), 0),
-      withMaterial: cs.filter((c) => c.open_material_flags > 0).length,
-      score: scored.length ? Math.round(scored.reduce((a, c) => a + c.disclosure_score, 0) / scored.length) : null,
-    };
-  });
+  return [...map.values()].map(summarise);
 }
 
+/** Totals a place card and its marker show, from the companies at that place. */
+function summarise(g) {
+  const cs = [...g.companies].sort((a, b) => s12(b) - s12(a));
+  const scored = cs.filter((c) => c.disclosure_score != null);
+  const assured = cs.filter((c) => ['limited', 'reasonable'].includes(c.assurance_level)).length;
+  return {
+    ...g,
+    companies: cs,
+    count: cs.length,
+    total: cs.reduce((a, c) => a + s12(c), 0),
+    open: cs.reduce((a, c) => a + (c.open_flags || 0), 0),
+    material: cs.reduce((a, c) => a + (c.open_material_flags || 0), 0),
+    withMaterial: cs.filter((c) => c.open_material_flags > 0).length,
+    score: scored.length ? Math.round(scored.reduce((a, c) => a + c.disclosure_score, 0) / scored.length) : null,
+    assured,
+    assuredPct: cs.length ? Math.round((assured / cs.length) * 100) : null,
+  };
+}
+
+/** Degrees of latitude and longitude one marker stands for at a camera altitude: far out, cities merge into regions. */
+export function cellFor(altitude) {
+  if (altitude > 1.8) return 8;
+  if (altitude > 1.1) return 4;
+  if (altitude > 0.6) return 2;
+  return 0;
+}
+
+/**
+ * Merge nearby city markers into one regional marker when the globe is zoomed out. Country markers
+ * (companies known only by country) are never merged with cities. A cluster sits at the centre of its
+ * members weighted by company count, is named after its largest city, and lists every company.
+ */
+export function clusterPlaces(places, cell) {
+  if (!cell) return places;
+  const out = [];
+  const cells = new Map();
+  for (const p of places) {
+    if (!p.exact) { out.push(p); continue; }
+    const key = `g:${cell}:${p.country}:${Math.floor(p.lat / cell)}:${Math.floor(p.lng / cell)}`;
+    (cells.get(key) || cells.set(key, []).get(key)).push(p);
+  }
+  for (const [key, members] of cells) {
+    if (members.length === 1) { out.push(members[0]); continue; }
+    const big = [...members].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))[0];
+    const n = members.reduce((a, m) => a + m.count, 0);
+    out.push(summarise({
+      key, exact: true, cluster: true, city: null, state: null, country: big.country,
+      label: `${big.label} +${members.length - 1}`,
+      cities: members.map((m) => m.label),
+      lat: members.reduce((a, m) => a + m.lat * m.count, 0) / n,
+      lng: members.reduce((a, m) => a + m.lng * m.count, 0) / n,
+      companies: members.flatMap((m) => m.companies),
+    }));
+  }
+  return out;
+}
 
 const LEGENDS = {
   flags: [[C.red, 'Medium or high flags'], [C.amber, 'Low flags only'], [C.lime, 'No open flags']],
   disclosure: [[C.lime, '70 and above'], [C.amber, '40 to 69'], [C.red, 'Below 40']],
+  assurance: [[C.lime, 'Half or more assured'], [C.amber, 'Some assured'], [C.red, 'None assured']],
   emissions: [[C.white, 'Marker size shows Scope 1 + 2']],
 };
 
@@ -96,7 +142,7 @@ function PlaceCard({ place, layer, sector, onClose }) {
           </span>
           <h3 style={{ marginTop: 10 }}>{place.label}</h3>
           <div className="small muted">
-            {place.count} compan{place.count === 1 ? 'y' : 'ies'} with figures{place.city ? `, based in ${[place.city, place.state].filter(Boolean).join(', ')} per their filings` : place.exact ? '' : ', placed at the country'}
+            {place.count} compan{place.count === 1 ? 'y' : 'ies'} with figures{place.cluster ? ` across ${place.cities.length} cities: ${place.cities.slice(0, 4).join(', ')}${place.cities.length > 4 ? '…' : ''}. Zoom in to separate them` : place.city ? `, based in ${[place.city, place.state].filter(Boolean).join(', ')} per their filings` : place.exact ? '' : ', placed at the country'}
           </div>
         </div>
         <button className="btn btn-sm icon-btn" onClick={onClose} aria-label="Close"><X /></button>
@@ -122,6 +168,8 @@ function PlaceCard({ place, layer, sector, onClose }) {
       <div className="pc-foot">
         {place.exact && place.count === 1 ? (
           <Link className="btn btn-primary" to={`/companies/${place.companies[0].slug}`}>Open company</Link>
+        ) : place.cluster ? (
+          <Link className="btn btn-primary" to={`/companies?country=${encodeURIComponent(place.country)}${sector ? `&sector=${encodeURIComponent(sector)}` : ''}`}>See companies in {place.country}</Link>
         ) : place.exact ? (
           <Link className="btn btn-primary" to={`/companies?country=${encodeURIComponent(place.country)}&city=${encodeURIComponent(place.city)}${sector ? `&sector=${encodeURIComponent(sector)}` : ''}`}>
             {place.count > 8 ? `See all ${place.count} in ${place.label}` : `Compare companies in ${place.label}`}
@@ -413,7 +461,10 @@ export default function Home() {
   const sectors = useMemo(() => sectorCounts(all), [all]);
   // A sector filter narrows the map and every panel fed by it, so the charts describe what the map shows.
   const points = useMemo(() => (sector ? all.filter((p) => (p.sector || 'Unclassified') === sector) : all), [all, sector]);
-  const places = useMemo(() => buildPlaces(points), [points]);
+  // Zoomed out, nearby cities share one marker; zooming in separates them.
+  const [cell, setCell] = useState(4);
+  const onAltitude = useCallback((alt) => setCell(cellFor(alt)), []);
+  const places = useMemo(() => clusterPlaces(buildPlaces(points), cell), [points, cell]);
   const selected = places.find((p) => p.key === selKey) || null;
   const onSelect = useCallback((k) => setParam({ place: k }), [setParam]);
   const empty = stats.data && !Number(stats.data.totals.companies_with_data);
@@ -422,7 +473,7 @@ export default function Home() {
     <div className="home">
       <h1 className="sr-only">Overview</h1>
       <Suspense fallback={<div className="home-globe placeholder" aria-hidden />}>
-        <Earth places={places} layer={layer} selected={selected} onSelect={onSelect} />
+        <Earth places={places} layer={layer} selected={selected} onSelect={onSelect} onAltitude={onAltitude} />
       </Suspense>
 
       <div className="map-legend" aria-label="Map legend">

@@ -669,6 +669,11 @@ def cmd_retext(settings: Settings, folder: str | None, limit: int | None, fill: 
             n = reread_columns(conn, r, data, vector)
             if fill:
                 n += fill_pages(conn, r, data, settings)
+                # Page snapshots for reports read before they were kept (evidence view).
+                if not conn.execute("SELECT 1 FROM esg.page_images WHERE report_id = %s LIMIT 1", (r["id"],)).fetchone():
+                    from .snapshots import cited_pages, render_pages
+                    db.save_snapshots(conn, r["id"], render_pages(data, cited_pages(db.stored_figures(conn, r["id"])), width=settings.snapshot_width,
+                                                                 byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages))
         except Exception as exc:  # one unreadable file must not stop the run
             failed += 1
             log.warning("report #%s: %s", r["id"], exc)

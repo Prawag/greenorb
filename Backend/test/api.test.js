@@ -575,9 +575,63 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
                     VALUES ($1, $2, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id]);
     const globe = await request(app).get('/api/globe');
     expect(globe.body.points.find((p) => p.slug === 'city-co')).toMatchObject({ hq_city: 'Jamshedpur', hq_state: 'Jharkhand', location_precision: 'city', lat: 22.8 });
+    await db.query(`UPDATE esg.companies SET sector = 'Metals & Mining' WHERE slug = 'city-co'`);
+    const metals = await request(app).get('/api/globe?sector=metals%20and%20mining');
+    expect(metals.body.points.map((p) => p.slug)).toContain('city-co');
+    expect(metals.body.points.every((p) => /metals/i.test(p.sector))).toBe(true);
+    expect((await request(app).get('/api/globe?sector=No%20Such%20Sector')).body.points).toEqual([]);
+    expect(metals.body.points[0]).toHaveProperty('assurance_level');
     const list = await request(app).get('/api/companies?city=Jamshedpur');
     expect(list.body.data.map((x) => x.slug)).toEqual(['city-co']);
     expect((await request(app).get('/api/companies/city-co')).body.company.hq_source.page).toBe(3);
+  });
+
+  it('serves the snapshot of a cited page with its figure boxes', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('snap-co', 'Snap Co') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'local', 'processed', 2025) RETURNING id`, [c.id]);
+    const bytes = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8L', 'latin1');
+    await db.query(`INSERT INTO esg.page_images (report_id, page, width, height, content, boxes) VALUES ($1, 41, 900, 1274, $2, $3)`,
+      [r.id, bytes, JSON.stringify([{ metric: 'ghg_scope1', fiscal_year: 2025, raw: '8,56,434', rects: [[0.5, 0.13, 0.55, 0.14]] }])]);
+    await db.query(`INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES ($1, $2, 41, 0, 'Total Scope 1 emissions 8,56,434 tCO2e for the year.')`, [r.id, c.id]);
+    const page = await request(app).get(`/api/reports/${r.id}/pages/41`);
+    expect(page.body.image).toMatchObject({ width: 900, height: 1274, format: 'webp', url: `/reports/${r.id}/pages/41/image` });
+    expect(page.body.image.boxes[0].rects[0]).toEqual([0.5, 0.13, 0.55, 0.14]);
+    const img = await request(app).get(`/api/reports/${r.id}/pages/41/image`).buffer(true).parse((res, cb) => { const b = []; res.on('data', (d) => b.push(d)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    expect(img.status).toBe(200);
+    expect(img.headers['content-type']).toBe('image/webp');
+    expect(img.headers['cache-control']).toContain('max-age=86400');
+    expect(Buffer.compare(img.body, bytes)).toBe(0);
+    expect((await request(app).get(`/api/reports/${r.id}/pages/42/image`)).status).toBe(404);
+    expect((await request(app).get(`/api/reports/${r.id}/pages/42`)).body.image).toBeNull();
+  });
+
+  it('keeps water withdrawal and consumption apart in the summary and the export', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ('water-co', 'Water Co', 'Beverages') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    for (const [metric, value, unit] of [['ghg_scope1', 9000, 'tCO2e'], ['water_withdrawal', 500000, 'm3'], ['water_consumption', 120000, 'm3']]) {
+      await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                      VALUES ($1, $2, $3, 2025, $4, $5, 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id, metric, value, unit]);
+    }
+    const s = await db.one(`SELECT water_m3, water_withdrawal_m3, water_consumption_m3 FROM esg.company_summary WHERE company_id = $1`, [c.id]);
+    expect(s).toEqual({ water_m3: 500000, water_withdrawal_m3: 500000, water_consumption_m3: 120000 });
+    const csv = (await request(app).get('/api/companies/export.csv?q=Water%20Co')).text;
+    expect(csv).toContain('Water withdrawn (m3),Water consumed (m3)');
+    expect(csv).toContain(',500000,120000,');
+  });
+
+  it('summarises the pipeline for reviewers only', async () => {
+    expect((await request(app).get('/api/pipeline')).status).toBe(401);
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('pipe-co', 'Pipe Co') RETURNING id`);
+    await db.query(`INSERT INTO esg.reports (company_id, source_type, status, error, error_code) VALUES ($1, 'url', 'failed', 'Download failed: HTTP 404.', 'fetch_http')`, [c.id]);
+    await db.query(`INSERT INTO esg.reports (company_id, source_type, status, zero_reason, llm_status) VALUES ($1, 'url', 'processed', 'no_keywords', 'used'), ($1, 'url', 'processed', 'no_keywords', 'unavailable')`, [c.id]);
+    const res = await request(app).get('/api/pipeline').set(auth);
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toContain('no-store');
+    expect(res.body.failures_by_code).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'fetch_http', n: 1 })]));
+    expect(res.body.empty_reports_by_reason.find((x) => x.reason === 'no_keywords').n).toBe(2);
+    expect(res.body.llm_status).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'unavailable', n: 1 })]));
+    expect(res.body.recent_failures[0]).toMatchObject({ company_slug: 'pipe-co', error_code: 'fetch_http' });
+    expect(res.body.queue).toHaveProperty('queued');
   });
 
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {

@@ -22,6 +22,7 @@ from .pdf import open_document
 from .products import extract_lca, extract_products
 from . import provenance as prov
 from .select import merge
+from .snapshots import cited_pages, render_pages
 from .signals import detect_assurance, detect_claims, detect_frameworks
 from .tables import extract_page, table_tail
 
@@ -75,6 +76,31 @@ def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, st
                 table = _read_pages(doc, locale, top)
             year, year_method = top, "tables"
     return table, year, period_label, year_method, locale
+
+
+def zero_reason(doc, table: list, llm_status: str) -> str:
+    """Why a report yielded no environmental figure, as one stable word for the pipeline summary:
+      scanned_no_ocr      most pages are images and OCR did not read them
+      no_keywords         no page mentions emissions, energy, water or waste: probably not an ESG disclosure
+      truncated           the report is longer than MAX_PDF_PAGES and the unread part may hold the figures
+      llm_missed          the topics are there, the table reader found nothing, and no LLM was available for prose
+      values_rejected     readings were found but none survived (no unit, no period, or not on the page)
+      keywords_no_tables  the topics are there but no figure could be read from tables or prose (often charts)
+    """
+    from .extract_llm import score_pages
+
+    pages = len(doc.pages) or 1
+    if sum(p.scanned and not p.ocr for p in doc.pages) > 0.5 * pages:
+        return "scanned_no_ocr"
+    if not any(score_pages(doc).values()):
+        return "truncated" if doc.page_count > len(doc.pages) else "no_keywords"
+    if doc.page_count > len(doc.pages) and not table:
+        return "truncated"
+    if table:
+        return "values_rejected"
+    if llm_status != "used":
+        return "llm_missed"
+    return "keywords_no_tables"
 
 
 def analyse(
@@ -160,8 +186,12 @@ def analyse(
 
     kept = [c for c in candidates if c.status != "rejected" and c.value is not None]
     llm_status = "not_configured" if not llm.configured else "unavailable" if any(n.startswith("LLM unavailable") for n in llm_notes) else "used"
+    environmental = [c for c in kept if METRICS[c.metric].kind != "denominator"]
     stats = {
         "llm_status": llm_status,
+        "zero_reason": zero_reason(doc, table, llm_status) if not environmental else None,
+        "pages_read": len(doc.pages),
+        "pages_not_read": max(0, doc.page_count - len(doc.pages)),
         "locale": locale,
         "year_method": year_method,
         "table_readings": len(table),
@@ -228,7 +258,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             progress("fetch", f"Downloading {report['source_url']}", 8)
             try:
                 data, final_url = fetch_pdf(report["source_url"], max_mb=settings.max_download_mb, timeout_s=settings.download_timeout_s,
-                                            info=fetch_info)
+                                            info=fetch_info, year_hint=report.get("fiscal_year"))
             except FetchError as exc:
                 # A busy or unreachable site is retried with backoff; a refusal or a non-PDF is final.
                 raise (TransientError if exc.transient else PermanentError)(str(exc), exc.code) from exc
@@ -245,7 +275,9 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             source_url=None if local_path else report.get("source_url"), final_url=final_url,
             http=prov.http_info(fetch_info.get("headers")), local_path=local_path,
         )
-        progress("store", "Saving metrics, flags and passages", 92)
+        result["snapshots"] = render_pages(data, cited_pages(result["candidates"]), width=settings.snapshot_width,
+                                           byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages)
+        progress("store", f"Saving metrics, flags, passages and {len(result['snapshots'])} page snapshot(s)", 92)
         counts = db.save_results(conn, report=report, result=result, store_file=store_file)
         kept = result["stats"]["metrics_kept"]
         db.job_succeeded(conn, job_id, f"Done: {kept} metrics, {counts['flags']} flags, {counts['chunks']} passages in {result['stats']['seconds']}s.")

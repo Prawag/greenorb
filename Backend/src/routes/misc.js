@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { HttpError, isAdmin, notFound, parse } from '../http.js';
+import { HttpError, isAdmin, notFound, parse, requireAdmin } from '../http.js';
 import { answerQuestion } from '../services/ask.js';
 import { findCompany } from './companies.js';
 
@@ -38,6 +38,37 @@ export function statsRouter({ db }) {
       db.query(`SELECT code, count(*)::int AS n FROM esg.flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
     ]);
     res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes });
+  });
+  return r;
+}
+
+/** How the reading pipeline is doing: why jobs fail, why reports come back empty, and how old the queue is. Reviewers only. */
+export function pipelineRouter({ db, config }) {
+  const r = Router();
+  r.get('/', requireAdmin(config), async (_req, res) => {
+    const [queue, failures, zero, llm, recent] = await Promise.all([
+      db.one(`SELECT count(*) FILTER (WHERE status = 'queued')::int AS queued,
+                     count(*) FILTER (WHERE status = 'running')::int AS running,
+                     count(*) FILTER (WHERE status = 'failed')::int AS failed,
+                     count(*) FILTER (WHERE status = 'succeeded' AND finished_at > now() - interval '24 hours')::int AS succeeded_24h,
+                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now()))::int AS oldest_queued_s,
+                     max(coalesce(locked_at, finished_at)) FILTER (WHERE attempts > 0) AS worker_last_seen
+                FROM esg.jobs`),
+      db.query(`SELECT coalesce(error_code, 'not recorded') AS code, count(*)::int AS n, max(updated_at) AS latest
+                  FROM esg.reports WHERE status = 'failed' GROUP BY 1 ORDER BY n DESC`),
+      db.query(`SELECT coalesce(r.zero_reason, 'not recorded') AS reason, count(*)::int AS n
+                  FROM esg.reports r
+                 WHERE r.status = 'processed' AND NOT EXISTS (SELECT 1 FROM esg.metrics m WHERE m.report_id = r.id AND m.status <> 'rejected' AND m.value IS NOT NULL)
+                 GROUP BY 1 ORDER BY n DESC`),
+      db.query(`SELECT coalesce(llm_status, 'not recorded') AS status, count(*)::int AS n FROM esg.reports WHERE status = 'processed' GROUP BY 1 ORDER BY n DESC`),
+      db.query(`SELECT r.id, r.error_code, r.error, r.updated_at, c.name AS company_name, c.slug AS company_slug
+                  FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
+                 WHERE r.status = 'failed' ORDER BY r.updated_at DESC LIMIT 15`),
+    ]);
+    res.json({
+      queue, failures_by_code: failures, empty_reports_by_reason: zero, llm_status: llm, recent_failures: recent,
+      empty_reports: zero.reduce((a, x) => a + x.n, 0),
+    });
   });
   return r;
 }

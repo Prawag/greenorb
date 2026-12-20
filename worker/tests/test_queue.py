@@ -179,3 +179,16 @@ def test_headquarters_are_saved_but_reviewer_coordinates_are_kept(conn):
     conn.execute("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s, %s, 3, 0, %s)", (r3, c3, text))
     assert c3 in {x["id"] for x in db.unplaced_companies(conn)} and c not in {x["id"] for x in db.unplaced_companies(conn)}
     assert db.address_passages(conn, c3)[0]["page"] == 3
+
+
+def test_snapshots_are_stored_and_replaced(conn):
+    from greenorb_worker.snapshots import Snapshot
+    c, r = _report(conn, "Snapshot Co", status="processed")
+    assert db.save_snapshots(conn, r, [Snapshot(4, 900, 1274, b"abc", [{"metric": "ghg_scope1", "fiscal_year": 2025, "raw": "1", "rects": []}]), Snapshot(9, 900, 1274, b"de")]) == 2
+    assert db.save_snapshots(conn, r, None) == 0                      # None leaves what is stored
+    assert conn.execute("SELECT count(*) AS n FROM esg.page_images WHERE report_id = %s", (r,)).fetchone()["n"] == 2
+    assert db.save_snapshots(conn, r, [Snapshot(4, 900, 1274, b"xyz")]) == 1
+    rows = conn.execute("SELECT page, content FROM esg.page_images WHERE report_id = %s", (r,)).fetchall()
+    assert [(x["page"], bytes(x["content"])) for x in rows] == [(4, b"xyz")]
+    conn.execute("INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, page, method) VALUES (%s,%s,'ghg_scope1',2025,5,'tCO2e','5',4,'table')", (c, r))
+    assert [(f.metric, f.page, f.raw_value) for f in db.stored_figures(conn, r)] == [("ghg_scope1", 4, "5")]

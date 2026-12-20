@@ -237,6 +237,8 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         if has_column(conn, "reports", "llm_status"):
             conn.execute("UPDATE esg.reports SET llm_status = %s, error_code = NULL WHERE id = %s",
                          ((result.get("stats") or {}).get("llm_status"), report_id))
+        if has_column(conn, "reports", "zero_reason"):
+            conn.execute("UPDATE esg.reports SET zero_reason = %s WHERE id = %s", ((result.get("stats") or {}).get("zero_reason"), report_id))
         if store_file is not None:
             conn.execute(
                 "INSERT INTO esg.report_files (report_id, content) VALUES (%s, %s) ON CONFLICT (report_id) DO NOTHING",
@@ -245,6 +247,7 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         save_extras(conn, report_id=report_id, company_id=company_id, fiscal_year=result.get("fiscal_year"),
                     products=result.get("products"), lca=result.get("lca"), provenance=result.get("provenance"))
         save_hq(conn, company_id, report_id, result.get("hq"))
+        save_snapshots(conn, report_id, result.get("snapshots"))
         conn.execute("SELECT esg.recompute_primary(%s)", (company_id,))
     return {"metrics": len(result["candidates"]), "flags": len(result["flags"]), "chunks": len(result["chunks"])}
 
@@ -278,6 +281,24 @@ def save_extras(conn: psycopg.Connection, *, report_id: int, company_id: int, fi
     if provenance and has_schema(conn, "provenance"):
         conn.execute("UPDATE esg.reports SET provenance = %s WHERE id = %s", (Jsonb(provenance), report_id))
     return n
+
+
+def save_snapshots(conn: psycopg.Connection, report_id: int, snapshots: list | None) -> int:
+    """Replace a report's page snapshots (no-op until the API has applied migration 011). None leaves them as they are."""
+    if snapshots is None or not conn.execute("SELECT to_regclass('esg.page_images') IS NOT NULL AS ok").fetchone()["ok"]:
+        return 0
+    conn.execute("DELETE FROM esg.page_images WHERE report_id = %s", (report_id,))
+    for s in snapshots:
+        conn.execute("INSERT INTO esg.page_images (report_id, page, width, height, format, content, boxes) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                     (report_id, s.page, s.width, s.height, s.format, s.content, Jsonb(s.boxes)))
+    return len(snapshots)
+
+
+def stored_figures(conn: psycopg.Connection, report_id: int) -> list:
+    """The report's kept figures in the shape snapshots.cited_pages() reads."""
+    from types import SimpleNamespace
+    return [SimpleNamespace(**r) for r in conn.execute(
+        "SELECT metric, fiscal_year, value, raw_value, page, status FROM esg.metrics WHERE report_id = %s AND method <> 'legacy'", (report_id,)).fetchall()]
 
 
 COUNTRY_NAMES = {"IN": "India"}
