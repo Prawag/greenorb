@@ -68,3 +68,57 @@ export function buildSeries(points, { kind = 'absolute', restated = new Set() } 
     cagr_reason: cagr ? null : cagrReason,
   };
 }
+
+/**
+ * Intensity per revenue computed from two sourced figures of the same fiscal year: value / revenue.
+ * It is always labelled "derived" and carries both sources. Where the report prints its own intensity
+ * for that year, `reported` holds it, and the reported figure is the one to show first.
+ *
+ * @param byKey Map or object: metric key -> points [{ fiscal_year, value, unit, boundary, source }]
+ */
+const SCOPE2_ORDER = ['ghg_scope2_market', 'ghg_scope2_location', 'ghg_scope2'];
+const DERIVED = [
+  { key: 'derived_ghg_intensity_revenue', label: 'Scope 1 + 2 per revenue (derived)', unit: 'tCO2e/INR crore', reported: 'intensity_ghg_revenue', of: 'ghg' },
+  { key: 'derived_energy_intensity_revenue', label: 'Energy per revenue (derived)', unit: 'MWh/INR crore', reported: 'intensity_energy_revenue', of: ['energy_total'] },
+  { key: 'derived_water_intensity_revenue', label: 'Water consumed per revenue (derived)', unit: 'm3/INR crore', reported: 'intensity_water_revenue', of: ['water_consumption'] },
+  { key: 'derived_waste_intensity_revenue', label: 'Waste per revenue (derived)', unit: 't/INR crore', reported: 'intensity_waste_revenue', of: ['waste_generated'] },
+];
+
+export function deriveIntensity(byKey) {
+  const get = (k) => (byKey instanceof Map ? byKey.get(k) : byKey[k]) || [];
+  const at = (k, fy) => get(k).find((p) => p.fiscal_year === fy && p.value != null) || null;
+  const out = [];
+  for (const d of DERIVED) {
+    const points = [];
+    for (const rev of get('revenue')) {
+      if (!(rev.value > 0)) continue;
+      const fy = rev.fiscal_year;
+      let parts;
+      if (d.of === 'ghg') {
+        const total = at('ghg_scope12_total', fy);
+        const s1 = at('ghg_scope1', fy);
+        const s2 = SCOPE2_ORDER.map((k) => at(k, fy)).find(Boolean);
+        parts = total ? [total] : s1 && s2 ? [s1, s2] : null;
+      } else {
+        const p = at(d.of[0], fy);
+        parts = p ? [p] : null;
+      }
+      // Revenue is the consolidated or standalone turnover the filing states; a numerator on another stated boundary is not divided by it.
+      if (!parts || parts.some((p) => comparable(p, { ...rev, unit: p.unit }))) continue;
+      const numerator = parts.reduce((a, p) => a + p.value, 0);
+      const reported = at(d.reported, fy);
+      points.push({
+        fiscal_year: fy,
+        value: round(numerator / rev.value, 4),
+        unit: d.unit,
+        derived: true,
+        numerator,
+        revenue: rev.value,
+        sources: [...parts.map((p) => p.source), rev.source].filter(Boolean),
+        reported: reported ? { value: reported.value, source: reported.source } : null,
+      });
+    }
+    if (points.length) out.push({ key: d.key, label: d.label, unit: d.unit, kind: 'derived', ...buildSeries(points, { kind: 'absolute' }) });
+  }
+  return out;
+}

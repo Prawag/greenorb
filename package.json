@@ -15,7 +15,6 @@
     "react-dom": "^18.3.1",
     "react-globe.gl": "^2.27.0",
     "react-router-dom": "^7.18.7",
-    "recharts": "^3.11.3",
     "three": "^0.187.0"
   },
   "devDependencies": {

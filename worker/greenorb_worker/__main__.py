@@ -153,6 +153,33 @@ def cmd_suspects(settings: Settings, requeue: bool) -> int:
     return 0
 
 
+def cmd_geocode(settings: Settings, apply: bool) -> int:
+    """Place companies that sit at their country using the office address in page text already stored.
+    A dry run by default; no PDF, no LLM and no network are needed."""
+    from .geo import best_hq, hq_in_text
+
+    conn = _connect(settings)
+    todo = db.unplaced_companies(conn)
+    placed = 0
+    for c in todo:
+        found: dict = {}
+        report_id = None
+        for row in db.address_passages(conn, c["id"]):
+            if hq_in_text(row["content"], row["page"], c["country"], found) and report_id is None:
+                report_id = row["report_id"]
+        hq = best_hq(found)
+        if not hq:
+            continue
+        placed += 1
+        p = hq["place"]
+        print(f"{c['name'][:40]:40} -> {p.city}{', ' + p.state if p.state else ''} ({p.country})   [{hq['kind']}: {hq['address'][:70]}]")
+        if apply:
+            db.save_hq(conn, c["id"], report_id, hq)
+    print(f"\n{placed} of {len(todo)} companies without a city can be placed from stored page text." + ("" if apply else " Nothing was changed; add --apply to save."))
+    conn.close()
+    return 0
+
+
 def _page_set(spec: str | None) -> set[int] | None:
     """"41-44,60" -> {41, 42, 43, 44, 60}."""
     if not spec:
@@ -602,7 +629,26 @@ def reread_columns(conn, report: dict, data: bytes, vector: bool) -> int:
     return changed
 
 
-def cmd_retext(settings: Settings, folder: str | None, limit: int | None) -> int:
+def fill_pages(conn, report: dict, data: bytes, settings: Settings) -> int:
+    """Store the text of ESG-relevant pages that an earlier, smaller passage limit left out, up to today's
+    character budget. No LLM, figures untouched, pages already stored are left as they are. Returns pages added."""
+    from .chunks import chunk_document, select_chunks
+    from .pdf import open_document
+
+    stored = {r["page"] for r in conn.execute("SELECT DISTINCT page FROM esg.chunks WHERE report_id = %s", (report["id"],)).fetchall()}
+    cited = {r["page"] for r in conn.execute("SELECT DISTINCT page FROM esg.metrics WHERE report_id = %s AND page IS NOT NULL", (report["id"],)).fetchall()}
+    doc = open_document(data, max_pages=settings.max_pages, ocr_pages=0)
+    keep = select_chunks(chunk_document(doc), stored | cited, settings.passage_limit, settings.passage_char_budget)
+    new = [c for c in keep if c.page not in stored]
+    if not new:
+        return 0
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s,%s,%s,%s,%s)",
+                        [(report["id"], report["company_id"], c.page, c.ord, c.content.replace("\x00", "")) for c in new])
+    return len({c.page for c in new})
+
+
+def cmd_retext(settings: Settings, folder: str | None, limit: int | None, fill: bool = False) -> int:
     """Re-read the page text of processed reports whose pages are laid out in columns (no LLM, figures unchanged)."""
     conn = db.connect(settings.database_url)
     vector = db.has_vector(conn)
@@ -621,6 +667,8 @@ def cmd_retext(settings: Settings, folder: str | None, limit: int | None) -> int
         seen += 1
         try:
             n = reread_columns(conn, r, data, vector)
+            if fill:
+                n += fill_pages(conn, r, data, settings)
         except Exception as exc:  # one unreadable file must not stop the run
             failed += 1
             log.warning("report #%s: %s", r["id"], exc)
@@ -707,11 +755,14 @@ def main(argv: list[str] | None = None) -> int:
     ev = sub.add_parser("eval", help="precision and recall of the table reader over worker/tests/golden")
     ev.add_argument("folder", nargs="?", default=None)
     ev.add_argument("--strict", action="store_true", help="exit 1 if a passing case fails or a known gap is fixed but not relabelled")
+    gc = sub.add_parser("geocode", help="place companies at the city their filing states, from stored page text (dry run)")
+    gc.add_argument("--apply", action="store_true", help="save the places found")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
     rt.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
     rt.add_argument("--limit", type=int, default=None)
+    rt.add_argument("--fill", action="store_true", help="also store ESG-relevant pages an earlier passage limit left out (PASSAGE_CHAR_BUDGET)")
     pv = sub.add_parser("provenance", help="record where each processed PDF came from, its products table and LCA answer")
     pv.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
     pv.add_argument("--urls", action="store_true", help="also download linked reports again to read them")
@@ -743,10 +794,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "geocode":
+        return cmd_geocode(settings, args.apply)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":
-        return cmd_retext(settings, args.folder, args.limit)
+        return cmd_retext(settings, args.folder, args.limit, args.fill)
     if args.cmd == "provenance":
         return cmd_provenance(settings, args.folder, args.urls, args.limit, args.force)
     if args.cmd == "bulk":

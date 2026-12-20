@@ -141,7 +141,7 @@ def job_failed(conn: psycopg.Connection, job: dict, error: str, *, retryable: bo
 # ── Reports ──────────────────────────────────────────────────────────────────
 def load_report(conn: psycopg.Connection, report_id: int) -> dict | None:
     return conn.execute(
-        """SELECT r.*, c.name AS company_name, c.slug AS company_slug, c.sector AS company_sector
+        """SELECT r.*, c.name AS company_name, c.slug AS company_slug, c.sector AS company_sector, c.country AS company_country
              FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id WHERE r.id = %s""",
         (report_id,),
     ).fetchone()
@@ -244,6 +244,7 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
             )
         save_extras(conn, report_id=report_id, company_id=company_id, fiscal_year=result.get("fiscal_year"),
                     products=result.get("products"), lca=result.get("lca"), provenance=result.get("provenance"))
+        save_hq(conn, company_id, report_id, result.get("hq"))
         conn.execute("SELECT esg.recompute_primary(%s)", (company_id,))
     return {"metrics": len(result["candidates"]), "flags": len(result["flags"]), "chunks": len(result["chunks"])}
 
@@ -277,6 +278,42 @@ def save_extras(conn: psycopg.Connection, *, report_id: int, company_id: int, fi
     if provenance and has_schema(conn, "provenance"):
         conn.execute("UPDATE esg.reports SET provenance = %s WHERE id = %s", (Jsonb(provenance), report_id))
     return n
+
+
+COUNTRY_NAMES = {"IN": "India"}
+
+
+def save_hq(conn: psycopg.Connection, company_id: int, report_id: int | None, hq: dict | None) -> bool:
+    """Place a company at the city its filing states. Coordinates a reviewer entered ('exact') and places
+    imported with a city are never overwritten; a company placed only by country, or not at all, is."""
+    if not hq or not has_column(conn, "companies", "hq_source"):
+        return False
+    p = hq["place"]
+    cur = conn.execute(
+        """UPDATE esg.companies
+              SET hq_city = %s, hq_state = nullif(%s, ''), hq_address = %s, lat = %s, lng = %s, location_precision = 'city',
+                  country = coalesce(nullif(country, 'Unknown'), %s), hq_source = %s
+            WHERE id = %s AND (location_precision IS NULL OR location_precision = 'country' OR hq_source IS NOT NULL)""",
+        (p.city, p.state, hq["address"], p.lat, p.lng, COUNTRY_NAMES.get(p.country),
+         Jsonb({"report_id": report_id, "page": hq["page"], "quote": hq["quote"], "kind": hq["kind"], "matched": p.matched}), company_id),
+    )
+    return cur.rowcount > 0
+
+
+def unplaced_companies(conn: psycopg.Connection) -> list[dict]:
+    return conn.execute(
+        "SELECT id, name, country FROM esg.companies WHERE (location_precision IS NULL OR location_precision = 'country') ORDER BY id"
+    ).fetchall()
+
+
+def address_passages(conn: psycopg.Connection, company_id: int) -> list[dict]:
+    """Stored page text that states an office address, newest report first."""
+    return conn.execute(
+        r"""SELECT c.report_id, c.page, c.content FROM esg.chunks c JOIN esg.reports r ON r.id = c.report_id
+             WHERE c.company_id = %s AND c.content ~* '(registered|corporate)\s+(office\s+)?address'
+             ORDER BY r.fiscal_year DESC NULLS LAST, c.report_id DESC, c.page, c.ord LIMIT 12""",
+        (company_id,),
+    ).fetchall()
 
 
 # ── Companies (bulk import of local PDFs) ─────────────────────────────────────

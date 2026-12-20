@@ -13,8 +13,12 @@ import { csvCell } from '../src/routes/companies.js';
 import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
-import { citedOnly } from '../src/services/ask.js';
-import { buildSeries } from '../src/services/trends.js';
+import { balance, citedOnly, retrieve, toOrQuery } from '../src/services/ask.js';
+import { benchmark, sectorKey } from '../src/services/benchmarks.js';
+import { planQuestion, structuredAnswer } from '../src/services/askPlan.js';
+import { verifyAnswer } from '../src/services/verify.js';
+import { buildCoverage, integrityChecks } from '../src/services/coverage.js';
+import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -111,6 +115,139 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('ask retrieval', () => {
+  it('adds synonyms to the search terms', () => {
+    const q = toOrQuery('Who assured the GHG data and what is the net-zero target?').split(' | ');
+    expect(q).toEqual(expect.arrayContaining(['assurance', 'verified', 'greenhouse', 'emissions', 'goal', 'net', 'zero']));
+    expect(q).not.toContain('netzero');
+    expect(toOrQuery('the and of')).toBe('');
+  });
+  it('takes passages from each report in turn, years asked about first', () => {
+    const p = (id, report, fy, score) => ({ id, report_id: report, fiscal_year: fy, score });
+    const all = [p(1, 10, 2025, 9), p(2, 10, 2025, 8), p(3, 10, 2025, 7), p(4, 11, 2024, 6), p(5, 12, 2023, 5), p(6, 11, 2024, 4)];
+    expect(balance(all, 4).map((x) => x.id)).toEqual([1, 4, 5, 2]);
+    expect(balance(all, 3, [2023]).map((x) => x.id)).toEqual([5, 1, 4]);
+    expect(balance([], 8)).toEqual([]);
+  });
+});
+
+describe('ask planning and verification', () => {
+  it('reads metrics, years and intent from a question', () => {
+    expect(planQuestion('What were Scope 1 and Scope 2 emissions in FY2023-24?')).toMatchObject({ years: [2024], intent: 'value' });
+    expect(planQuestion('What were Scope 1 and Scope 2 emissions in FY2023-24?').metrics).toEqual(expect.arrayContaining(['ghg_scope1', 'ghg_scope2', 'ghg_scope12_total']));
+    expect(planQuestion('How has water consumption changed since 2021?')).toMatchObject({ metrics: ['water_consumption', 'water_withdrawal'], years: [2021], intent: 'trend' });
+    expect(planQuestion('How much renewable energy is used?').metrics).toEqual(['energy_renewable_pct']);
+    expect(planQuestion('What climate targets are set?').intent).toBe('narrative');
+    expect(planQuestion('Who assured the emissions data?').intent).toBe('narrative');
+    expect(planQuestion('Why did Scope 1 rise?').intent).toBe('narrative');
+    expect(planQuestion('Revenue in FY25 and FY 24').years).toEqual([2024, 2025]);
+  });
+  const fact = (metric, fy, value, page = 12, extra = {}) => ({ id: fy, metric, fiscal_year: fy, value, unit: 'tCO2e', boundary: null, report_id: 7, page, quote: `q${fy}`, ...extra });
+  it('builds a figure answer with sources, changes and what is missing', () => {
+    const facts = [fact('ghg_scope1', 2023, 1000), fact('ghg_scope1', 2024, 1100), fact('ghg_scope1', 2025, 990, 14)];
+    const a = structuredAnswer(planQuestion('How have scope 1 and scope 3 emissions changed?'), facts);
+    expect(a.answer).toBe('Scope 1 emissions: FY2025 990 tCO2e (-10% on FY2024) [1]; FY2024 1,100 tCO2e (+10% on FY2023) [2]; FY2023 1,000 tCO2e [2]. Compound change FY2023 to FY2025: -0.5% a year.');
+    expect(a.sources.map((s) => [s.n, s.page])).toEqual([[1, 14], [2, 12]]);
+    expect(a.missing).toEqual([{ what: 'Scope 3 emissions', why: expect.any(String) }]);
+    const year = structuredAnswer(planQuestion('Scope 1 emissions in FY2024 and FY2020?'), facts);
+    expect(year.figures.map((f) => f.fiscal_year)).toEqual([2024]);
+    expect(year.missing[0].what).toBe('Scope 1 emissions, FY2020');
+    expect(structuredAnswer(planQuestion('Total waste?'), facts)).toBeNull();
+  });
+  it('removes statements whose figures are not in the cited passages', () => {
+    const sources = [{ n: 1, report_id: 7, page: 17, text: 'Total Scope 1 emissions were 8,56,434 tCO2e in FY 2023-24, down from 9,01,200.' },
+      { n: 2, report_id: 7, page: 30, text: 'We aim for net zero by 2040 and have 3 solar plants of 45.5 MW.' }];
+    const v = verifyAnswer('Scope 1 was 856,434 tCO2e in FY2024 [1]. It fell from 950,000 tCO2e [1]. Net zero is targeted for 2040, with 45.5 MW of solar at 3 plants [2]. Energy use was 12,000 MWh.', sources, [12000]);
+    expect(v.claims.map((c) => c.verified)).toEqual([true, false, true, true]);
+    expect(v.claims[1]).toMatchObject({ reason: 'figure_not_in_sources', unverified_figures: ['950,000'] });
+    expect(v.removed).toBe(1);
+    expect(v.answer).not.toContain('950,000');
+    expect(verifyAnswer('The reports do not state this.', sources).claims[0].verified).toBe(true);
+    expect(verifyAnswer('Emissions were 77,000 tCO2e.', sources).answer).toBe('');
+  });
+});
+
+describe('coverage and integrity checks', () => {
+  const CAT = [['ghg_scope1', 'absolute'], ['ghg_scope2_location', 'absolute'], ['ghg_scope2_market', 'absolute'], ['ghg_scope2', 'absolute'], ['ghg_scope3', 'absolute'],
+    ['energy_total', 'absolute'], ['water_withdrawal', 'absolute'], ['water_consumption', 'absolute'], ['waste_generated', 'absolute'], ['revenue', 'denominator']]
+    .map(([key, kind]) => ({ key, label: key, kind }));
+  const pub = (metric, fy, value, extra = {}) => ({ metric, fiscal_year: fy, value, unit: 'tCO2e', boundary: null, report_id: 1, page: 5, ...extra });
+  it('states what each year covers', () => {
+    const c = buildCoverage(
+      [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 110), pub('ghg_scope2_market', 2025, 40), pub('energy_total', 2025, 9)],
+      [{ metric: 'ghg_scope3', fiscal_year: 2025, value: null, status: 'extracted', report_id: 1, page: 6 },
+        { metric: 'waste_generated', fiscal_year: 2025, value: 7, status: 'rejected', report_id: 1, page: 7 },
+        { metric: 'ghg_scope1', fiscal_year: 2025, value: 999, status: 'rejected', report_id: 1, page: 8 }],
+      CAT,
+    );
+    expect(c.years).toEqual([2024, 2025]);
+    const state = (k) => c.rows.find((r) => r.key === k).cells.map((x) => x.state);
+    expect(state('ghg_scope1')).toEqual(['reported', 'reported']);
+    expect(state('ghg_scope2')).toEqual(['not_found', 'reported']); // either method counts
+    expect(state('ghg_scope3')).toEqual(['not_found', 'nil']);
+    expect(state('waste_generated')).toEqual(['not_found', 'rejected']);
+    expect(c.rows.find((r) => r.key === 'revenue')).toBeUndefined(); // optional rows appear only when read
+    expect(c.rows.find((r) => r.key === 'ghg_scope2_market')).toBeUndefined();
+    expect(c.completeness).toEqual([{ fiscal_year: 2024, reported: 1, of: 7, pct: 14 }, { fiscal_year: 2025, reported: 3, of: 7, pct: 43 }]);
+  });
+  it('finds sums that do not add up, boundary switches, scale jumps and restatements', () => {
+    const byKey = new Map([
+      ['ghg_scope1', [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 100)]],
+      ['ghg_scope2', [pub('ghg_scope2', 2025, 50)]],
+      ['ghg_scope12_total', [pub('ghg_scope12_total', 2025, 400)]],
+      ['water_withdrawal', [pub('water_withdrawal', 2024, 12.5), pub('water_withdrawal', 2025, 1250000)]],
+      ['energy_total', [pub('energy_total', 2024, 10, { boundary: 'standalone' }), pub('energy_total', 2025, 90, { boundary: 'consolidated' })]],
+    ]);
+    const checks = integrityChecks(byKey, new Map([['ghg_scope3', new Set([2023])]]));
+    expect(checks.map((c) => [c.code, c.metric, c.fiscal_year])).toEqual([
+      ['scope_sum', 'ghg_scope12_total', 2025], ['scale_jump', 'water_withdrawal', 2025], ['boundary_switch', 'energy_total', 2025], ['restatement', 'ghg_scope3', 2023]]);
+    expect(integrityChecks(new Map([['ghg_scope1', [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 140)]]]))).toEqual([]);
+  });
+});
+
+describe('benchmarks', () => {
+  const row = (name, value) => ({ slug: name.toLowerCase(), name, value, fiscal_year: 2025 });
+  it('needs five peers and reports quartiles, rank and percentile', () => {
+    expect(benchmark([row('A', 1), row('B', 2), row('C', 3), row('D', 4)])).toEqual({ n: 4, insufficient: true, min_peers: 5 });
+    const b = benchmark([row('E', 50), row('A', 10), row('C', 30), row('B', 20), row('D', 40), row('Nil', null)]);
+    expect(b).toMatchObject({ n: 5, insufficient: false, median: 30, p25: 20, p75: 40, min: 10, max: 50 });
+    expect(b.companies.map((c) => [c.name, c.rank, c.percentile])).toEqual([['A', 1, 20], ['B', 2, 40], ['C', 3, 60], ['D', 4, 80], ['E', 5, 100]]);
+  });
+  it('groups spellings of one sector', () => {
+    expect(sectorKey('Information Technology ')).toBe(sectorKey('IT'));
+    expect(sectorKey('Metals & Mining')).toBe(sectorKey('metals and mining'));
+    expect(sectorKey('Oil, Gas & Consumable Fuels')).toBe(sectorKey('Oil Gas and Consumable Fuels'));
+    expect(sectorKey('Chemicals')).not.toBe(sectorKey('Power'));
+  });
+});
+
+describe('derived intensity', () => {
+  const p = (fy, value, unit, n, boundary = null) => ({ fiscal_year: fy, value, unit, boundary, source: { report_id: 1, page: n, quote: 'q' } });
+  it('divides sourced figures by sourced revenue of the same year and keeps both sources', () => {
+    const out = deriveIntensity({
+      revenue: [p(2024, 1000, 'INR crore', 3), p(2025, 1250, 'INR crore', 3)],
+      ghg_scope1: [p(2024, 8000, 'tCO2e', 40), p(2025, 9000, 'tCO2e', 40)],
+      ghg_scope2_location: [p(2025, 1500, 'tCO2e', 40)],
+      ghg_scope2_market: [p(2025, 1000, 'tCO2e', 40)],
+      energy_total: [p(2025, 50000, 'MWh', 38)],
+      intensity_ghg_revenue: [p(2025, 8.1, 'tCO2e/INR crore', 40)],
+    });
+    const ghg = out.find((d) => d.key === 'derived_ghg_intensity_revenue');
+    expect(ghg.points).toHaveLength(1); // 2024 has no Scope 2, so no Scope 1 + 2 intensity
+    expect(ghg.points[0]).toMatchObject({ fiscal_year: 2025, value: 8, derived: true, numerator: 10000, revenue: 1250, reported: { value: 8.1 } });
+    expect(ghg.points[0].sources.map((s) => s.page)).toEqual([40, 40, 3]);
+    expect(out.find((d) => d.key === 'derived_energy_intensity_revenue').points[0].value).toBe(40);
+    expect(out.find((d) => d.key === 'derived_water_intensity_revenue')).toBeUndefined();
+  });
+  it('prefers a reported Scope 1 + 2 total and refuses mismatched boundaries or missing revenue', () => {
+    const total = deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3)], ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)], ghg_scope1: [p(2025, 1, 'tCO2e', 9)] });
+    expect(total[0].points[0].value).toBe(5);
+    expect(deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3, 'standalone')], waste_generated: [p(2025, 50, 't', 9, 'consolidated')] })).toEqual([]);
+    expect(deriveIntensity({ ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)] })).toEqual([]);
+    expect(deriveIntensity({ revenue: [p(2025, 0, 'INR crore', 3)], waste_generated: [p(2025, 50, 't', 9)] })).toEqual([]);
   });
 });
 
@@ -253,12 +390,25 @@ describe.skipIf(!url)('API (Postgres)', () => {
     expect((await request(app).get('/api/flags')).body.total).toBe(0);
   });
 
-  it('answers questions with cited passages', async () => {
-    const r = await request(app).post('/api/ask').send({ company: companySlug, question: 'What were scope 1 emissions?' });
+  it('answers narrative questions with cited, verified passages', async () => {
+    const r = await request(app).post('/api/ask').send({ company: companySlug, question: 'Why did emissions from fuel change and what explains it?' });
     expect(r.status).toBe(200);
     expect(r.body.mode).toBe('generative');
     expect(r.body.sources[0].page).toBe(17);
+    expect(r.body.claims[0]).toMatchObject({ verified: true, citations: [{ n: 1, page: 17 }] });
     expect(llmCalls).toBe(1);
+  });
+
+  it('answers figure questions from the sourced series without calling the LLM', async () => {
+    const before = llmCalls;
+    const r = await request(app).post('/api/ask').send({ company: companySlug, question: 'What were scope 1 emissions?' });
+    expect(r.body.mode).toBe('structured');
+    expect(llmCalls).toBe(before);
+    expect(r.body.figures[0]).toMatchObject({ metric: 'ghg_scope1', unit: 'tCO2e' });
+    expect(r.body.answer).toMatch(/^Scope 1 emissions: FY\d{4} [\d,.]+ tCO2e \[1\]/);
+    expect(r.body.sources[0]).toMatchObject({ n: 1, page: r.body.figures[0].source.page });
+    const none = await request(app).post('/api/ask').send({ company: companySlug, question: 'How much waste was generated in FY2019?' });
+    expect(none.body.mode).not.toBe('structured'); // no sourced waste figure: falls back to the passages
   });
 
   it('treats hostile input as data', async () => {
@@ -372,6 +522,62 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(s1.cagr).toEqual({ from: 2022, to: 2025, years: 3, pct: -6.78 });
     expect(res.body.metrics.find((m) => m.key === 'energy_renewable_pct').kind).toBe('share');
     expect((await request(app).get('/api/companies/no-such-co/series')).status).toBe(404);
+    const row = (await request(app).get('/api/companies?q=Trend%20Co')).body.data[0];
+    expect(row.scope1_trend).toEqual([[2022, 1000], [2023, 1250], [2024, 1000], [2025, 810]]);
+    const cov = await request(app).get('/api/companies/trend-co/coverage');
+    expect(cov.body.years).toEqual([2022, 2023, 2024, 2025]);
+    expect(cov.body.rows.find((x) => x.key === 'ghg_scope1').cells.every((x) => x.state === 'reported')).toBe(true);
+    expect(cov.body.checks).toEqual([expect.objectContaining({ code: 'restatement', metric: 'ghg_scope1', fiscal_year: 2023 })]);
+    expect(cov.body.completeness[3]).toMatchObject({ fiscal_year: 2025, reported: 1, of: 7 });
+  });
+
+  it('benchmarks a metric across the companies of a sector', async () => {
+    const values = [100, 200, 300, 400, 500, 7]; // the last is below the public floor for emissions
+    for (const [i, v] of values.entries()) {
+      const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ($1, $2, $3) RETURNING id`, [`bench-${i}`, `Bench ${i}`, i % 2 ? 'Cement & Lime' : 'cement and lime']);
+      const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+      await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                      VALUES ($1, $2, 'ghg_scope1', $3, $4, 'tCO2e', 'table', 0.9, true, true, 3, 'q')`, [c.id, r.id, i === 0 ? 2024 : 2025, v]);
+    }
+    const res = await request(app).get('/api/benchmarks?sector=Cement%20%26%20Lime&metric=ghg_scope1&company=bench-1');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ n: 5, insufficient: false, median: 300, fiscal_years: [2024, 2025], sector_spellings: expect.arrayContaining(['Cement & Lime', 'cement and lime']) });
+    expect(res.body.company).toMatchObject({ slug: 'bench-1', rank: 2, percentile: 40 });
+    const fy = await request(app).get('/api/benchmarks?sector=cement%20and%20lime&metric=ghg_scope1&fy=2025');
+    expect(fy.body).toMatchObject({ n: 4, insufficient: true });
+    expect((await request(app).get('/api/benchmarks?sector=Nowhere&metric=ghg_scope1')).body).toMatchObject({ n: 0, insufficient: true });
+    expect((await request(app).get('/api/benchmarks?sector=Cement&metric=bogus')).status).toBe(400);
+  });
+
+  it('retrieves passages from every year a question spans', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('multi-year-co', 'Multi Year Co') RETURNING id`);
+    const ids = {};
+    for (const fy of [2023, 2024, 2025]) {
+      const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', $2) RETURNING id`, [c.id, fy]);
+      ids[fy] = r.id;
+      // The newest report repeats the topic far more often, so plain ranking would return only its passages.
+      for (let i = 0; i < (fy === 2025 ? 12 : 1); i += 1) {
+        await db.query(`INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES ($1, $2, $3, 0, $4)`,
+          [r.id, c.id, 10 + i, `Independent assurance of greenhouse gas emissions for FY${fy} was ${'provided by the assurance provider '.repeat(fy === 2025 ? 4 : 1)}under ISAE 3000, passage ${i}.`]);
+      }
+    }
+    const got = await retrieve(db, { companyId: c.id, question: 'Who verified the GHG data in each year?', limit: 6 });
+    expect(new Set(got.map((p) => p.report_id))).toEqual(new Set(Object.values(ids)));
+    const first = await retrieve(db, { companyId: c.id, question: 'Who verified the GHG data?', limit: 3, years: [2023] });
+    expect(first[0].report_id).toBe(ids[2023]);
+  });
+
+  it('serves the city a company is based in to the map and the directory', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, country, hq_city, hq_state, lat, lng, location_precision, hq_source)
+                            VALUES ('city-co', 'City Co', 'India', 'Jamshedpur', 'Jharkhand', 22.8, 86.19, 'city', '{"report_id": 1, "page": 3}') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                    VALUES ($1, $2, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id]);
+    const globe = await request(app).get('/api/globe');
+    expect(globe.body.points.find((p) => p.slug === 'city-co')).toMatchObject({ hq_city: 'Jamshedpur', hq_state: 'Jharkhand', location_precision: 'city', lat: 22.8 });
+    const list = await request(app).get('/api/companies?city=Jamshedpur');
+    expect(list.body.data.map((x) => x.slug)).toEqual(['city-co']);
+    expect((await request(app).get('/api/companies/city-co')).body.company.hq_source.page).toBe(3);
   });
 
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
@@ -416,7 +622,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const { answerQuestion } = await import('../src/services/ask.js');
     let prompt = '';
     const llm = { configured: true, embeddingsProvider: 'none', chat: async ({ user }) => { prompt = user; return { text: 'ok', provider: 'test', model: 'm', latencyMs: 1 }; } };
-    await answerQuestion({ db, llm, useVector: false }, { company: { id: c.id, name: 'One Rule Co' }, question: 'What were scope 1 emissions?' });
+    await answerQuestion({ db, llm, useVector: false }, { company: { id: c.id, name: 'One Rule Co' }, question: 'Why did scope 1 emissions change?' });
     expect(prompt).toContain('51,234');
     expect(prompt).not.toContain('777,777');
     expect(prompt).not.toContain('FY2035');

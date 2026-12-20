@@ -44,10 +44,16 @@ export default function AskPanel({ company, reportId = null }) {
               <div className="ask-q">{m.q}</div>
               {m.a && (
                 <div className="ask-a">
-                  {m.a.answer}
+                  {m.a.mode === 'structured' && <div className="small muted">From the sourced figures (no AI wording)</div>}
+                  <div style={{ whiteSpace: 'pre-line' }}>{m.a.answer}</div>
+                  {m.a.missing?.length > 0 && (
+                    <ul className="ask-missing" aria-label="Not in the reports">
+                      {m.a.missing.map((x, k) => <li key={k}><b>{x.what}:</b> {x.why}</li>)}
+                    </ul>
+                  )}
                   {m.a.sources?.length > 0 && (
                     <div className="ask-src">
-                      <span className="muted">{m.a.mode === 'extractive' ? 'Most relevant passages' : 'Sources'}</span>
+                      <span className="muted">{m.a.mode === 'extractive' ? 'Most relevant passages' : m.a.mode === 'structured' ? 'Source pages' : 'Sources, checked against the cited pages'}</span>
                       {(m.a.mode === 'extractive' ? m.a.sources.slice(0, 4) : m.a.sources).map((s) => (
                         <div key={s.chunk_id}>
                           <span className="row" style={{ gap: 6 }}>

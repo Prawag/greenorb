@@ -221,7 +221,8 @@ PDFs (`bulk`) to replace them with cited values.
 | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` | API, worker | `gpt-4o-mini` | Any OpenAI-compatible server works. |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | API, worker | `llama3.1:8b` | Fully local option. |
 | `EMBEDDINGS_PROVIDER` | API, worker | `auto` | `gemini` / `openai` / `ollama` / `none`. On the worker `auto` means `none` (vectors are opt-in to save space). **Must match** on API and worker (768-dim). |
-| `PASSAGE_LIMIT` | worker | `16` | Passages kept per report for Ask and evidence, beyond the pages that are cited (`0` keeps all). |
+| `PASSAGE_CHAR_BUDGET` | worker | `60000` | Characters of page text kept per report for Ask and evidence: every cited or flagged page, then whole ESG-relevant pages, most relevant first. About 60 KB a report. `retext --fill` applies it to reports already read (no LLM). |
+| `PASSAGE_LIMIT` | worker | `0` | Optional flat cap on passages per report, on top of the budget (`0` = no cap). |
 | `MAX_UPLOAD_MB` | API | `40` | |
 | `STORE_FETCHED_PDFS` | worker | `false` | Keep URL-downloaded PDFs in Postgres. |
 | `LLM_MAX_CALLS_PER_REPORT` | worker | `4` | Caps LLM cost and rate-limit pressure per report. |

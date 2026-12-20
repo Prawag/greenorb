@@ -4,7 +4,10 @@ import { HttpError, notFound, pageQuery, parse, requireAdmin, slugify } from '..
 import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
-import { buildSeries } from '../services/trends.js';
+import { buildSeries, deriveIntensity } from '../services/trends.js';
+import { benchmark, sectorKey } from '../services/benchmarks.js';
+import { buildCoverage, integrityChecks } from '../services/coverage.js';
+import { CATALOG } from '../metrics.js';
 
 const SORTS = {
   name: 'c.name',
@@ -21,6 +24,7 @@ const listQuery = pageQuery.extend({
   q: z.string().trim().max(120).optional(),
   sector: z.string().trim().max(120).optional(),
   country: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(120).optional(),
   has_data: z.enum(['true', 'false', 'all']).optional(),
   sort: z.enum(Object.keys(SORTS)).default('name'),
   order: z.enum(['asc', 'desc']).optional(),
@@ -41,9 +45,15 @@ export function companiesRouter({ db, config }) {
     const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
     const offset = (q.page - 1) * q.limit;
     const rows = await db.query(
-      `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country,
+      `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.disclosure_score, s.data_confidence,
               s.open_flags, s.open_material_flags, s.report_count, s.assurance_level, s.has_legacy_data,
+              -- Scope 1 by year, for the directory's trend line: the best public figure of each of the last six years.
+              (SELECT json_agg(json_build_array(t.fiscal_year, t.value) ORDER BY t.fiscal_year)
+                 FROM (SELECT DISTINCT ON (pm.fiscal_year) pm.fiscal_year, pm.value
+                         FROM esg.public_metrics pm
+                        WHERE pm.company_id = c.id AND pm.metric = 'ghg_scope1' AND pm.fiscal_year > s.latest_year - 6
+                        ORDER BY pm.fiscal_year, pm.is_primary DESC, (pm.status = 'verified') DESC, pm.confidence DESC, pm.id DESC) t) AS scope1_trend,
               count(*) OVER () AS total
          FROM esg.companies c
          JOIN esg.company_summary s ON s.company_id = c.id
@@ -52,6 +62,7 @@ export function companiesRouter({ db, config }) {
           AND ($2::text IS NULL OR c.sector = $2)
           AND ($3::text IS NULL OR c.country = $3)
           AND ($4::boolean IS NULL OR (s.latest_year IS NOT NULL) = $4)
+          AND ($7::text IS NULL OR c.hq_city = $7)
         ORDER BY ${SORTS[q.sort]} ${order} NULLS LAST, c.name ASC
         LIMIT $5 OFFSET $6`,
       [
@@ -61,6 +72,7 @@ export function companiesRouter({ db, config }) {
         q.has_data === undefined || q.has_data === 'all' ? null : q.has_data === 'true',
         q.limit,
         offset,
+        q.city || null,
       ],
     );
     const total = rows[0]?.total ?? 0;
@@ -213,7 +225,35 @@ export function companiesRouter({ db, config }) {
       first_year: years.length ? Math.min(...years) : null,
       last_year: years.length ? Math.max(...years) : null,
       metrics,
+      // Intensity computed here from two sourced figures; shown as "derived", after any figure the report prints itself.
+      derived: deriveIntensity(byMetric),
     });
+  });
+
+  // Which metric is covered in which year (reported, printed as nil, rejected, not found), and integrity checks.
+  r.get('/:slug/coverage', async (req, res) => {
+    const company = await findCompany(db, req.params.slug);
+    if (!company) throw notFound('Company');
+    const [pub, other, spread] = await Promise.all([
+      db.query(PUBLIC_SERIES_SQL, [company.id]),
+      db.query(
+        `SELECT m.metric, m.fiscal_year, m.value, m.status, m.report_id, m.page
+           FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
+          WHERE m.company_id = $1 AND m.method <> 'legacy' AND (m.value IS NULL OR m.status = 'rejected')
+            AND m.fiscal_year <= LEAST(coalesce(r.fiscal_year, 9999), EXTRACT(YEAR FROM now())::int)`,
+        [company.id],
+      ),
+      db.query(
+        `SELECT metric, fiscal_year FROM esg.public_metrics WHERE company_id = $1
+          GROUP BY metric, fiscal_year HAVING count(DISTINCT report_id) > 1 AND max(value) - min(value) > 0.05 * max(value)`,
+        [company.id],
+      ),
+    ]);
+    const byKey = new Map();
+    for (const row of pub) (byKey.get(row.metric) || byKey.set(row.metric, []).get(row.metric)).push(row);
+    const restated = new Map();
+    for (const s of spread) (restated.get(s.metric) || restated.set(s.metric, new Set()).get(s.metric)).add(s.fiscal_year);
+    res.json({ company: { slug: company.slug, name: company.name }, ...buildCoverage(pub, other, CATALOG), checks: integrityChecks(byKey, restated) });
   });
 
   const companyBody = z.object({
@@ -267,11 +307,58 @@ export function companiesRouter({ db, config }) {
   return r;
 }
 
+/** Peer benchmarks: how a metric is distributed across the companies of one sector. */
+export function benchmarksRouter({ db }) {
+  const r = Router();
+  r.get('/', async (req, res) => {
+    const q = parse(
+      z.object({
+        sector: z.string().trim().min(2).max(120),
+        metric: z.enum(Object.keys(METRICS)),
+        fy: z.coerce.number().int().min(1990).max(2100).optional(),
+        company: z.string().trim().max(120).optional(),
+      }),
+      req.query,
+    );
+    const key = sectorKey(q.sector);
+    const sectors = (await db.query(`SELECT DISTINCT sector FROM esg.companies WHERE sector IS NOT NULL`)).map((x) => x.sector).filter((x) => sectorKey(x) === key);
+    // One figure per company: the requested year, or else its latest within the two most recent years the sector has.
+    const rows = sectors.length
+      ? await db.query(
+          `WITH best AS (
+             SELECT DISTINCT ON (m.company_id, m.fiscal_year) m.company_id, m.fiscal_year, m.value, m.unit, m.boundary
+               FROM esg.public_metrics m JOIN esg.companies c ON c.id = m.company_id
+              WHERE m.metric = $1 AND c.sector = ANY($2) AND ($3::int IS NULL OR m.fiscal_year = $3)
+              ORDER BY m.company_id, m.fiscal_year, m.is_primary DESC, (m.status = 'verified') DESC, m.confidence DESC, m.id DESC
+           ), recent AS (SELECT max(fiscal_year) AS y FROM best)
+           SELECT DISTINCT ON (b.company_id) c.slug, c.name, b.value, b.unit, b.boundary, b.fiscal_year
+             FROM best b JOIN esg.companies c ON c.id = b.company_id, recent
+            WHERE b.fiscal_year >= recent.y - 1
+            ORDER BY b.company_id, b.fiscal_year DESC`,
+          [q.metric, sectors, q.fy ?? null],
+        )
+      : [];
+    const stats = benchmark(rows);
+    const years = [...new Set(rows.map((x) => x.fiscal_year))].sort();
+    const mine = q.company && !stats.insufficient ? stats.companies.find((c) => c.slug === q.company) || null : null;
+    res.json({
+      sector: sectors[0] || q.sector,
+      sector_spellings: sectors,
+      metric: { key: q.metric, ...METRICS[q.metric] },
+      fiscal_years: years,
+      basis: q.fy ? `FY${q.fy}` : 'latest year per company, within the two most recent years',
+      ...stats,
+      company: q.company ? mine : undefined,
+    });
+  });
+  return r;
+}
+
 export function globeRouter({ db }) {
   const r = Router();
   r.get('/', async (_req, res) => {
     const rows = await db.query(
-      `SELECT c.slug, c.name, c.sector, c.country, c.lat, c.lng, c.location_precision,
+      `SELECT c.slug, c.name, c.sector, c.country, c.hq_city, c.hq_state, c.lat, c.lng, c.location_precision,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.open_flags, s.open_material_flags, s.disclosure_score
          FROM esg.companies c JOIN esg.company_summary s ON s.company_id = c.id
         WHERE s.latest_year IS NOT NULL`,

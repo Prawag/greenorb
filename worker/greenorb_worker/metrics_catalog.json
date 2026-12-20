@@ -109,6 +109,20 @@
       "unit": "t/INR crore",
       "kind": "intensity",
       "of": "waste"
+    },
+    {
+      "key": "revenue",
+      "label": "Revenue (turnover)",
+      "family": "money",
+      "unit": "INR crore",
+      "kind": "denominator"
+    },
+    {
+      "key": "employees_total",
+      "label": "Employees",
+      "family": "count",
+      "unit": "people",
+      "kind": "denominator"
     }
   ]
 }

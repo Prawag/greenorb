@@ -4,7 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { HttpError, errorHandler } from './http.js';
-import { companiesRouter, globeRouter, productsRouter } from './routes/companies.js';
+import { benchmarksRouter, companiesRouter, globeRouter, productsRouter } from './routes/companies.js';
 import { metricsRouter, reportsRouter } from './routes/reports.js';
 import { flagsRouter } from './routes/flags.js';
 import { ingestRouter, jobsRouter } from './routes/ingest.js';
@@ -58,6 +58,7 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
   app.use('/api/stats', statsRouter(deps));
   app.use('/api/companies', companiesRouter(deps));
   app.use('/api/globe', globeRouter(deps));
+  app.use('/api/benchmarks', benchmarksRouter(deps));
   app.use('/api/products', productsRouter(deps));
   app.use('/api/reports', reportsRouter(deps));
   app.use('/api/metrics', metricsRouter(deps));
