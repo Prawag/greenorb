@@ -16,6 +16,7 @@ import { joinPassages } from '../src/routes/reports.js';
 import { balance, citedOnly, retrieve, toOrQuery } from '../src/services/ask.js';
 import { benchmark, sectorKey } from '../src/services/benchmarks.js';
 import { planQuestion, structuredAnswer } from '../src/services/askPlan.js';
+import { checkCompanyCitations, comparisonAnswer } from '../src/services/askCompare.js';
 import { verifyAnswer } from '../src/services/verify.js';
 import { buildCoverage, integrityChecks } from '../src/services/coverage.js';
 import { buildSeries, deriveIntensity } from '../src/services/trends.js';
@@ -115,6 +116,43 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('ask across companies', () => {
+  const f = (id, metric, fy, value, page, extra = {}) => ({ id, metric, fiscal_year: fy, value, unit: 'tCO2e', boundary: null, report_id: id * 10, page, quote: `q${id}`, ...extra });
+  const cos = [
+    { slug: 'alpha', name: 'Alpha Steel Ltd', facts: [f(1, 'ghg_scope1', 2024, 900, 11), f(2, 'ghg_scope1', 2025, 1000, 12), f(3, 'ghg_scope2_market', 2025, 300, 12)] },
+    { slug: 'beta', name: 'Beta Metals Limited', facts: [f(4, 'ghg_scope1', 2024, 5000, 40), f(5, 'ghg_scope2_location', 2024, 700, 41)] },
+    { slug: 'gamma', name: 'Gamma Alloys', facts: [f(6, 'energy_total', 2025, 10, 5, { unit: 'MWh' })] },
+  ];
+  it('ranks each company on its own sourced figure and says what is missing', () => {
+    const a = comparisonAnswer(planQuestion('Compare scope 1 emissions'), cos);
+    expect(a.answer).toBe('Scope 1 emissions, latest year reported:\n1. Beta Metals Limited: FY2024 5,000 tCO2e [2]\n2. Alpha Steel Ltd: FY2025 1,000 tCO2e (+11.11% on FY2024) [1]');
+    expect(a.sources.map((s) => [s.n, s.company_slug, s.page])).toEqual([[1, 'alpha', 12], [2, 'beta', 40]]);
+    expect(a.rows.every((r) => a.sources.find((s) => s.n === r.n).company_slug === r.company.slug)).toBe(true);
+    expect(a.missing).toEqual([{ company: 'Gamma Alloys', what: 'Scope 1 emissions', why: expect.any(String) }]);
+    expect(a.notes[0]).toContain('latest years differ');
+  });
+  it('compares one named year and flags different Scope 2 methods', () => {
+    const y = comparisonAnswer(planQuestion('Scope 1 emissions in FY2024?'), cos);
+    expect(y.rows.map((r) => [r.company.slug, r.fiscal_year, r.value])).toEqual([['beta', 2024, 5000], ['alpha', 2024, 900]]);
+    const s2 = comparisonAnswer(planQuestion('Compare scope 2 emissions'), cos);
+    expect(s2.rows.map((r) => r.metric)).toEqual(['ghg_scope2_location', 'ghg_scope2_market']);
+    expect(s2.notes.join(' ')).toContain('different methods');
+    expect(comparisonAnswer(planQuestion('Compare waste generated'), cos)).toBeNull();
+  });
+  it('rejects a sentence about a company that cites only another company', () => {
+    const sources = [{ n: 1, company_slug: 'alpha' }, { n: 2, company_slug: 'beta' }];
+    const claim = (text, ns) => ({ text, verified: true, reason: null, citations: ns.map((n) => ({ n })) });
+    const out = checkCompanyCitations([
+      claim('Alpha Steel has limited assurance from DNV [1].', [1]),
+      claim('Beta Metals has no assurance statement [1].', [1]),
+      claim('Alpha Steel and Beta Metals both report under BRSR [1][2].', [1, 2]),
+      claim('Neither sets an interim target.', []),
+    ], sources, cos);
+    expect(out.map((c) => c.verified)).toEqual([true, false, true, true]);
+    expect(out[1]).toMatchObject({ reason: 'citation_not_from_company', companies_without_source: ['Beta Metals Limited'] });
   });
 });
 
@@ -637,6 +675,22 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(res.body.llm_status).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'unavailable', n: 1 })]));
     expect(res.body.recent_failures[0]).toMatchObject({ company_slug: 'pipe-co', error_code: 'fetch_http' });
     expect(res.body.queue).toHaveProperty('queued');
+  });
+
+  it('answers a comparison across named companies and across a sector', async () => {
+    const res = await request(app).post('/api/ask/compare').send({ companies: ['bench-1', 'bench-2', 'bench-3'], question: 'Compare Scope 1 emissions' });
+    expect(res.status).toBe(200);
+    expect(res.body.mode).toBe('structured');
+    expect(res.body.rows.map((r) => [r.company.slug, r.value, r.rank])).toEqual([['bench-3', 400, 1], ['bench-2', 300, 2], ['bench-1', 200, 3]]);
+    expect(res.body.sources.every((s) => s.company_slug && s.page === 3)).toBe(true);
+    const sector = await request(app).post('/api/ask/compare').send({ sector: 'Cement & Lime', question: 'Scope 1 emissions?' });
+    expect(sector.body.companies.length).toBeGreaterThanOrEqual(5);
+    expect((await request(app).post('/api/ask/compare').send({ companies: ['bench-1'], question: 'Compare Scope 1' })).status).toBe(400);
+    expect((await request(app).post('/api/ask/compare').send({ question: 'Compare Scope 1' })).status).toBe(400);
+    expect((await request(app).post('/api/ask/compare').send({ companies: ['bench-1', 'no-such-co'], question: 'Compare Scope 1' })).status).toBe(404);
+    const text = await request(app).post('/api/ask/compare').send({ companies: ['bench-1', 'bench-2'], question: 'Why did their strategy change?' });
+    expect(text.body.mode).toBe('empty'); // no stored passages for these companies
+    expect(text.body.missing).toHaveLength(2);
   });
 
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {

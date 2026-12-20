@@ -3,6 +3,8 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { HttpError, isAdmin, notFound, parse, requireAdmin } from '../http.js';
 import { answerQuestion } from '../services/ask.js';
+import { MAX_COMPANIES, compareCompanies } from '../services/askCompare.js';
+import { sectorKey } from '../services/benchmarks.js';
 import { findCompany } from './companies.js';
 
 export function statsRouter({ db }) {
@@ -109,6 +111,36 @@ export function askRouter({ db, config, llm, features }) {
     try {
       const out = await answerQuestion({ db, llm, useVector: features.vector }, { company, question: b.question, reportId: b.report_id ?? null });
       res.json(out);
+    } catch (err) {
+      if (/LLM provider/.test(err.message)) throw new HttpError(503, 'The answer service is temporarily unavailable. Try again shortly.');
+      throw err;
+    }
+  });
+  // The same question put to several companies: named ones (2 to 8), or the companies of a sector with the most figures.
+  r.post('/compare', limiter, async (req, res) => {
+    const b = parse(
+      z.object({
+        question: z.string().trim().min(3).max(500),
+        companies: z.array(z.string().trim().min(1).max(120)).min(2).max(MAX_COMPANIES).optional(),
+        sector: z.string().trim().min(2).max(120).optional(),
+      }).refine((x) => x.companies || x.sector, { message: 'Give two to eight companies, or a sector.' }),
+      req.body,
+    );
+    let companies;
+    if (b.companies) {
+      const found = await Promise.all([...new Set(b.companies)].map((c) => findCompany(db, c)));
+      if (found.some((c) => !c)) throw notFound('Company');
+      companies = found;
+    } else {
+      const all = await db.query(
+        `SELECT c.id, c.slug, c.name, c.sector, (SELECT count(*) FROM esg.public_metrics m WHERE m.company_id = c.id) AS figures
+           FROM esg.companies c WHERE c.sector IS NOT NULL`,
+      );
+      companies = all.filter((c) => sectorKey(c.sector) === sectorKey(b.sector) && Number(c.figures) > 0).sort((x, y) => y.figures - x.figures || x.name.localeCompare(y.name)).slice(0, MAX_COMPANIES);
+    }
+    if (companies.length < 2) throw new HttpError(404, 'Fewer than two companies with figures match.');
+    try {
+      res.json(await compareCompanies({ db, llm, useVector: features.vector }, { companies, question: b.question }));
     } catch (err) {
       if (/LLM provider/.test(err.message)) throw new HttpError(503, 'The answer service is temporarily unavailable. Try again shortly.');
       throw err;

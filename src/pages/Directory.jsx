@@ -6,6 +6,7 @@ import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Assurance, Empty, ErrorNotice, PageHead, Pager, Panel, SkelRows } from '../components/ui.jsx';
 import { Sparkline, Delta } from '../components/Statement.jsx';
+import CompareAsk from '../components/CompareAsk.jsx';
 import { fmtCompact } from '../format.js';
 
 const COLS = [
@@ -156,6 +157,9 @@ export default function Directory() {
           </Empty>
         )}
         {data && <Pager page={data.page} totalPages={data.totalPages} total={data.total} limit={limit} onChange={(p) => update({ page: p })} />}
+      </Panel>
+      <Panel title="Ask across companies" hint="One question, answered for each company from its own report pages" className="mt-20">
+        <CompareAsk sector={sector} rows={data?.data} />
       </Panel>
     </div>
   );
