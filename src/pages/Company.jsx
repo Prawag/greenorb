@@ -51,6 +51,7 @@ export default function Company() {
           <h1>{company.name}</h1>
           <div className="facts">
             {company.sector && <span>Sector <b>{company.sector}</b></span>}
+            {company.hq_city && <span title={company.hq_address || undefined}>Based in <b>{[company.hq_city, company.hq_state].filter(Boolean).join(', ')}</b>{company.hq_source?.page ? <> <Link className="src" to={`/reports/${company.hq_source.report_id}/pages/${company.hq_source.page}`}>p. {company.hq_source.page}</Link></> : null}</span>}
             {company.country && <span>Country <b>{company.country}</b></span>}
             {company.ticker && <span>Ticker <b>{company.ticker}</b></span>}
             <span>Reports <b>{summary?.report_count ?? 0}</b></span>

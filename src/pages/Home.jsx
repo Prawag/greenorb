@@ -22,13 +22,20 @@ const initials = (name = '') => name.replace(/\b(ltd|limited|inc|plc|corp|co)\b\
 const tco2 = (v) => `${fmtCompact(v)} t`;
 const short = (v) => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: v >= 1e9 ? 1 : 0 }).format(v);
 
-/** Companies placed only by country share one marker, so nothing is drawn where it isn't. */
-function buildPlaces(points) {
+/**
+ * One marker per place. Companies placed at a city (from the address in their filing) share that city's
+ * marker; companies known only by country share the country's, so nothing is drawn where it isn't.
+ */
+export function buildPlaces(points) {
   const map = new Map();
   for (const p of points) {
-    const exact = p.location_precision !== 'country';
-    const key = exact ? `c:${p.slug}` : `k:${p.country}`;
-    const g = map.get(key) || { key, exact, label: exact ? p.name : p.country, country: p.country, lat: p.lat, lng: p.lng, companies: [] };
+    const byCountry = p.location_precision === 'country';
+    const byCity = !byCountry && p.hq_city;
+    const key = byCountry ? `k:${p.country}` : byCity ? `t:${p.country}|${p.hq_state || ''}|${p.hq_city}` : `c:${p.slug}`;
+    const g = map.get(key) || {
+      key, exact: !byCountry, city: byCity ? p.hq_city : null, state: byCity ? p.hq_state : null,
+      label: byCountry ? p.country : byCity ? p.hq_city : p.name, country: p.country, lat: p.lat, lng: p.lng, companies: [],
+    };
     g.companies.push(p);
     map.set(key, g);
   }
@@ -82,7 +89,7 @@ function PlaceCard({ place, layer, onClose }) {
           </span>
           <h3 style={{ marginTop: 10 }}>{place.label}</h3>
           <div className="small muted">
-            {place.count} compan{place.count === 1 ? 'y' : 'ies'} with figures{place.exact ? '' : ', placed at the country'}
+            {place.count} compan{place.count === 1 ? 'y' : 'ies'} with figures{place.city ? `, based in ${[place.city, place.state].filter(Boolean).join(', ')} per their filings` : place.exact ? '' : ', placed at the country'}
           </div>
         </div>
         <button className="btn btn-sm icon-btn" onClick={onClose} aria-label="Close"><X /></button>
@@ -106,8 +113,12 @@ function PlaceCard({ place, layer, onClose }) {
         ))}
       </ul>
       <div className="pc-foot">
-        {place.exact ? (
+        {place.exact && place.count === 1 ? (
           <Link className="btn btn-primary" to={`/companies/${place.companies[0].slug}`}>Open company</Link>
+        ) : place.exact ? (
+          <Link className="btn btn-primary" to={`/companies?country=${encodeURIComponent(place.country)}&city=${encodeURIComponent(place.city)}`}>
+            {place.count > 8 ? `See all ${place.count} in ${place.label}` : `Compare companies in ${place.label}`}
+          </Link>
         ) : (
           <Link className="btn btn-primary" to={`/companies?country=${encodeURIComponent(place.country)}`}>
             {place.count > 8 ? `See all ${place.count} in ${place.label}` : `Compare companies in ${place.label}`}

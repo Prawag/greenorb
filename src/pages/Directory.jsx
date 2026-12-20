@@ -24,6 +24,7 @@ export default function Directory() {
   const q = params.get('q') || '';
   const sector = params.get('sector') || '';
   const country = params.get('country') || '';
+  const city = params.get('city') || '';
   const hasData = params.get('has_data') ?? 'true';
   const sort = params.get('sort') || 'name';
   const order = params.get('order') || '';
@@ -48,6 +49,7 @@ export default function Directory() {
   if (q) qs.set('q', q);
   if (sector) qs.set('sector', sector);
   if (country) qs.set('country', country);
+  if (city) qs.set('city', city);
   qs.set('has_data', hasData);
   const { data, error, loading, reload } = useApi(`/companies?${qs}`);
   const exportQs = new URLSearchParams([...qs].filter(([k]) => !['page', 'limit'].includes(k)));
@@ -55,7 +57,7 @@ export default function Directory() {
 
   const dir = (key) => order || (key === 'name' ? 'asc' : 'desc');
   const clickSort = (key) => (sort === key ? update({ order: dir(key) === 'asc' ? 'desc' : 'asc' }) : update({ sort: key, order: '' }));
-  const filtered = q || sector || country;
+  const filtered = q || sector || country || city;
 
   return (
     <div className="content">
@@ -83,6 +85,7 @@ export default function Directory() {
               <button key={v} className={hasData === v ? 'on' : ''} aria-pressed={hasData === v} onClick={() => update({ has_data: v })}>{l}</button>
             ))}
           </div>
+          {city && <span className="tag tag-info">Based in {city}</span>}
           {filtered && <button className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setParams({ has_data: hasData }, { replace: true }); }}>Clear filters</button>}
           <span className="spacer" />
           {data && <span className="small muted">{data.total.toLocaleString()} {data.total === 1 ? 'company' : 'companies'}</span>}
@@ -110,7 +113,7 @@ export default function Directory() {
                     <tr key={c.id} className="link" onClick={() => navigate(`/companies/${c.slug}`)}>
                       <td>
                         <div className="name">{c.name}</div>
-                        <div className="sub">{[c.sector, c.country].filter(Boolean).join(', ') || 'Sector and country not set'}</div>
+                        <div className="sub">{[c.sector, c.hq_city, c.country].filter(Boolean).join(', ') || 'Sector and country not set'}</div>
                       </td>
                       <td className="num">{c.latest_year ? `FY${c.latest_year}` : <span className="faint">–</span>}</td>
                       <td className="num">{fmtCompact(c.scope1)}</td>

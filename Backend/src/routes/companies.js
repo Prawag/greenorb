@@ -24,6 +24,7 @@ const listQuery = pageQuery.extend({
   q: z.string().trim().max(120).optional(),
   sector: z.string().trim().max(120).optional(),
   country: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(120).optional(),
   has_data: z.enum(['true', 'false', 'all']).optional(),
   sort: z.enum(Object.keys(SORTS)).default('name'),
   order: z.enum(['asc', 'desc']).optional(),
@@ -44,7 +45,7 @@ export function companiesRouter({ db, config }) {
     const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
     const offset = (q.page - 1) * q.limit;
     const rows = await db.query(
-      `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country,
+      `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.disclosure_score, s.data_confidence,
               s.open_flags, s.open_material_flags, s.report_count, s.assurance_level, s.has_legacy_data,
               count(*) OVER () AS total
@@ -55,6 +56,7 @@ export function companiesRouter({ db, config }) {
           AND ($2::text IS NULL OR c.sector = $2)
           AND ($3::text IS NULL OR c.country = $3)
           AND ($4::boolean IS NULL OR (s.latest_year IS NOT NULL) = $4)
+          AND ($7::text IS NULL OR c.hq_city = $7)
         ORDER BY ${SORTS[q.sort]} ${order} NULLS LAST, c.name ASC
         LIMIT $5 OFFSET $6`,
       [
@@ -64,6 +66,7 @@ export function companiesRouter({ db, config }) {
         q.has_data === undefined || q.has_data === 'all' ? null : q.has_data === 'true',
         q.limit,
         offset,
+        q.city || null,
       ],
     );
     const total = rows[0]?.total ?? 0;
@@ -349,7 +352,7 @@ export function globeRouter({ db }) {
   const r = Router();
   r.get('/', async (_req, res) => {
     const rows = await db.query(
-      `SELECT c.slug, c.name, c.sector, c.country, c.lat, c.lng, c.location_precision,
+      `SELECT c.slug, c.name, c.sector, c.country, c.hq_city, c.hq_state, c.lat, c.lng, c.location_precision,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.open_flags, s.open_material_flags, s.disclosure_score
          FROM esg.companies c JOIN esg.company_summary s ON s.company_id = c.id
         WHERE s.latest_year IS NOT NULL`,

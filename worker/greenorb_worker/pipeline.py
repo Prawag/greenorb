@@ -13,6 +13,7 @@ from .config import Settings
 from .denominators import extract_denominators
 from .extract_llm import extract_with_llm
 from .fetch import FetchError, fetch_pdf
+from .geo import extract_hq
 from .flags import evaluate
 from .llm import LLMClient
 from .metrics import METRICS
@@ -83,6 +84,7 @@ def analyse(
     llm: LLMClient,
     year_hint: int | None = None,
     history: dict | None = None,
+    country_hint: str | None = None,
     progress: Callable[[str, str, int], None] = lambda *_: None,
 ) -> dict:
     """Pure analysis (no database): returns candidates, flags, chunks and report metadata."""
@@ -189,6 +191,7 @@ def analyse(
         "size": len(data),
         "products": products,
         "lca": lca,
+        "hq": extract_hq(doc, country_hint),
         "pdf_metadata": dict(doc.metadata or {}),
     }
 
@@ -234,7 +237,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
                 store_file = data
         result = analyse(
             data, settings=settings, llm=llm, year_hint=report.get("fiscal_year"),
-            history=db.history(conn, report["company_id"], report_id), progress=progress,
+            history=db.history(conn, report["company_id"], report_id), country_hint=report.get("company_country"), progress=progress,
         )
         result["final_url"] = final_url if final_url and final_url != report.get("source_url") else None
         result["provenance"] = prov.build(

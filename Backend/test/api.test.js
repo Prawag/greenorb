@@ -565,6 +565,19 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(first[0].report_id).toBe(ids[2023]);
   });
 
+  it('serves the city a company is based in to the map and the directory', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, country, hq_city, hq_state, lat, lng, location_precision, hq_source)
+                            VALUES ('city-co', 'City Co', 'India', 'Jamshedpur', 'Jharkhand', 22.8, 86.19, 'city', '{"report_id": 1, "page": 3}') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                    VALUES ($1, $2, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id]);
+    const globe = await request(app).get('/api/globe');
+    expect(globe.body.points.find((p) => p.slug === 'city-co')).toMatchObject({ hq_city: 'Jamshedpur', hq_state: 'Jharkhand', location_precision: 'city', lat: 22.8 });
+    const list = await request(app).get('/api/companies?city=Jamshedpur');
+    expect(list.body.data.map((x) => x.slug)).toEqual(['city-co']);
+    expect((await request(app).get('/api/companies/city-co')).body.company.hq_source.page).toBe(3);
+  });
+
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
     const { CATALOG, METRICS } = await import('../src/metrics.js');
     const { readFileSync, existsSync } = await import('node:fs');

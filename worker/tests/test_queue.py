@@ -159,3 +159,23 @@ def test_fill_adds_esg_pages_left_out_by_the_old_limit(conn):
     assert pages == [2, 3]
     assert conn.execute("SELECT content FROM esg.chunks WHERE report_id = %s AND page = 2", (r,)).fetchone()["content"] == "kept as it was"
     assert fill_pages(conn, {"id": r, "company_id": c}, data, s) == 0
+
+
+def test_headquarters_are_saved_but_reviewer_coordinates_are_kept(conn):
+    from greenorb_worker.geo import best_hq, hq_in_text
+    text = "4. Registered office address: Example House, Fort, Mumbai - 400 001\n5. Corporate address: Plot 7, Bistupur, Jamshedpur - 831 001, Jharkhand\n6. E-mail: x@example.com"
+    hq = best_hq(hq_in_text(text, 3))
+    c, r = _report(conn, "Placed By Filing Co", status="processed")
+    assert db.save_hq(conn, c, r, hq) is True
+    row = _row(conn, "companies", c)
+    assert (row["hq_city"], row["hq_state"], row["location_precision"], row["country"]) == ("Jamshedpur", "Jharkhand", "city", "India")
+    assert abs(row["lat"] - 22.80) < 0.05 and row["hq_source"]["page"] == 3 and row["hq_source"]["kind"] == "corporate"
+    exact, r2 = _report(conn, "Placed By Reviewer Co", status="processed")
+    conn.execute("UPDATE esg.companies SET lat = 1, lng = 2, location_precision = 'exact' WHERE id = %s", (exact,))
+    assert db.save_hq(conn, exact, r2, hq) is False
+    assert _row(conn, "companies", exact)["lat"] == 1
+    # The backfill finds the address in stored page text.
+    c3, r3 = _report(conn, "Placed From Text Co", status="processed")
+    conn.execute("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s, %s, 3, 0, %s)", (r3, c3, text))
+    assert c3 in {x["id"] for x in db.unplaced_companies(conn)} and c not in {x["id"] for x in db.unplaced_companies(conn)}
+    assert db.address_passages(conn, c3)[0]["page"] == 3
