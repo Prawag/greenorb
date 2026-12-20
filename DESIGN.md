@@ -44,3 +44,22 @@ Panels have a 24px radius, inner cards 16px, and controls are pills (999px). Pan
 - The globe flies to a place when it is selected.
 - Hover states on bars and markers.
 - Everything respects `prefers-reduced-motion`.
+
+## Data density (added December 2026)
+The identity above stays. These rules raise how much a screen says without adding decoration.
+
+- **Statements, not tiles.** A company's figures are one table: a column per fiscal year (up to five), then
+  change on the previous year, a trend line, compound growth and the source. Use `<Statement />`
+  (`src/components/Statement.jsx`); do not add KPI cards for numbers the table already holds.
+- **Dense tables** (`.table.dense`): 7px row padding, tabular figures, right-aligned numbers, units in the
+  row's sub-line rather than in every cell. One hairline separates the year columns from the derived ones.
+- **Every figure is a link** to the page it was read from (`.cell-link`, dotted underline, lime on hover).
+  The full-precision value and the page are in the tooltip.
+- **Trend lines** (`<Sparkline />`): 72 by 20, one muted stroke, a lime dot on the latest year. A missing
+  year breaks the line; it is never bridged.
+- **Changes** (`<Delta />`): green when the direction is good for that metric (a fall in emissions, a rise in
+  renewable share), red when not, muted for revenue and headcount. When two years are not comparable
+  (a gap, a boundary switch) show "n/c" with the reason in the tooltip, never a number.
+- **Marks:** a small amber `r` after a figure that a later report restated. "derived from sourced figures"
+  in the sub-line for anything GreenOrb computed.
+- Charts are plain SVG. No chart library for lines and bars a table cell can carry.

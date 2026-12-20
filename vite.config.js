@@ -10,7 +10,7 @@ export default defineConfig({
     },
   },
   // Web tests only; the API (Backend/) and worker have their own suites.
-  test: { include: ['src/**/*.test.js'] },
+  test: { include: ['src/**/*.test.{js,jsx}'] },
   build: {
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
