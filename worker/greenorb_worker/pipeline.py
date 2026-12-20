@@ -10,6 +10,7 @@ from typing import Callable
 from . import db
 from .chunks import chunk_document, select_chunks
 from .config import Settings
+from .denominators import extract_denominators
 from .extract_llm import extract_with_llm
 from .fetch import FetchError, fetch_pdf
 from .flags import evaluate
@@ -121,6 +122,7 @@ def analyse(
     if year is None:
         ys = [c.fiscal_year for c in candidates if c.status != "rejected"]
         year = max(ys) if ys else None
+    candidates += extract_denominators(doc, year)
 
     products = extract_products(doc)
     lca = extract_lca(doc)

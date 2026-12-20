@@ -47,7 +47,7 @@ export function fmtFull(v) {
 export function fmtUnit(unit) {
   if (!unit) return '';
   // "tCO2e/INR crore" -> "tCO₂e / ₹ crore"
-  return unit.split('/').map((u) => ({ tCO2e: 'tCO₂e', m3: 'm³', 'INR crore': '₹ crore' }[u] || u)).join(' / ');
+  return unit.split('/').map((u) => ({ tCO2e: 'tCO₂e', m3: 'm³', 'INR crore': '₹ crore', people: '' }[u] ?? u)).join(' / ');
 }
 export function fmtDate(iso) {
   if (!iso) return '–';
