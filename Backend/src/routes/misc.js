@@ -10,7 +10,7 @@ import { findCompany } from './companies.js';
 export function statsRouter({ db }) {
   const r = Router();
   r.get('/', async (_req, res) => {
-    const [totals, sectors, recentFlags, recentReports, flagCodes] = await Promise.all([
+    const [totals, sectors, recentFlags, recentReports, flagCodes, coverage, movers] = await Promise.all([
       db.one(`SELECT
           (SELECT count(*) FROM esg.companies) AS companies,
           (SELECT count(DISTINCT company_id) FROM esg.metrics WHERE status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL) AS companies_with_data,
@@ -38,8 +38,34 @@ export function statsRouter({ db }) {
                  WHERE r.status <> 'legacy'
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
       db.query(`SELECT code, count(*)::int AS n FROM esg.flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
+      // What the companies with figures disclose in their latest year.
+      db.one(`SELECT count(*)::int AS companies,
+                     count(scope1)::int AS scope1, count(scope2)::int AS scope2, count(scope3)::int AS scope3,
+                     count(energy_mwh)::int AS energy, count(water_m3)::int AS water, count(waste_t)::int AS waste,
+                     count(*) FILTER (WHERE assurance_level IN ('limited', 'reasonable'))::int AS assured,
+                     (percentile_cont(0.5) WITHIN GROUP (ORDER BY disclosure_score))::int AS median_disclosure
+                FROM esg.company_summary WHERE latest_year IS NOT NULL`),
+      // Largest changes in Scope 1 between a company's two latest consecutive years. Left out: a change of
+      // boundary between the years, a base under 1,000 t, and jumps of five times or more, which are far
+      // more often a reading or unit problem (flagged for review) than a real change.
+      db.query(`WITH s AS (
+                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary
+                    FROM esg.public_metrics WHERE metric = 'ghg_scope1'
+                   ORDER BY company_id, fiscal_year, is_primary DESC, (status = 'verified') DESC, confidence DESC, id DESC
+                ), pair AS (
+                  SELECT a.company_id, a.fiscal_year, a.value AS now, b.value AS prev, round(((a.value - b.value) / b.value * 100)::numeric, 1)::float AS pct
+                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1
+                   WHERE a.fiscal_year = (SELECT max(x.fiscal_year) FROM s x WHERE x.company_id = a.company_id)
+                     AND b.value >= 1000 AND a.value > 0 AND a.value < 5 * b.value AND b.value < 5 * a.value
+                     AND NOT (a.boundary IS NOT NULL AND b.boundary IS NOT NULL AND lower(a.boundary) <> lower(b.boundary))
+                ), ranked AS (
+                  SELECT p.*, row_number() OVER (ORDER BY p.pct) AS down, row_number() OVER (ORDER BY p.pct DESC) AS up FROM pair p WHERE abs(p.pct) >= 0.5
+                )
+                SELECT c.slug, c.name, c.sector, r.fiscal_year, r.now, r.prev, r.pct
+                  FROM ranked r JOIN esg.companies c ON c.id = r.company_id
+                 WHERE r.down <= 4 OR r.up <= 4 ORDER BY r.pct`),
     ]);
-    res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes });
+    res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes, coverage, movers });
   });
   return r;
 }

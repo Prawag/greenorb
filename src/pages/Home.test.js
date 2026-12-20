@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../components/Earth.jsx', () => ({ default: () => null }));
-const { MEASURES, buildPlaces, cellFor, clusterPlaces, measureOf, sectorCounts, sortPlaces } = await import('./Home.jsx');
+const { MEASURES, coverageRows, buildPlaces, cellFor, clusterPlaces, measureOf, sectorCounts, sortPlaces } = await import('./Home.jsx');
 const { placeStyle } = await import('../components/places.js');
 
 const co = (slug, extra) => ({ slug, name: slug, country: 'India', lat: 19, lng: 72, scope1: 100, scope2: 50, open_flags: 0, open_material_flags: 0, disclosure_score: 60, ...extra });
@@ -58,5 +58,11 @@ describe('map places', () => {
     expect(sortPlaces(ps, 'place').map((p) => p.label)).toEqual(['Agra', 'Mumbai', 'Pune']);
     expect(sortPlaces(ps, 'companies')[0].label).toBe('Agra');
     expect(sortPlaces(ps, 'assured')[0].label).toBe('Mumbai');
+  });
+  it('turns coverage counts into shares of the companies with figures', () => {
+    const rows = coverageRows({ companies: 200, scope1: 190, scope2: 180, scope3: 50, energy: 160, water: 150, waste: 120, assured: 30 });
+    expect(rows.map((r) => [r.label, r.pct])).toEqual([['Scope 1', 95], ['Scope 2', 90], ['Scope 3', 25], ['Energy', 80], ['Water', 75], ['Waste', 60], ['Assured data', 15]]);
+    expect(coverageRows({ companies: 0 })).toEqual([]);
+    expect(coverageRows(undefined)).toEqual([]);
   });
 });

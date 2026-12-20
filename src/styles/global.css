@@ -615,3 +615,13 @@ p { max-width: 72ch; }
 .row-btn { all: unset; cursor: pointer; color: var(--ink); font-weight: 600; }
 .row-btn:hover { color: var(--lime); }
 .row-btn:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; border-radius: 3px; }
+
+/* Overview: facts and coverage as tight tables instead of tiles */
+.table.glance th[scope="row"] { text-align: left; font-weight: 500; font-size: 13px; color: var(--text); padding: 7px 10px 7px 20px; border-bottom: 1px solid rgba(255, 255, 255, .05); white-space: normal; }
+.table.glance th[scope="row"] a { color: inherit; }
+.table.glance th[scope="row"] a:hover { color: var(--lime); text-decoration: none; }
+.table.glance td { font-size: 13px; }
+.table.glance td.strong { color: var(--ink); font-weight: 600; font-size: 15px; }
+.table.glance tbody tr:last-child th { border-bottom: 0; }
+.table.glance + .table.glance { border-top: 1px solid var(--line); }
+.table.glance .bar-cell { width: 26%; padding-right: 20px; }

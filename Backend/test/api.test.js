@@ -574,6 +574,12 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(s1.cagr).toEqual({ from: 2022, to: 2025, years: 3, pct: -6.78 });
     expect(res.body.metrics.find((m) => m.key === 'energy_renewable_pct').kind).toBe('share');
     expect((await request(app).get('/api/companies/no-such-co/series')).status).toBe(404);
+    const stats = (await request(app).get('/api/stats')).body;
+    expect(stats.movers.find((m) => m.slug === 'trend-co')).toMatchObject({ fiscal_year: 2025, now: 810, prev: 1000, pct: -19 });
+    expect(stats.movers.every((m) => Math.abs(m.pct) < 400)).toBe(true);
+    expect(stats.coverage.companies).toBeGreaterThan(0);
+    expect(stats.coverage.scope1).toBeLessThanOrEqual(stats.coverage.companies);
+    expect(stats.coverage).toHaveProperty('median_disclosure');
     const row = (await request(app).get('/api/companies?q=Trend%20Co')).body.data[0];
     expect(row.scope1_trend).toEqual([[2022, 1000], [2023, 1250], [2024, 1000], [2025, 810]]);
     const cov = await request(app).get('/api/companies/trend-co/coverage');

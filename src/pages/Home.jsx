@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, FileCheck2, Building2, Link2, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, X } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Empty, ErrorNotice, Skel } from '../components/ui.jsx';
@@ -204,85 +204,87 @@ function PlaceCard({ place, layer, sector, onClose }) {
   );
 }
 
-/* ── Overview cards ────────────────────────────────────────────────── */
-function Gauge({ pct }) {
-  const ticks = 32;
-  const on = Math.round((pct / 100) * ticks);
-  const r = 58;
-  return (
-    <svg className="gauge" width="150" height="86" viewBox="0 0 150 86" aria-hidden>
-      {Array.from({ length: ticks + 1 }, (_, i) => {
-        const a = Math.PI - (i / ticks) * Math.PI;
-        const x1 = 75 + Math.cos(a) * (r + 8);
-        const y1 = 78 - Math.sin(a) * (r + 8);
-        const x2 = 75 + Math.cos(a) * (r + 13);
-        const y2 = 78 - Math.sin(a) * (r + 13);
-        return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke={i <= on ? C.lime : 'rgba(255,255,255,.18)'} strokeWidth="1.6" strokeLinecap="round" />;
-      })}
-      <path d={`M ${75 - r} 78 A ${r} ${r} 0 0 1 ${75 + r} 78`} fill="none" stroke="rgba(255,255,255,.08)" strokeWidth="9" strokeLinecap="round" />
-      <path d={`M ${75 - r} 78 A ${r} ${r} 0 0 1 ${75 + r} 78`} fill="none" stroke={C.lime} strokeWidth="9" strokeLinecap="round" pathLength="100" strokeDasharray={`${pct} 100`} />
-    </svg>
-  );
+/* ── At a glance ───────────────────────────────────────────────────── */
+/** Rows of the coverage table: how many of the companies with figures disclose each item in their latest year. */
+export function coverageRows(c) {
+  if (!c?.companies) return [];
+  const row = (label, n) => ({ label, n, pct: Math.round((n / c.companies) * 100) });
+  return [row('Scope 1', c.scope1), row('Scope 2', c.scope2), row('Scope 3', c.scope3), row('Energy', c.energy), row('Water', c.water), row('Waste', c.waste), row('Assured data', c.assured)];
 }
 
-function Overview({ stats, points, delay }) {
+function Overview({ stats, delay }) {
   const t = stats?.totals;
-  const scored = points.filter((p) => p.disclosure_score != null);
-  const avg = scored.length ? Math.round(scored.reduce((a, p) => a + p.disclosure_score, 0) / scored.length) : null;
-  const buckets = Array.from({ length: 10 }, (_, i) => scored.filter((p) => Math.min(9, Math.floor(p.disclosure_score / 10)) === i).length);
-  const maxB = Math.max(1, ...buckets);
-  const clean = points.length ? Math.round((points.filter((p) => !p.open_material_flags).length / points.length) * 100) : 0;
-  const coverage = t && t.companies ? t.companies_with_data / t.companies : 0;
-  const dotsOn = t?.companies_with_data ? Math.max(1, Math.round(coverage * 40)) : 0;
-  const matched = t?.metrics_extracted ? Math.round((t.metrics_grounded / t.metrics_extracted) * 100) : null;
-
+  const cov = stats?.coverage;
+  const traced = t?.metrics_extracted ? Math.round((t.metrics_grounded / t.metrics_extracted) * 100) : null;
+  const facts = t ? [
+    ['Companies with figures', fmtCompact(t.companies_with_data), `of ${fmtCompact(t.companies)} tracked`, '/companies'],
+    ['Reports read', fmtCompact(t.reports_processed), Number(t.reports_pending) ? `${t.reports_pending} waiting` : 'none waiting', null],
+    ['Figures traced to a page', fmtCompact(t.metrics_grounded), traced != null ? `${traced}% of all figures` : '', null],
+    ['Checked by a reviewer', fmtCompact(t.metrics_verified), Number(t.open_flags) ? `${t.open_flags} flags open` : 'no flags open', '/review'],
+    ['Median disclosure score', cov?.median_disclosure ?? '–', 'out of 100, latest year', '/companies?sort=disclosure'],
+  ] : [];
   return (
     <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
       <div className="panel-head">
-        <div><h2>Portfolio overview</h2><div className="hint">Latest reported year for each company</div></div>
+        <div><h2>At a glance</h2><div className="hint">Latest reported year for each company</div></div>
         <Link to="/companies" className="btn btn-sm icon-btn" aria-label="All companies"><ArrowUpRight /></Link>
       </div>
-      <div className="panel-body">
-        {!t ? (
-          <div className="overview-grid">{[0, 1, 2, 3].map((i) => <div className="card" key={i}><Skel w="60%" /><Skel h={28} w="45%" style={{ marginTop: 10 }} /><Skel h={40} style={{ marginTop: 12 }} /></div>)}</div>
-        ) : (
-          <div className="overview-grid">
-            <div className="card">
-              <div className="card-head">Avg. disclosure <FileCheck2 aria-hidden /></div>
-              <div className="card-value">
-                {avg ?? '–'}<small>/100</small>
-                {avg != null && <span className={`tag ${avg >= 70 ? 'tag-ok' : avg >= 40 ? 'tag-medium' : 'tag-high'}`}>{avg >= 70 ? 'Good' : avg >= 40 ? 'Partial' : 'Thin'}</span>}
-              </div>
-              <div className="lollipops" title="How many companies score in each band of 10">
-                {buckets.map((n, i) => (
-                  <span key={i} className={`lolli${avg != null && Math.min(9, Math.floor(avg / 10)) === i ? ' on' : ''}`} style={{ height: `${n ? 8 + (n / maxB) * 36 : 2}px`, opacity: n ? 1 : 0.35 }} />
+      {!t ? <div className="panel-body"><Skel h={150} /></div> : (
+        <>
+          <table className="table dense glance">
+            <tbody>
+              {facts.map(([label, value, note, to]) => (
+                <tr key={label}>
+                  <th scope="row">{to ? <Link to={to}>{label}</Link> : label}</th>
+                  <td className="num strong">{value}</td>
+                  <td className="muted">{note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {cov?.companies > 0 && (
+            <table className="table dense glance" aria-label="What companies disclose">
+              <thead><tr><th>Disclosed in the latest year</th><th className="num">Companies</th><th className="num">Share</th><th aria-hidden /></tr></thead>
+              <tbody>
+                {coverageRows(cov).map((r) => (
+                  <tr key={r.label}>
+                    <th scope="row">{r.label}</th>
+                    <td className="num">{r.n.toLocaleString()}</td>
+                    <td className="num">{r.pct}%</td>
+                    <td className="bar-cell"><div className="score-bar"><span style={{ width: `${r.pct}%` }} /></div></td>
+                  </tr>
                 ))}
-              </div>
-            </div>
-            <div className="card">
-              <div className="card-head">Companies with figures <Building2 aria-hidden /></div>
-              <div className="card-value">{fmtCompact(t.companies_with_data)}<small>of {fmtCompact(t.companies)}</small></div>
-              <div className="dots" title={`${(coverage * 100).toFixed(1)}% of tracked companies`}>
-                {Array.from({ length: 40 }, (_, i) => <i key={i} className={i < dotsOn ? 'on' : ''} />)}
-              </div>
-            </div>
-            <div className="card">
-              <div className="card-head">Traced to a page <Link2 aria-hidden /></div>
-              <div className="card-value">
-                {fmtCompact(t.metrics_grounded)}
-                {matched != null && <span className="tag tag-ok">{matched}% matched</span>}
-              </div>
-              <div className="card-note">Figures found word-for-word on their cited page. {t.metrics_verified ? `${fmtCompact(t.metrics_verified)} checked by a reviewer.` : 'None checked by a reviewer yet.'}</div>
-            </div>
-            <div className="card">
-              <div className="card-head">No material flags <ShieldCheck aria-hidden /></div>
-              <Gauge pct={clean} />
-              <div className="gauge-value">{clean}%</div>
-              <div className="gauge-note">of companies on the map</div>
-            </div>
-          </div>
-        )}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Largest falls and rises in Scope 1 on the previous year. */
+function Movers({ stats, delay }) {
+  const rows = stats?.movers || [];
+  if (stats && !rows.length) return null;
+  return (
+    <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
+      <div className="panel-head">
+        <div><h2>Largest changes in Scope 1</h2><div className="hint">On the previous year, same boundary. Jumps of five times or more are left to review.</div></div>
       </div>
+      {!stats ? <div className="panel-body"><Skel h={120} /></div> : (
+        <table className="table dense glance">
+          <tbody>
+            {rows.map((m) => (
+              <tr key={m.slug}>
+                <th scope="row"><Link to={`/companies/${m.slug}`}>{m.name}</Link><div className="sub">{m.sector || 'Sector not set'}</div></th>
+                <td className="num muted" title={`FY${m.fiscal_year - 1}: ${fmtCompact(m.prev)} t, FY${m.fiscal_year}: ${fmtCompact(m.now)} t`}>FY{m.fiscal_year}</td>
+                <td className={`num ${m.pct < 0 ? 'delta-down' : 'delta-up'}`}>{m.pct > 0 ? '+' : '−'}{Math.abs(m.pct).toFixed(Math.abs(m.pct) < 10 ? 1 : 0)}%</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </section>
   );
 }
@@ -592,7 +594,8 @@ export default function Home() {
           </section>
         ) : (
           <>
-            <Overview stats={stats.data} points={points} delay={120} />
+            <Overview stats={stats.data} delay={120} />
+            <Movers stats={stats.data} delay={160} />
             <ReviewCard delay={200} />
             <Activity stats={stats.data} delay={280} />
           </>
