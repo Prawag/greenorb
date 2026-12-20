@@ -21,13 +21,58 @@ from .products import extract_lca, extract_products
 from . import provenance as prov
 from .select import merge
 from .signals import detect_assurance, detect_claims, detect_frameworks
-from .tables import extract_page
+from .tables import extract_page, table_tail
 
 log = logging.getLogger(__name__)
 
 
 class PermanentError(RuntimeError):
-    """Errors that retrying will not fix (bad PDF, blocked URL, ...)."""
+    """Errors that retrying will not fix (bad PDF, blocked URL, ...). `code` is the stored reason."""
+
+    def __init__(self, message: str, code: str = "error"):
+        super().__init__(message)
+        self.code = code
+
+
+class TransientError(RuntimeError):
+    """Errors worth another attempt (a busy source site). `code` is the stored reason."""
+
+    def __init__(self, message: str, code: str = "error"):
+        super().__init__(message)
+        self.code = code
+
+
+def _read_pages(doc, locale: str, year: int | None) -> list:
+    """Every page's table readings, handing each page the header of a table left open on the one before."""
+    out: list = []
+    tail = None
+    for p in doc.pages:
+        out.extend(extract_page(p, locale=locale, doc_year=year, prev=tail))
+        tail = table_tail(p, year, tail)
+    return out
+
+
+def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, str | None, str, str]:
+    """The deterministic pass: every table reading, plus the report year it implies.
+
+    Returns (candidates, fiscal_year, period_label, year_method, locale). Shared by `analyse` and the
+    golden-corpus evaluation, so the corpus measures exactly what production runs."""
+    texts = [p.text for p in doc.pages]
+    locale = detect_locale("\n".join(texts))
+    year, period_label, year_method = detect_report_year(texts, year_hint)
+    table = _read_pages(doc, locale, year)
+    # The latest year with GHG data in the tables is the most reliable report year.
+    ghg_years = Counter(c.fiscal_year for c in table if c.metric.startswith("ghg_") and c.value is not None)
+    if ghg_years:
+        top = max(ghg_years)
+        if year is None or abs(top - year) <= 2:
+            if top != year:
+                period_label = next((c.period_label for c in table if c.fiscal_year == top and c.period_label), period_label)
+            if top != year:
+                # "Current year" / "Previous year" columns were dated from the first guess: read them again.
+                table = _read_pages(doc, locale, top)
+            year, year_method = top, "tables"
+    return table, year, period_label, year_method, locale
 
 
 def analyse(
@@ -45,30 +90,16 @@ def analyse(
     try:
         doc = open_document(data, max_pages=settings.max_pages, ocr_pages=settings.ocr_pages)
     except Exception as exc:  # corrupt, encrypted or not a PDF
-        raise PermanentError(f"Could not read the PDF: {exc}") from exc
+        raise PermanentError(f"Could not read the PDF: {exc}", "encrypted" if "password" in str(exc).lower() else "unreadable_pdf") from exc
     if not doc.pages:
-        raise PermanentError("The PDF has no pages.")
+        raise PermanentError("The PDF has no pages.", "unreadable_pdf")
     text_pages = sum(1 for p in doc.pages if len(p.text) > 40)
     if text_pages == 0:
-        raise PermanentError("The PDF has no extractable text (scanned images and OCR unavailable).")
+        raise PermanentError("The PDF has no extractable text (scanned images and OCR unavailable).", "no_text")
     progress("parse", f"{doc.page_count} pages, {text_pages} with text, {sum(p.ocr for p in doc.pages)} OCR'd", 25)
 
-    texts = [p.text for p in doc.pages]
-    locale = detect_locale("\n".join(texts))
-    year, period_label, year_method = detect_report_year(texts, year_hint)
-
     progress("extract", "Parsing tables", 35)
-    table: list = []
-    for p in doc.pages:
-        table.extend(extract_page(p, locale=locale, doc_year=year))
-    # The latest year with GHG data in the tables is the most reliable report year.
-    ghg_years = Counter(c.fiscal_year for c in table if c.metric.startswith("ghg_") and c.value is not None)
-    if ghg_years:
-        top = max(ghg_years)
-        if year is None or abs(top - year) <= 2:
-            if top != year:
-                period_label = next((c.period_label for c in table if c.fiscal_year == top and c.period_label), period_label)
-            year, year_method = top, "tables"
+    table, year, period_label, year_method, locale = read_tables(doc, year_hint)
     progress("extract", f"Table parser found {len(table)} readings", 45)
 
     have_families = {METRICS[c.metric].family for c in table if c.value is not None and c.fiscal_year == year}
@@ -124,7 +155,9 @@ def analyse(
             embeddings = None
 
     kept = [c for c in candidates if c.status != "rejected" and c.value is not None]
+    llm_status = "not_configured" if not llm.configured else "unavailable" if any(n.startswith("LLM unavailable") for n in llm_notes) else "used"
     stats = {
+        "llm_status": llm_status,
         "locale": locale,
         "year_method": year_method,
         "table_readings": len(table),
@@ -168,7 +201,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
 
     report = db.load_report(conn, report_id) if report_id else None
     if not report:
-        db.job_failed(conn, job, f"Report {report_id} no longer exists.", retryable=False)
+        db.job_failed(conn, job, f"Report {report_id} no longer exists.", retryable=False, code="no_source")
         return "failed"
     conn.execute("UPDATE esg.reports SET status = 'processing', error = NULL WHERE id = %s", (report_id,))
     progress("fetch", f"Processing {report['company_name']} report #{report_id}", 5)
@@ -183,16 +216,17 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
                 with open(local_path, "rb") as fh:
                     data = fh.read()
             except OSError as exc:
-                raise PermanentError(f"Local file is not readable on this worker: {local_path} ({exc.strerror})") from exc
+                raise PermanentError(f"Local file is not readable on this worker: {local_path} ({exc.strerror})", "missing_file") from exc
         if data is None:
             if not report.get("source_url"):
-                raise PermanentError("Nothing to process: no uploaded file and no source URL.")
+                raise PermanentError("Nothing to process: no uploaded file and no source URL.", "no_source")
             progress("fetch", f"Downloading {report['source_url']}", 8)
             try:
                 data, final_url = fetch_pdf(report["source_url"], max_mb=settings.max_download_mb, timeout_s=settings.download_timeout_s,
                                             info=fetch_info)
             except FetchError as exc:
-                raise PermanentError(str(exc)) from exc
+                # A busy or unreachable site is retried with backoff; a refusal or a non-PDF is final.
+                raise (TransientError if exc.transient else PermanentError)(str(exc), exc.code) from exc
             progress("fetch", f"Downloaded {len(data) / 1_048_576:.1f} MB", 12)
             if settings.store_fetched_pdfs:
                 store_file = data
@@ -212,7 +246,9 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         db.job_succeeded(conn, job_id, f"Done: {kept} metrics, {counts['flags']} flags, {counts['chunks']} passages in {result['stats']['seconds']}s.")
         return "succeeded"
     except PermanentError as exc:
-        return db.job_failed(conn, job, str(exc), retryable=False)
+        return db.job_failed(conn, job, str(exc), retryable=False, code=exc.code)
+    except TransientError as exc:
+        return db.job_failed(conn, job, str(exc), retryable=True, code=exc.code)
     except Exception as exc:  # network blips, provider outages, DB hiccups: retry with backoff
         log.exception("job %s failed", job_id)
-        return db.job_failed(conn, job, f"{type(exc).__name__}: {exc}", retryable=True)
+        return db.job_failed(conn, job, f"{type(exc).__name__}: {exc}", retryable=True, code="error")

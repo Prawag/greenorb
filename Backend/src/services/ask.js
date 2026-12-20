@@ -1,4 +1,5 @@
 import { METRIC_LABELS } from '../metrics.js';
+import { PUBLIC_SERIES_SQL } from '../publicMetrics.js';
 
 const STOP = new Set(
   `a an and are as at be by did do does for from has have how in is it its of on or that the their this to was were what when where which who why will with
@@ -54,6 +55,36 @@ export async function retrieve(db, { companyId, reportId = null, question, embed
   return [...ranked.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+/**
+ * Keep only the passages the answer actually cites, renumbered in the order they first appear, and
+ * rewrite the answer's [n] markers to match. A marker that points at no passage is removed, so every
+ * [n] a reader sees has a source under it.
+ */
+export function citedOnly(answer, sources) {
+  const byN = new Map(sources.map((s) => [s.n, s]));
+  const order = [];
+  const renumber = (n) => {
+    if (!byN.has(n)) return null;
+    if (!order.includes(n)) order.push(n);
+    return order.indexOf(n) + 1;
+  };
+  const text = String(answer)
+    .replace(/\[(\d{1,2}(?:\s*[,;–-]\s*\d{1,2})*)\]/g, (_m, inner) => {
+      const nums = [];
+      for (const part of inner.split(/\s*[,;]\s*/)) {
+        const range = part.split(/\s*[–-]\s*/).map(Number);
+        const [a, b] = range.length === 2 && range[1] >= range[0] && range[1] - range[0] < 10 ? range : [range[0], range[0]];
+        for (let n = a; n <= b; n += 1) nums.push(n);
+      }
+      const kept = [...new Set(nums.map(renumber).filter(Boolean))];
+      return kept.length ? kept.map((n) => `[${n}]`).join('') : '';
+    })
+    .replace(/[ \t]+([.,;:])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  return { answer: text, sources: order.map((n, i) => ({ ...byN.get(n), n: i + 1 })) };
+}
+
 function fmt(v) {
   return Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
@@ -73,12 +104,8 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
     [company.id],
   );
   const reportById = new Map(reports.map((r) => [r.id, r]));
-  const facts = await db.query(
-    `SELECT metric, fiscal_year, value, unit, page, report_id, method
-       FROM esg.metrics WHERE company_id = $1 AND is_primary
-      ORDER BY fiscal_year DESC, metric LIMIT 40`,
-    [company.id],
-  );
+  const facts = await db.query(`${PUBLIC_SERIES_SQL} LIMIT 120`, [company.id]);
+  facts.sort((a, b) => b.fiscal_year - a.fiscal_year || a.metric.localeCompare(b.metric));
 
   const sources = passages.map((p, i) => ({
     n: i + 1,
@@ -112,7 +139,7 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
     .map(
       (f) =>
         `- ${METRIC_LABELS[f.metric] || f.metric}, FY${f.fiscal_year}: ${fmt(f.value)} ${f.unit}` +
-        (f.page ? ` (report #${f.report_id}, page ${f.page}${f.method === 'legacy' ? ', unverified legacy import' : ''})` : ''),
+        (f.page ? ` (report #${f.report_id}, page ${f.page})` : ''),
     )
     .join('\n');
   const context = sources
@@ -127,5 +154,6 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
   const user = `Extracted metrics (primary values):\n${factLines || '(none)'}\n\nReport passages:\n${context || '(none)'}\n\nQuestion: ${question}`;
 
   const out = await llm.chat({ system, user, maxTokens: 700, temperature: 0.1 });
-  return { answer: out.text.trim(), mode: 'generative', provider: out.provider, model: out.model, latency_ms: out.latencyMs, sources };
+  const cited = citedOnly(out.text.trim(), sources);
+  return { answer: cited.answer, mode: 'generative', provider: out.provider, model: out.model, latency_ms: out.latencyMs, sources: cited.sources };
 }

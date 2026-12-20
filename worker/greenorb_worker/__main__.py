@@ -50,16 +50,22 @@ def _connect(settings: Settings):
 
 
 def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = None, local_files: bool = False,
-            only_local: bool = False) -> int:
+            only_local: bool = False, retry_no_llm: int = 0) -> int:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
     llm = LLMClient(settings)
+    llm_ok = False
     if llm.providers:
         for name, st in llm.check().items():
             (log.info if st.startswith("ok") else log.warning)("LLM %s: %s", name, st)
+            llm_ok = llm_ok or st.startswith("ok, model")
     log.info("GreenOrb worker %s (%s) · LLM: %s · embeddings: %s", __version__, settings.worker_id,
              " → ".join(f"{p.name}({p.model})" for p in llm.providers) or "none (tables only)", llm.embeddings_provider)
     conn = _connect(settings)
+    if retry_no_llm and llm_ok:
+        n = db.requeue_llm_missed(conn, retry_no_llm)
+        if n:
+            log.info("Queued %d report(s) again that were read while the LLM was unavailable.", n)
     done = 0
     last_stale_check = 0.0
     while not _stop:
@@ -124,6 +130,74 @@ def cmd_analyse(settings: Settings, path: str, year: int | None, as_json: bool) 
     return 0
 
 
+def cmd_suspects(settings: Settings, requeue: bool) -> int:
+    """List stored figures that are too small to be company totals (usually a dropped "lakh" or "'000").
+    A dry run by default: nothing changes unless --requeue is given, and then the reports are only read again."""
+    from .units import SUSPECT_BELOW
+
+    conn = _connect(settings)
+    rows = db.suspect_metrics(conn, SUSPECT_BELOW)
+    reports: dict[int, dict] = {}
+    for r in rows:
+        print(f"{r['company'][:38]:38} report #{r['report_id']:<6} p.{r['page'] or '?':<4} {r['metric']:20} FY{r['fiscal_year']} "
+              f"{r['value']:>12,.2f} {r['unit']:5} (printed: {r['raw_value']} {r['raw_unit'] or ''})")
+        reports[r["report_id"]] = r
+    local = [r for r in reports.values() if not r["refetchable"]]
+    print(f"\n{len(rows)} figure(s) in {len(reports)} report(s) look too small. "
+          f"{len(local)} of those reports came from a local folder: read them again with `bulk <folder> --retry-suspect`.")
+    if requeue:
+        n = sum(db.requeue_report(conn, r["report_id"], r["company_id"], "Read again: a figure looked too small for its unit.")
+                for r in reports.values() if r["refetchable"])
+        print(f"Queued {n} report(s) to be read again.")
+    conn.close()
+    return 0
+
+
+def _page_set(spec: str | None) -> set[int] | None:
+    """"41-44,60" -> {41, 42, 43, 44, 60}."""
+    if not spec:
+        return None
+    out: set[int] = set()
+    for part in spec.split(","):
+        a, _, b = part.strip().partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
+def cmd_dump(path: str, pages: str | None, out: str | None, name: str | None) -> int:
+    """Write a golden-corpus case skeleton for a PDF: its pages' words, with `expected` left to fill in."""
+    from .golden import dump_document
+
+    src = Path(path)
+    case = {"name": name or src.stem.lower().replace(" ", "-"), "source": src.name, "status": "pass", "expected": [],
+            "pages": dump_document(src.read_bytes(), _page_set(pages))}
+    target = Path(out) if out else src.with_suffix(".case.json")
+    target.write_text(json.dumps(case, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"Wrote {target} ({len(case['pages'])} pages). Fill in \"expected\" with the values printed on those pages, "
+          "then move it to worker/tests/golden/.")
+    return 0
+
+
+def cmd_eval(folder: str | None, strict: bool) -> int:
+    """Precision and recall of the table reader over the golden corpus."""
+    from .golden import evaluate
+
+    r = evaluate(Path(folder) if folder else None)
+    bad = 0
+    for x in r["results"]:
+        if x.status == "known_gap":
+            mark = "gap  " if not x.ok else "FIXED"   # FIXED: the case now passes; set its status to "pass"
+            bad += x.ok
+        else:
+            mark = "ok   " if x.ok else "FAIL "
+            bad += not x.ok
+        print(f"{mark} {x.name:36} {x.found}/{x.expected}" + (f"  +{len(x.wrong)} wrong" if x.wrong else ""))
+        for line in (x.missed + x.wrong) if mark in ("FAIL ", "gap  ") else []:
+            print(f"        {line}")
+    print(f"\n{r['cases']} cases · recall {r['found']}/{r['expected']} = {r['recall']} · precision {r['precision']} · {r['wrong']} wrong")
+    return 1 if strict and bad else 0
+
+
 _FILENAME = re.compile(r"^(?P<name>.+?)[_\s-]+(?:sustainability|esg|brsr|annual|integrated|csr|impact)[_\s-]*(?:report)?[_\s-]*(?P<year>(?:19|20)\d{2})?", re.I)
 
 
@@ -186,7 +260,7 @@ def _report_llm(settings: Settings) -> bool:
 
 def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, process: bool, pattern: str, batch: int,
              retry_empty: bool = False, workers: int = 1, screen: bool = True, db_limit_mb: float = 0,
-             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False) -> int:
+             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False, retry_suspect: bool = False) -> int:
     """Register local PDFs and read them, so figures appear while it runs.
 
     Safe to stop and restart: files already registered (by content hash) are skipped. Files that are not
@@ -196,6 +270,11 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
     conn = _connect(settings)
+    suspect_ids: set[int] = set()
+    if retry_suspect:
+        from .units import SUSPECT_BELOW
+        suspect_ids = {r["report_id"] for r in db.suspect_metrics(conn, SUSPECT_BELOW)}
+        log.info("%d report(s) hold a figure too small for its unit; their files will be read again.", len(suspect_ids))
     llm_ok = _report_llm(settings)
     if retry_no_llm and not llm_ok:
         log.warning("Not re-reading reports that missed the LLM: no working LLM key (see above).")
@@ -264,7 +343,7 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
             sha = hashlib.sha256(data).hexdigest()
             same = db.report_with_sha(conn, sha)
             redo = same and same["status"] in ("processed", "failed") and (
-                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")))
+                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")) or same["id"] in suspect_ids)
             if same and not redo:
                 counts["known"] += 1  # the old downloader saved one PDF under several names and years
                 continue
@@ -595,6 +674,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--max-jobs", type=int, default=None)
     d.add_argument("--local-files", action="store_true", help="also take bulk-import jobs whose PDF is on this machine")
     d.add_argument("--harvest", type=int, default=0, metavar="N", help="first queue up to N new reports from the seed lists")
+    d.add_argument("--retry-no-llm", type=int, default=5, metavar="N",
+                   help="also read again up to N reports that missed the LLM, when a provider works now (default 5; 0 turns it off)")
     d.add_argument("--seeds", nargs="*", default=[str(Path(__file__).resolve().parent.parent / "seeds")])
     h = sub.add_parser("harvest", help="queue public reports from seed lists (CSV: company,country,sector,year,url)")
     h.add_argument("--count", type=int, default=20)
@@ -612,11 +693,22 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--batch", type=int, default=20, help="process after every N newly registered files (default 20)")
     b.add_argument("--retry-empty", action="store_true", help="also re-read files whose earlier pass found no figures")
     b.add_argument("--retry-no-llm", action="store_true", help="also re-read files read while no LLM was available (needs a working key)")
+    b.add_argument("--retry-suspect", action="store_true", help="also re-read files with a figure too small for its unit (see `suspects`)")
     b.add_argument("--workers", type=int, default=1, help="read this many PDFs at once (default 1; 3 suits most laptops)")
     b.add_argument("--no-screen", action="store_true", help="load every PDF, even ones that don't look like this company's sustainability report")
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
     b.add_argument("--db-limit-mb", type=float, default=float(os.environ.get("DB_LIMIT_MB", 0) or 0),
                    help="stop before the database grows past this size (free Neon: use 470)")
+    dm = sub.add_parser("dump", help="write a golden-corpus case skeleton (page words) for a PDF")
+    dm.add_argument("pdf")
+    dm.add_argument("--pages", default=None, help='pages to keep, e.g. "41-44,60" (default: all)')
+    dm.add_argument("--out", default=None)
+    dm.add_argument("--name", default=None)
+    ev = sub.add_parser("eval", help="precision and recall of the table reader over worker/tests/golden")
+    ev.add_argument("folder", nargs="?", default=None)
+    ev.add_argument("--strict", action="store_true", help="exit 1 if a passing case fails or a known gap is fixed but not relabelled")
+    su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
+    su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
     rt.add_argument("folder", nargs="?", default=None, help="local archive folder to match files from (by SHA-256)")
     rt.add_argument("--limit", type=int, default=None)
@@ -634,6 +726,10 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=handlers)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.cmd == "dump":
+        return cmd_dump(args.pdf, args.pages, args.out, args.name)
+    if args.cmd == "eval":
+        return cmd_eval(args.folder, args.strict)
     if args.cmd == "analyse":
         os.environ.setdefault("DATABASE_URL", "unused")
     settings = Settings.from_env()
@@ -642,11 +738,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "drain":
         if args.harvest:
             cmd_harvest(settings, args.seeds, args.harvest)
-        return cmd_run(settings, drain=True, max_jobs=args.max_jobs, local_files=args.local_files)
+        return cmd_run(settings, drain=True, max_jobs=args.max_jobs, local_files=args.local_files, retry_no_llm=args.retry_no_llm)
     if args.cmd == "harvest":
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "suspects":
+        return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":
         return cmd_retext(settings, args.folder, args.limit)
     if args.cmd == "provenance":
@@ -654,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "bulk":
         return cmd_bulk(settings, args.folder, args.limit, args.store_files, not args.no_process, args.pattern, args.batch,
                         args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest,
-                        retry_no_llm=args.retry_no_llm)
+                        retry_no_llm=args.retry_no_llm, retry_suspect=args.retry_suspect)
     return 1
 
 

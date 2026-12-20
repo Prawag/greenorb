@@ -36,6 +36,8 @@ const full = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 export function fmtCompact(v) {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return '–';
   const n = Number(v);
+  // Small ratios (reported intensities such as 0.04 t per ₹ crore) keep three significant figures.
+  if (n !== 0 && Math.abs(n) < 1) return new Intl.NumberFormat('en-US', { maximumSignificantDigits: 3 }).format(n);
   return Math.abs(n) < 10000 ? full.format(n) : compact.format(n);
 }
 export function fmtFull(v) {
@@ -43,7 +45,9 @@ export function fmtFull(v) {
   return full.format(Number(v));
 }
 export function fmtUnit(unit) {
-  return { tCO2e: 'tCO₂e', m3: 'm³' }[unit] || unit || '';
+  if (!unit) return '';
+  // "tCO2e/INR crore" -> "tCO₂e / ₹ crore"
+  return unit.split('/').map((u) => ({ tCO2e: 'tCO₂e', m3: 'm³', 'INR crore': '₹ crore' }[u] || u)).join(' / ');
 }
 export function fmtDate(iso) {
   if (!iso) return '–';

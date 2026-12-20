@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from .signals import Assurance, Claims
 from .tables import Candidate
+from .units import SUSPECT_BELOW, suspiciously_small
 
 SCOPE2_KEYS = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 
@@ -160,7 +161,15 @@ def evaluate(
                           f"(e.g. {c.metric} FY{c.fiscal_year} = {_fmt(c.value)}). Verify against the report.",
                           {"page": c.page, "quote": c.quote}, (c.metric, c.fiscal_year)))
 
-    # 12. Table parser and LLM disagree.
+    # 12. A company-wide total too small to be one: usually a dropped scale word or a ratio read as a total.
+    small = [c for (m, y), c in sorted(best.items(), key=lambda kv: -kv[0][1]) if suspiciously_small(m, c.value)]
+    for c in small[:3]:
+        flags.append(Flag("UNIT_SCALE_SUSPECT", "medium", f"{c.metric.replace('_', ' ')} for FY{c.fiscal_year} looks too small",
+                          f"Read as {_fmt(c.value, c.unit)}, below {SUSPECT_BELOW[c.metric]:g} {c.unit} for a whole company. The table may state "
+                          "its figures in thousands, lakh, crore or millions, or this row may be a ratio. Check the unit on the page.",
+                          {"page": c.page, "quote": c.quote, "value": c.value}, (c.metric, c.fiscal_year)))
+
+    # 13. Table parser and LLM disagree.
     for cf in conflicts[:5]:
         flags.append(Flag("EXTRACTION_CONFLICT", "info", f"Two readings disagree for {cf['metric']} FY{cf['fiscal_year']}",
                           f"Table parser: {_fmt(cf['table_value'], cf['unit'])} (p.{cf['table_page']}); "

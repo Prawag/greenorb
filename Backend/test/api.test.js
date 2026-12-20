@@ -13,6 +13,8 @@ import { csvCell } from '../src/routes/companies.js';
 import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
+import { citedOnly } from '../src/services/ask.js';
+import { buildSeries } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -78,6 +80,57 @@ describe('exports and redaction', () => {
       .toBe('Registered local file tata_2024.pdf');
     expect(redactPaths({ logs: [{ message: 'read /home/runner/work/x/report.pdf ok' }] })).toEqual({ logs: [{ message: 'read report.pdf ok' }] });
     expect(redactPaths('https://www.ril.com/sites/default/files/r.pdf')).toBe('https://www.ril.com/sites/default/files/r.pdf');
+  });
+});
+
+describe('trends', () => {
+  const pt = (fy, value, extra = {}) => ({ fiscal_year: fy, value, unit: 'tCO2e', boundary: null, ...extra });
+  it('computes year-on-year change and compound growth', () => {
+    const s = buildSeries([pt(2024, 121), pt(2022, 100), pt(2023, 110)]);
+    expect(s.points.map((p) => [p.fiscal_year, p.yoy_pct, p.yoy_reason])).toEqual([[2022, null, null], [2023, 10, null], [2024, 10, null]]);
+    expect(s.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 10 });
+    expect(s.latest).toEqual({ fiscal_year: 2024, value: 121, unit: 'tCO2e' });
+  });
+  it('gives a reason instead of a number when years are not comparable', () => {
+    const gap = buildSeries([pt(2021, 100), pt(2023, 90), pt(2024, 81)]);
+    expect(gap.points.map((p) => p.yoy_reason)).toEqual([null, 'gap', null]);
+    expect(gap.cagr.pct).toBeCloseTo(-6.78, 2);
+    const boundary = buildSeries([pt(2023, 100, { boundary: 'standalone' }), pt(2024, 300, { boundary: 'Consolidated' })]);
+    expect(boundary.points[1]).toMatchObject({ yoy_pct: null, yoy_reason: 'boundary_changed' });
+    expect(boundary.cagr_reason).toBe('boundary_changed');
+    expect(buildSeries([pt(2023, 100, { boundary: 'consolidated' }), pt(2024, 110)]).points[1].yoy_pct).toBe(10);
+    expect(buildSeries([pt(2023, 0), pt(2024, 50)]).points[1]).toMatchObject({ yoy_pct: null, yoy_reason: 'zero_base', yoy_abs: 50 });
+    expect(buildSeries([pt(2023, 100), pt(2024, 110)]).cagr_reason).toBe('too_few_years');
+    expect(buildSeries([pt(2023, 1, { unit: 't' }), pt(2024, 2)]).points[1].yoy_reason).toBe('unit_changed');
+  });
+  it('treats shares as percentage points and keeps nil rows out of the maths', () => {
+    const share = buildSeries([pt(2023, 20, { unit: '%' }), pt(2024, 26.5, { unit: '%' })], { kind: 'share' });
+    expect(share.points[1]).toMatchObject({ yoy_pct: null, yoy_abs: 6.5 });
+    expect(share.cagr_reason).toBe('share');
+    const nil = buildSeries([pt(2022, 100), pt(2023, null), pt(2024, 144)], { restated: new Set([2024]) });
+    expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
+    expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
+    expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('ask citations', () => {
+  const src = (n, page) => ({ n, chunk_id: 100 + n, report_id: 1, page, excerpt: `passage ${n}` });
+  const sources = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => src(n, 10 + n));
+  it('returns only cited passages, renumbered in order of appearance', () => {
+    const out = citedOnly('Scope 1 fell [7]. Targets are set [2][7], see also [3, 8].', sources);
+    expect(out.answer).toBe('Scope 1 fell [1]. Targets are set [2][1], see also [3][4].');
+    expect(out.sources.map((s) => [s.n, s.page])).toEqual([[1, 17], [2, 12], [3, 13], [4, 18]]);
+  });
+  it('drops markers that point at no passage and keeps every shown marker resolvable', () => {
+    const out = citedOnly('Net zero by 2040 [9]. Assured by DNV [1] [12].', sources);
+    expect(out.answer).toBe('Net zero by 2040. Assured by DNV [1].');
+    expect(out.sources).toHaveLength(1);
+    for (const m of out.answer.matchAll(/\[(\d+)\]/g)) expect(out.sources.some((s) => s.n === Number(m[1]))).toBe(true);
+  });
+  it('expands ranges and returns no sources for an uncited answer', () => {
+    expect(citedOnly('Stated on [1-3].', sources).sources).toHaveLength(3);
+    expect(citedOnly('The reports do not say.', sources)).toEqual({ answer: 'The reports do not say.', sources: [] });
   });
 });
 
@@ -292,6 +345,81 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const detail = await request(app).get('/api/companies/plausible-co');
     const years = detail.body.metrics.find((m) => m.key === 'ghg_scope1').points.map((p) => p.fiscal_year);
     expect(years).toEqual([2024]);
+    // The company page follows the same rule as the summary: the 2 tCO2e slip is not a public figure.
+    expect(detail.body.metrics.find((m) => m.key === 'ghg_scope2')).toBeUndefined();
+  });
+
+  it('serves multi-year series with changes, growth and restatements', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ('trend-co', 'Trend Co', 'Metals') RETURNING id`);
+    const r1 = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2023) RETURNING id`, [c.id]);
+    const r2 = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    const add = (report, metric, year, value, primary = true, unit = 'tCO2e') => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+       VALUES ($1, $2, $3, $4, $5, $6, 'table', 0.9, true, $7, 12, 'Scope 1 | 1,000')`, [c.id, report, metric, year, value, unit, primary]);
+    await add(r1.id, 'ghg_scope1', 2022, 1000);
+    await add(r1.id, 'ghg_scope1', 2023, 1100, false); // restated by the later report
+    await add(r2.id, 'ghg_scope1', 2023, 1250);
+    await add(r2.id, 'ghg_scope1', 2024, 1000);
+    await add(r2.id, 'ghg_scope1', 2025, 810);
+    await add(r2.id, 'ghg_scope1', 2030, 400); // a target: not public
+    await add(r2.id, 'energy_renewable_pct', 2025, 30, true, '%');
+    const res = await request(app).get('/api/companies/trend-co/series');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ first_year: 2022, last_year: 2025, company: { slug: 'trend-co' } });
+    const s1 = res.body.metrics.find((m) => m.key === 'ghg_scope1');
+    expect(s1.points.map((p) => [p.fiscal_year, p.value, p.yoy_pct, p.restated])).toEqual([[2022, 1000, null, false], [2023, 1250, 25, true], [2024, 1000, -20, false], [2025, 810, -19, false]]);
+    expect(s1.points[1].source).toEqual({ report_id: r2.id, page: 12, quote: 'Scope 1 | 1,000' });
+    expect(s1.cagr).toEqual({ from: 2022, to: 2025, years: 3, pct: -6.78 });
+    expect(res.body.metrics.find((m) => m.key === 'energy_renewable_pct').kind).toBe('share');
+    expect((await request(app).get('/api/companies/no-such-co/series')).status).toBe(404);
+  });
+
+  it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
+    const { CATALOG, METRICS } = await import('../src/metrics.js');
+    const { readFileSync, existsSync } = await import('node:fs');
+    const rows = await db.query(`SELECT key, label, family, unit, kind FROM esg.metric_defs ORDER BY ord`);
+    expect(rows).toEqual(CATALOG.map(({ key, label, family, unit, kind }) => ({ key, label, family, unit, kind })));
+    const worker = new URL('../../worker/greenorb_worker/metrics_catalog.json', import.meta.url);
+    if (existsSync(worker)) expect(readFileSync(worker, 'utf8')).toBe(readFileSync(new URL('../src/metrics.catalog.json', import.meta.url), 'utf8'));
+    // Intensities are stored and served, but never count as an emissions figure or set the latest year.
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('intensity-co', 'Intensity Co') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                    VALUES ($1, $2, 'intensity_ghg_revenue', 2025, 3.2, 'tCO2e/INR crore', 'table', 0.87, true, true, 4, 'q')`, [c.id, r.id]);
+    const s = await db.one(`SELECT latest_year, scope1 FROM esg.company_summary WHERE company_id = $1`, [c.id]);
+    expect(s.latest_year).toBeNull();
+    const detail = await request(app).get('/api/companies/intensity-co');
+    const m = detail.body.metrics.find((x) => x.key === 'intensity_ghg_revenue');
+    expect(m.kind).toBe('intensity');
+    expect(m.points[0].value).toBe(3.2);
+    expect(METRICS.intensity_ghg_revenue.unit).toBe('tCO2e/INR crore');
+    await expect(db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method)
+                           VALUES ($1, $2, 'not_a_metric', 2025, 1, 't', 'table')`, [c.id, r.id])).rejects.toThrow();
+  });
+
+  it('applies one rule for public figures on the company page and in Ask', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('one-rule-co', 'One Rule Co') RETURNING id`);
+    const legacy = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'legacy', 'legacy', 2023) RETURNING id`, [c.id]);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+    const add = (report, metric, year, value, method, primary) => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+       VALUES ($1, $2, $3, $4, $5, 'tCO2e', $6, 0.9, true, $7, 3, 'q')`, [c.id, report, metric, year, value, method, primary]);
+    await add(legacy.id, 'ghg_scope1', 2023, 777777, 'legacy', true); // a v3 import that is still marked primary
+    await add(r.id, 'ghg_scope1', 2024, 51234, 'table', true);
+    await add(r.id, 'ghg_scope1', 2035, 20000, 'table', true); // a target
+    await add(r.id, 'ghg_scope3', 2024, null, 'table', false); // printed as "-"
+    const detail = await request(app).get('/api/companies/one-rule-co');
+    const s1 = detail.body.metrics.find((m) => m.key === 'ghg_scope1').points;
+    expect(s1.map((p) => [p.fiscal_year, p.value, p.method])).toEqual([[2024, 51234, 'table']]);
+    expect(detail.body.metrics.find((m) => m.key === 'ghg_scope3').points[0].value).toBeNull();
+
+    const { answerQuestion } = await import('../src/services/ask.js');
+    let prompt = '';
+    const llm = { configured: true, embeddingsProvider: 'none', chat: async ({ user }) => { prompt = user; return { text: 'ok', provider: 'test', model: 'm', latencyMs: 1 }; } };
+    await answerQuestion({ db, llm, useVector: false }, { company: { id: c.id, name: 'One Rule Co' }, question: 'What were scope 1 emissions?' });
+    expect(prompt).toContain('51,234');
+    expect(prompt).not.toContain('777,777');
+    expect(prompt).not.toContain('FY2035');
   });
 
   it('shows products, LCA and provenance, hiding personal details publicly', async () => {

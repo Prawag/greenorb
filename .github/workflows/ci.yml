@@ -34,6 +34,15 @@ jobs:
 
   worker:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: greenorb_worker_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: worker
@@ -46,6 +55,9 @@ jobs:
           cache-dependency-path: worker/requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/greenorb_worker_test
+      - run: python -m greenorb_worker eval --strict
 
   web:
     runs-on: ubuntu-latest

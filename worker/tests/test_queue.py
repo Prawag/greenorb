@@ -1,0 +1,145 @@
+"""Queue behaviour against a real Postgres (set TEST_DATABASE_URL; skipped otherwise, like the API tests)."""
+import os
+from pathlib import Path
+
+import pytest
+
+from greenorb_worker import db, pipeline
+from greenorb_worker.config import Settings
+from greenorb_worker.fetch import FetchError, http_error
+from greenorb_worker.llm import LLMClient
+
+URL = os.environ.get("TEST_DATABASE_URL")
+MIGRATIONS = Path(__file__).resolve().parents[2] / "Backend" / "migrations"
+
+
+def test_http_errors_are_sorted_into_transient_and_final():
+    for status in (408, 425, 429, 500, 502, 503, 504):
+        e = http_error(status)
+        assert e.transient and e.code == "fetch_transient", status
+    for status in (400, 401, 403, 404, 410):
+        e = http_error(status)
+        assert not e.transient and e.code == "fetch_http", status
+    assert FetchError("x").transient is False
+
+
+@pytest.fixture(scope="module")
+def conn():
+    if not URL:
+        pytest.skip("TEST_DATABASE_URL not set")
+    c = db.connect(URL)
+    c.execute("DROP SCHEMA IF EXISTS esg CASCADE")
+    for f in sorted(MIGRATIONS.glob("*.sql")):
+        if not f.name.endswith(".optional.sql"):
+            c.execute(f.read_text(encoding="utf-8"))
+    db._COLUMNS.clear()
+    yield c
+    c.close()
+
+
+def _report(conn, name, *, status="queued", url="https://example.com/r.pdf", **cols):
+    company = db.resolve_company(conn, name)
+    rid = conn.execute("INSERT INTO esg.reports (company_id, source_type, source_url, status) VALUES (%s, 'url', %s, %s) RETURNING id",
+                       (company["id"], url, status)).fetchone()["id"]
+    for k, v in cols.items():
+        conn.execute(f"UPDATE esg.reports SET {k} = %s WHERE id = %s", (v, rid))
+    return company["id"], rid
+
+
+def _job(conn, company_id, report_id, **cols):
+    jid = conn.execute("INSERT INTO esg.jobs (kind, payload, company_id, report_id) VALUES ('ingest_report', %s, %s, %s) RETURNING id",
+                       (db.Jsonb({"report_id": report_id}), company_id, report_id)).fetchone()["id"]
+    for k, v in cols.items():
+        conn.execute(f"UPDATE esg.jobs SET {k} = %s WHERE id = %s", (v, jid))
+    return jid
+
+
+def _row(conn, table, row_id):
+    return conn.execute(f"SELECT * FROM esg.{table} WHERE id = %s", (row_id,)).fetchone()
+
+
+def test_a_job_that_keeps_killing_the_worker_is_failed_not_requeued(conn):
+    c1, r1 = _report(conn, "Poison Pdf Co", status="processing")
+    c2, r2 = _report(conn, "Slow Worker Co", status="processing")
+    stale = "now() - interval '2 hours'"
+    poison = _job(conn, c1, r1, status="running", attempts=3)
+    unlucky = _job(conn, c2, r2, status="running", attempts=1)
+    fresh = _job(conn, c2, r2, status="running", attempts=3)
+    conn.execute(f"UPDATE esg.jobs SET locked_at = {stale} WHERE id IN (%s, %s)", (poison, unlucky))
+    conn.execute("UPDATE esg.jobs SET locked_at = now() WHERE id = %s", (fresh,))
+
+    assert db.requeue_stale(conn, 30) == 1
+    p = _row(conn, "jobs", poison)
+    assert (p["status"], p["error_code"]) == ("failed", "crash") and p["finished_at"] is not None
+    assert (_row(conn, "reports", r1)["status"], _row(conn, "reports", r1)["error_code"]) == ("failed", "crash")
+    assert _row(conn, "jobs", unlucky)["status"] == "queued"
+    assert _row(conn, "jobs", fresh)["status"] == "running"
+    assert db.requeue_stale(conn, 30) == 0  # nothing loops
+    conn.execute("UPDATE esg.jobs SET status = 'cancelled' WHERE status IN ('queued', 'running')")
+
+
+def _run(conn, monkeypatch, error):
+    c, r = _report(conn, f"Fetch {error.code} Co {id(error)}")
+    _job(conn, c, r)
+    job = db.claim_job(conn, "test")
+
+    def boom(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(pipeline, "fetch_pdf", boom)
+    s = Settings(database_url="unused", worker_id="test", embeddings_provider="none", llm_providers=[])
+    outcome = pipeline.process_job(conn, job, s, LLMClient(s))
+    return outcome, _row(conn, "jobs", job["id"]), _row(conn, "reports", r)
+
+
+def test_a_busy_source_is_retried_and_a_missing_one_is_final(conn, monkeypatch):
+    outcome, job, report = _run(conn, monkeypatch, http_error(503))
+    assert outcome == "retry"
+    assert (job["status"], job["error_code"]) == ("queued", "fetch_transient")
+    assert job["run_after"] > job["created_at"] and report["status"] != "failed"
+    conn.execute("UPDATE esg.jobs SET status = 'cancelled' WHERE id = %s", (job["id"],))
+
+    outcome, job, report = _run(conn, monkeypatch, http_error(404))
+    assert outcome == "failed"
+    assert (job["status"], job["error_code"], report["status"], report["error_code"]) == ("failed", "fetch_http", "failed", "fetch_http")
+
+    outcome, job, _ = _run(conn, monkeypatch, FetchError("The URL did not return a PDF.", code="not_pdf"))
+    assert (outcome, job["error_code"]) == ("failed", "not_pdf")
+
+
+def test_reports_that_missed_the_llm_are_read_again_within_limits(conn):
+    old = "now() - interval '1 day'"
+    ids = {}
+    for name, llm_status, url in [("Missed A", "unavailable", "https://example.com/a.pdf"), ("Missed B", "not_configured", "https://example.com/b.pdf"),
+                                  ("Read Fine", "used", "https://example.com/c.pdf"), ("Local Only", "unavailable", None)]:
+        c, r = _report(conn, name, status="processed", url=url, llm_status=llm_status)
+        conn.execute(f"UPDATE esg.reports SET processed_at = {old} WHERE id = %s", (r,))
+        ids[name] = (c, r)
+    c, recent = _report(conn, "Missed Recently", status="processed", llm_status="unavailable")
+    conn.execute("UPDATE esg.reports SET processed_at = now() WHERE id = %s", (recent,))
+    c, worn = _report(conn, "Missed Too Often", status="processed", llm_status="unavailable")
+    conn.execute(f"UPDATE esg.reports SET processed_at = {old} WHERE id = %s", (worn,))
+    for _ in range(4):
+        _job(conn, c, worn, status="succeeded")
+
+    assert db.requeue_llm_missed(conn, 1) == 1
+    assert db.requeue_llm_missed(conn, 10) == 1
+    queued = {r["report_id"] for r in conn.execute("SELECT report_id FROM esg.jobs WHERE status = 'queued'").fetchall()}
+    assert queued == {ids["Missed A"][1], ids["Missed B"][1]}
+    assert _row(conn, "reports", ids["Missed A"][1])["status"] == "queued"
+    assert db.requeue_llm_missed(conn, 10) == 0  # already waiting
+    assert db.requeue_llm_missed(conn, 0) == 0
+
+
+def test_suspects_lists_tiny_totals_and_requeues_only_fetchable_reports(conn):
+    from greenorb_worker.units import SUSPECT_BELOW
+    c, r = _report(conn, "Tiny Water Co", status="processed")
+    c2, r2 = _report(conn, "Tiny Local Co", status="processed", url=None)
+    for company, report, value in ((c, r, 12.5), (c2, r2, 3.0), (c, r, 450000.0)):
+        conn.execute("""INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary)
+                        VALUES (%s, %s, 'water_withdrawal', %s, %s, 'm3', 'table', 0.8, true, true)""",
+                     (company, report, 2025 if value < 1000 else 2024, value))
+    rows = db.suspect_metrics(conn, SUSPECT_BELOW)
+    assert {(x["company"], x["value"], x["refetchable"]) for x in rows} == {("Tiny Water Co", 12.5, True), ("Tiny Local Co", 3.0, False)}
+    assert db.requeue_report(conn, r, c, "again") is True
+    assert db.requeue_report(conn, r, c, "again") is False

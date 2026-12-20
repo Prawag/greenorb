@@ -13,10 +13,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .metrics import METRICS, match_metric
+from .metrics import METRICS, match_intensity, match_metric
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
-from .units import UnitMatch, match_unit, plausible, scale_words
+from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, ratio_unit, scale_label
 
 
 @dataclass
@@ -119,6 +119,76 @@ def _header_columns(row: Row, doc_year: int | None) -> list[HeaderCol]:
     return cols
 
 
+def _stack(upper: Row, lower: Row) -> Row:
+    """Two header lines read as one: each lower cell joins the upper cell it sits under ("FY 2024-" over "25")."""
+    cells: list[Cell] = []
+    used: set[int] = set()
+    for u in upper.cells:
+        text, x0, x1 = u.text, u.x0, u.x1
+        for i, c in enumerate(lower.cells):
+            if i in used:
+                continue
+            overlap = min(u.x1, c.x1) - max(u.x0, c.x0)
+            if overlap > 0 or abs(u.xc - c.xc) <= max(8.0, (u.x1 - u.x0) / 2):
+                text, x0, x1 = f"{text} {c.text}", min(x0, c.x0), max(x1, c.x1)
+                used.add(i)
+        cells.append(Cell(x0, x1, text))
+    cells += [c for i, c in enumerate(lower.cells) if i not in used]
+    return Row(y=lower.y, cells=sorted(cells, key=lambda c: c.x0))
+
+
+def _header_at(rows: list[Row], k: int, doc_year: int | None) -> tuple[list[HeaderCol], int]:
+    """Period columns of the header that ends at row k, and the index of its first line.
+
+    A header cell often wraps: "FY 2024-" over "25", or "Current Financial Year" over "(2024-25)". When
+    row k alone gives no periods (or fewer than the lines above it would), the one or two lines right
+    above it are read together with it."""
+    best, top = _header_columns(rows[k], doc_year), k
+    merged = rows[k]
+    for j in (k - 1, k - 2):
+        if j < 0 or merged.y - rows[j].y > 16 * (k - j) or len(rows[j].cells) > 12:
+            break
+        merged = _stack(rows[j], merged)
+        cols = _header_columns(merged, doc_year)
+        explicit = sum(c.explicit for c in cols)
+        if explicit > sum(c.explicit for c in best):
+            best, top = cols, j
+    return best, top
+
+
+@dataclass
+class Tail:
+    """The header of a table still open at the bottom of a page, for rows that continue on the next one."""
+    page: int
+    cols: list[HeaderCol]
+    bcols: list[tuple[float, str]]
+    caption: str  # header lines and the lines just above them, where the unit is usually stated
+
+
+def table_tail(page: Page, doc_year: int | None, prev: "Tail | None" = None) -> "Tail | None":
+    """The last period header on `page`, if its table runs to the bottom of the page.
+
+    A page with no header of its own passes the previous page's header on, so a table can span three pages."""
+    rows = page.rows
+    for k in range(len(rows) - 1, -1, -1):
+        cols, top = _header_at(rows, k, doc_year)
+        if len(cols) < 2:
+            continue
+        last_value = max((i for i in range(k + 1, len(rows)) if any(_is_value_cell(c) for c in rows[i].cells[1:])), default=None)
+        open_at_bottom = k >= len(rows) - 4 or (last_value is not None and last_value >= len(rows) - 4)
+        if not open_at_bottom:
+            return None
+        bcols: list[tuple[float, str]] = []
+        for kk in range(k, max(-1, top - 4), -1):
+            if (b := _boundary_cols(rows[kk])):
+                bcols = b
+                break
+        return Tail(page.number, cols, bcols, " ".join(r.text for r in rows[max(0, top - 3): k + 1]))
+    if prev is not None and prev.page == page.number - 1 and rows:
+        return Tail(page.number, prev.cols, prev.bcols, prev.caption)
+    return None
+
+
 def _boundary_cols(row: Row) -> list[tuple[float, str]]:
     return [(c.xc, m.group(1).lower()) for c in row.cells if (m := _BOUNDARY.search(c.text))]
 
@@ -158,6 +228,35 @@ def _split_trailing_numbers(cells: list[Cell]) -> list[Cell]:
     return out
 
 
+def _starts_label(c: Cell) -> bool:
+    t = c.text.strip()
+    if _is_value_cell(c) or t.endswith("%") or _is_unit_cell(c) or _FY_LIKE.search(t):
+        return False
+    return len(re.findall(r"[A-Za-z]{2,}", t)) >= 2 or (len(t) >= 8 and t[0].isalpha())
+
+
+def _split_side_by_side(rows: list[Row]) -> list[Row]:
+    """Two tables printed side by side share baselines, so one visual row reads
+    "Scope 1 | 8,56,434 | 7,90,112 | Water withdrawal | 4,11,000 | 4,56,789". Split such a row where a new
+    label follows numbers and has numbers of its own, so each half keeps its own label and columns."""
+    out: list[Row] = []
+    for row in rows:
+        cells = row.cells
+        cuts = [0]
+        seen_value = False
+        for i, c in enumerate(cells):
+            if _is_value_cell(c) and parse_number(c.text) is not None:
+                seen_value = True
+            elif seen_value and _starts_label(c) and any(parse_number(x.text) is not None for x in cells[i + 1:]):
+                cuts.append(i)
+                seen_value = False
+        if len(cuts) == 1:
+            out.append(row)
+        else:
+            out.extend(Row(y=row.y, cells=cells[a:b]) for a, b in zip(cuts, cuts[1:] + [len(cells)]))
+    return out
+
+
 def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
     """Split a row into label cells, unit cells and value cells (values are right of the label)."""
     cells = _split_trailing_numbers(row.cells)
@@ -186,8 +285,13 @@ def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
     return labels, units, values
 
 
-def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None) -> list[Candidate]:
-    rows = page.rows
+def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None, prev: Tail | None = None) -> list[Candidate]:
+    """Readings from one page. `prev` is the header of a table left open on the page before (see table_tail)."""
+    rows = _split_side_by_side(page.rows)
+    if prev is not None and prev.page != page.number - 1:
+        prev = None
+    # Rows above this page's first own header may belong to the table carried over from the previous page.
+    first_header = next((k for k, r in enumerate(rows) if len(_header_columns(r, doc_year)) >= 2), len(rows)) if prev else 0
     parts = [_row_parts(r) for r in rows]
     has_values = [bool(v) and any(parse_number(c.text, locale) is not None or is_null_token(c.text) for c in v) for _, _, v in parts]
     out: list[Candidate] = []
@@ -208,12 +312,15 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
 
         above: list[str] = []
         j = i - 1
+        while j >= 0 and rows[j].y == row.y:
+            j -= 1  # the other half of a side-by-side row
         while j >= 0 and not has_values[j] and len(above) < 3 and rows[i].y - rows[j].y < 40:
             t = col_text(rows[j])
             if t:
                 above.insert(0, t)
             j -= 1
-        below = col_text(rows[i + 1]) if i + 1 < len(rows) and not has_values[i + 1] and rows[i + 1].y - rows[i].y < 13 else ""
+        nxt = next((k for k in range(i + 1, min(len(rows), i + 4)) if rows[k].y > row.y), None)
+        below = col_text(rows[nxt]) if nxt is not None and not has_values[nxt] and rows[nxt].y - rows[i].y < 13 else ""
 
         # A short continuation line right below belongs to this label ("Total energy consumed from" /
         # "renewable sources (A+B+C)"), so match on the joined text first.
@@ -226,8 +333,14 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
         if metric is None and below and (not own or _continuation(below)):
             label_text = " ".join(([own] if own else above[-1:]) + [below]).strip()
             metric = match_metric(label_text, page.text)
+        intensity = False
         if metric is None:
-            continue
+            # A ratio the report prints itself ("... per rupee of turnover") is kept as a reported intensity.
+            label_text = " ".join(x for x in [*above, own, below] if x).strip() if (not own or _continuation(own, " ".join(above))) else f"{own} {below}".strip()
+            metric = match_intensity(label_text)
+            if metric is None:
+                continue
+            intensity = True
         mdef = METRICS[metric]
         # Ratios hide in unit cells and wrapped continuations ("… (MnT)/ | Revenue from operations"),
         # so also read the label lines below this row, up to the start of the next label.
@@ -240,7 +353,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
                 break
             trailing.append(t)
         context = " ".join([" ".join(c.text for c in units), below, *trailing])
-        if mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)) and metric != "energy_renewable_pct":
+        if not intensity and mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)) and metric != "energy_renewable_pct":
             if not re.search(r"break-?up", own + label_text, re.I):
                 continue
 
@@ -251,24 +364,39 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
         for k in range(i - 1, max(-1, i - 31), -1):
             if row.y - rows[k].y > 380:
                 break
-            cols = _header_columns(rows[k], doc_year)
+            cols, top = _header_at(rows, k, doc_year)
             # Side-by-side tables share rows: only use period headers that sit above these values.
             lo, hi = values[0].x0 - 70, values[-1].x1 + 70
             cols = [c for c in cols if lo <= c.xc <= hi]
             if cols and len(cols) >= min(2, len(values)):
-                header, header_idx = cols, k
-                for kk in range(k, max(-1, k - 4), -1):
+                header, header_idx = cols, top
+                for kk in range(k, max(-1, top - 4), -1):
                     if (b := _boundary_cols(rows[kk])):
                         bcols = b
                         break
                 break
         # Same-row headers are rare but appear in charts ("2023 1,234"): ignore them.
+        carried = False
+        if not header and prev is not None and i < first_header:
+            lo, hi = values[0].x0 - 70, values[-1].x1 + 70
+            cols = [c for c in prev.cols if lo <= c.xc <= hi]
+            xs = sorted(c.xc for c in cols)
+            tol = max(25.0, min((b - a for a, b in zip(xs, xs[1:])), default=80.0) * 0.6)
+            nums = [c for c in values if not is_null_token(c.text) and not c.text.strip().endswith("%")]
+            # Every number must sit under one of the carried columns, or this is some other block of figures.
+            if cols and nums and all(min(abs(h.xc - c.xc) for h in cols) <= tol for c in nums):
+                header, bcols, carried = cols, prev.bcols, True
 
         # Unit: own row, label, then captions between the header and this row.
         unit: UnitMatch | None = None
         unit_src = None
-        family = mdef.family
-        for text in [" ".join(c.text for c in units), label_text, below]:
+        family = mdef.of if intensity else mdef.family
+        if intensity:
+            unit = ratio_unit(" ".join(c.text for c in units), " ".join([label_text, *trailing]), family)
+            if unit is None:
+                continue  # numerator or rupee denominator not stated: never guess a ratio
+            unit_src = None
+        for text in ([] if intensity else [" ".join(c.text for c in units), label_text, below]):
             if text and (u := match_unit(text, family)):
                 unit, unit_src = u, text
                 break
@@ -278,8 +406,13 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
                 if (u := match_unit(rows[k].text, family)):
                     unit, unit_src = u, rows[k].text
                     break
+        if unit is None and carried and not intensity and (u := match_unit(prev.caption, family)):
+            unit, unit_src = u, prev.caption
         notes: list[str] = []
         conf = 0.82
+        if carried:
+            notes.append(f"Column headings are on page {prev.page}; this table continues from there.")
+            conf -= 0.1
         if unit is None:
             if family == "pct":
                 unit = UnitMatch(1.0, "%", "%")
@@ -289,7 +422,10 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None)
                 unit = UnitMatch(1.0, mdef.unit, f"assumed {mdef.unit}")
                 notes.append(f"Unit not stated near the row; assumed {mdef.unit}.")
                 conf -= 0.25
-        scale = scale_words(unit_src) if unit_src and unit.factor == 1.0 else 1.0
+        # "in lakh kilolitres", "'000 GJ": a scale word next to the unit multiplies every value in the row.
+        scale, scale_name = scale_label(unit_src) if unit_src and unit.label not in SCALED_LABELS else (1.0, None)
+        if scale_name:
+            notes.append(f"Values are stated in {scale_name} {unit.label}; multiplied by {scale:,.0f}.")
 
         numeric_vals = [c for c in values if not c.text.strip().endswith("%") or family == "pct"]
         if not numeric_vals:

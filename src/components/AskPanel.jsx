@@ -48,7 +48,7 @@ export default function AskPanel({ company, reportId = null }) {
                   {m.a.sources?.length > 0 && (
                     <div className="ask-src">
                       <span className="muted">{m.a.mode === 'extractive' ? 'Most relevant passages' : 'Sources'}</span>
-                      {m.a.sources.slice(0, m.a.mode === 'extractive' ? 4 : 6).map((s) => (
+                      {(m.a.mode === 'extractive' ? m.a.sources.slice(0, 4) : m.a.sources).map((s) => (
                         <div key={s.chunk_id}>
                           <span className="row" style={{ gap: 6 }}>
                             <span className="muted">[{s.n}]</span>

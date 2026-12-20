@@ -23,6 +23,11 @@ const ROWS = [
   { label: 'Water withdrawn', keys: ['water_withdrawal'] },
   { label: 'Water consumed', keys: ['water_consumption'] },
   { label: 'Waste generated', keys: ['waste_generated'] },
+  { group: 'Intensity per revenue, as reported', optional: true },
+  { label: 'Scope 1 + 2 per ₹ crore', keys: ['intensity_ghg_revenue'], optional: true },
+  { label: 'Energy per ₹ crore', keys: ['intensity_energy_revenue'], optional: true },
+  { label: 'Water per ₹ crore', keys: ['intensity_water_revenue'], optional: true },
+  { label: 'Waste per ₹ crore', keys: ['intensity_waste_revenue'], optional: true },
 ];
 const SCOPE2_NOTE = { ghg_scope2_market: 'market-based', ghg_scope2_location: 'location-based' };
 
@@ -92,6 +97,8 @@ export default function Company() {
   const shown = showReviewed ? flags : open;
   const prev = latest ? latest - 1 : null;
   const hasPrev = latest && ROWS.some((r) => r.keys && pick(byKey, r.keys, prev));
+  // Intensity rows appear only for companies whose reports print them (BRSR Core).
+  const hasIntensity = ROWS.some((r) => r.optional && r.keys && (pick(byKey, r.keys, latest) || pick(byKey, r.keys, prev)));
 
   return (
     <div className="content">
@@ -146,7 +153,7 @@ export default function Company() {
                   </tr>
                 </thead>
                 <tbody>
-                  {ROWS.map((r, i) => {
+                  {ROWS.filter((r) => !r.optional || hasIntensity).map((r, i) => {
                     if (r.group) return <tr key={i} className="group"><td colSpan={hasPrev ? 5 : 3}>{r.group}</td></tr>;
                     const now = pick(byKey, r.keys, latest);
                     const before = hasPrev ? pick(byKey, r.keys, prev) : null;

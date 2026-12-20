@@ -12,7 +12,21 @@ UA = "Mozilla/5.0 (compatible; GreenOrbBot/4.0; +https://github.com/Prawag/green
 
 
 class FetchError(RuntimeError):
-    pass
+    """A download that did not produce a PDF. `transient` failures (a busy or unreachable host) are
+    worth another attempt; the rest are final. `code` is the stable reason stored with the job."""
+
+    def __init__(self, message: str, *, code: str = "fetch_blocked", transient: bool = False):
+        super().__init__(message)
+        self.code = code
+        self.transient = transient
+
+
+TRANSIENT_STATUS = {408, 425, 429}
+
+
+def http_error(status: int) -> FetchError:
+    transient = status in TRANSIENT_STATUS or status >= 500
+    return FetchError(f"Download failed: HTTP {status}.", code="fetch_transient" if transient else "fetch_http", transient=transient)
 
 
 def assert_public(url: str) -> None:
@@ -24,7 +38,7 @@ def assert_public(url: str) -> None:
     try:
         infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
-        raise FetchError(f"Could not resolve {u.hostname}.") from exc
+        raise FetchError(f"Could not resolve {u.hostname}.", code="fetch_transient", transient=True) from exc
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
@@ -40,19 +54,19 @@ def _get(client: httpx.Client, url: str, max_bytes: int, info: dict | None = Non
                 url = urljoin(url, r.headers.get("location", ""))
                 continue
             if r.status_code >= 400:
-                raise FetchError(f"Download failed: HTTP {r.status_code}.")
+                raise http_error(r.status_code)
             declared = int(r.headers.get("content-length") or 0)
             if declared > max_bytes:
-                raise FetchError(f"File is larger than the {max_bytes // 1_048_576} MB limit.")
+                raise FetchError(f"File is larger than the {max_bytes // 1_048_576} MB limit.", code="too_large")
             buf = bytearray()
             for chunk in r.iter_bytes():
                 buf.extend(chunk)
                 if len(buf) > max_bytes:
-                    raise FetchError(f"File is larger than the {max_bytes // 1_048_576} MB limit.")
+                    raise FetchError(f"File is larger than the {max_bytes // 1_048_576} MB limit.", code="too_large")
             if info is not None:
                 info["headers"] = dict(r.headers)
             return bytes(buf), r.headers.get("content-type", ""), str(r.url)
-    raise FetchError("Too many redirects.")
+    raise FetchError("Too many redirects.", code="fetch_http")
 
 
 _REPORT_WORDS = re.compile(r"sustainab|esg|brsr|business.responsibility|responsib|climate|impact|environment|annual|integrated|csr", re.I)
@@ -68,7 +82,7 @@ def fetch_pdf(url: str, *, max_mb: int = 80, timeout_s: int = 90, info: dict | N
         if b"%PDF-" in data[:1024]:
             return data, final
         if "html" not in ctype.lower() and b"<html" not in data[:2048].lower():
-            raise FetchError("The URL did not return a PDF.")
+            raise FetchError("The URL did not return a PDF.", code="not_pdf")
         html = data.decode("utf-8", errors="ignore")
         links = []
         for m in re.finditer(r"""href\s*=\s*["']([^"']+?\.pdf(?:\?[^"']*)?)["'][^>]*>(.*?)</a>""", html, re.I | re.S):
@@ -77,8 +91,8 @@ def fetch_pdf(url: str, *, max_mb: int = 80, timeout_s: int = 90, info: dict | N
             links.append((score, urljoin(final, href)))
         links.sort(reverse=True)
         if not links or links[0][0] == 0:
-            raise FetchError("The URL is a web page without a sustainability-report PDF link. Paste the PDF link directly.")
+            raise FetchError("The URL is a web page without a sustainability-report PDF link. Paste the PDF link directly.", code="not_pdf")
         data, _, final2 = _get(client, links[0][1], max_bytes, info)
         if b"%PDF-" not in data[:1024]:
-            raise FetchError("The linked file is not a PDF.")
+            raise FetchError("The linked file is not a PDF.", code="not_pdf")
         return data, final2

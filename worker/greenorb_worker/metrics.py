@@ -1,37 +1,32 @@
 """Metric catalogue and row-label recognition.
 
-Keep the keys in sync with Backend/src/metrics.js and the CHECK constraint on esg.metrics.
+The catalogue itself is metrics_catalog.json; see _load_catalogue().
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
 class MetricDef:
     key: str
     label: str
-    family: str      # ghg | energy | water | waste | pct
+    family: str      # ghg | energy | water | waste | pct | intensity
     unit: str
+    kind: str = "absolute"   # absolute | share | intensity | denominator
+    of: str | None = None    # for an intensity: the family of its numerator
 
 
-METRICS: dict[str, MetricDef] = {
-    m.key: m
-    for m in [
-        MetricDef("ghg_scope1", "Scope 1 emissions", "ghg", "tCO2e"),
-        MetricDef("ghg_scope2_location", "Scope 2 emissions (location-based)", "ghg", "tCO2e"),
-        MetricDef("ghg_scope2_market", "Scope 2 emissions (market-based)", "ghg", "tCO2e"),
-        MetricDef("ghg_scope2", "Scope 2 emissions", "ghg", "tCO2e"),
-        MetricDef("ghg_scope3", "Scope 3 emissions", "ghg", "tCO2e"),
-        MetricDef("ghg_scope12_total", "Scope 1 + 2 emissions (reported total)", "ghg", "tCO2e"),
-        MetricDef("energy_total", "Total energy consumption", "energy", "MWh"),
-        MetricDef("energy_renewable_pct", "Renewable energy share", "pct", "%"),
-        MetricDef("water_withdrawal", "Water withdrawal", "water", "m3"),
-        MetricDef("water_consumption", "Water consumption", "water", "m3"),
-        MetricDef("waste_generated", "Waste generated", "waste", "t"),
-    ]
-}
+def _load_catalogue() -> dict[str, MetricDef]:
+    """metrics_catalog.json is identical to Backend/src/metrics.catalog.json (tests compare the two)."""
+    raw = json.loads((Path(__file__).with_name("metrics_catalog.json")).read_text(encoding="utf-8"))
+    return {m["key"]: MetricDef(m["key"], m["label"], m["family"], m["unit"], m.get("kind", "absolute"), m.get("of")) for m in raw["metrics"]}
+
+
+METRICS: dict[str, MetricDef] = _load_catalogue()
 
 # Labels that describe ratios, targets, changes or sub-categories, never an absolute total.
 _NOT_ABSOLUTE = re.compile(
@@ -105,6 +100,35 @@ def match_metric(label: str, page_context: str = "") -> str | None:
         return "waste_generated"
     if _BRSR_WASTE_TOTAL.search(t) and re.search(r"waste\s+generated", page_context, re.I):
         return "waste_generated"
+    return None
+
+
+# ── Intensities the report prints itself (BRSR Core: "... per rupee of turnover") ─────────────────
+_PER_REVENUE = re.compile(r"(?:per|/)\s*(?:₹|rs\.?|inr|rupees?)?\s*(?:\w+\s+){0,2}?(?:of\s+)?(?:turnover|revenue)|per\s+rupee|/\s*(?:₹|rs\.?|inr)|intensity", re.I)
+# Other bases are different metrics and are not read as revenue intensity.
+_OTHER_BASIS = re.compile(r"purchasing\s+power|\bppp\b|physical\s+output|per\s+(?:employee|fte|tonne|ton|unit|mt|kg|sq)|/\s*(?:employee|fte|tonne|mt|unit)|optional|scope\s*3", re.I)
+_INTENSITY_OF = [
+    ("intensity_ghg_revenue", re.compile(r"scope\s*[-–]?\s*1.{0,30}scope\s*[-–]?\s*2|scope\s*1\s*(?:and|&|\+)\s*2|\bghg\b|emissions?\s+intensity|emission\s+intensity", re.I)),
+    ("intensity_energy_revenue", re.compile(r"\benergy\b", re.I)),
+    ("intensity_water_revenue", re.compile(r"\bwater\b", re.I)),
+    ("intensity_waste_revenue", re.compile(r"\bwaste\b", re.I)),
+]
+
+
+def match_intensity(label: str) -> str | None:
+    """Map a row label to a reported revenue-intensity metric, or None.
+
+    Only intensity per turnover or revenue is read ("Total Scope 1 and Scope 2 emissions per rupee of
+    turnover", "Energy intensity per rupee of turnover"). PPP-adjusted, physical-output, per-employee and
+    Scope 3 intensities are left out: they are different measures."""
+    t = re.sub(r"\s+", " ", label).strip()
+    if not t or len(t) > 400 or not _PER_REVENUE.search(t) or _OTHER_BASIS.search(t):
+        return None
+    if not re.search(r"turnover|revenue|rupee|₹|\brs\b|\binr\b", t, re.I):
+        return None
+    for key, pat in _INTENSITY_OF:
+        if pat.search(t):
+            return key
     return None
 
 
