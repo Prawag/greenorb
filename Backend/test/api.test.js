@@ -13,7 +13,7 @@ import { csvCell } from '../src/routes/companies.js';
 import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
-import { citedOnly } from '../src/services/ask.js';
+import { balance, citedOnly, retrieve, toOrQuery } from '../src/services/ask.js';
 import { benchmark, sectorKey } from '../src/services/benchmarks.js';
 import { planQuestion, structuredAnswer } from '../src/services/askPlan.js';
 import { verifyAnswer } from '../src/services/verify.js';
@@ -115,6 +115,22 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('ask retrieval', () => {
+  it('adds synonyms to the search terms', () => {
+    const q = toOrQuery('Who assured the GHG data and what is the net-zero target?').split(' | ');
+    expect(q).toEqual(expect.arrayContaining(['assurance', 'verified', 'greenhouse', 'emissions', 'goal', 'net', 'zero']));
+    expect(q).not.toContain('netzero');
+    expect(toOrQuery('the and of')).toBe('');
+  });
+  it('takes passages from each report in turn, years asked about first', () => {
+    const p = (id, report, fy, score) => ({ id, report_id: report, fiscal_year: fy, score });
+    const all = [p(1, 10, 2025, 9), p(2, 10, 2025, 8), p(3, 10, 2025, 7), p(4, 11, 2024, 6), p(5, 12, 2023, 5), p(6, 11, 2024, 4)];
+    expect(balance(all, 4).map((x) => x.id)).toEqual([1, 4, 5, 2]);
+    expect(balance(all, 3, [2023]).map((x) => x.id)).toEqual([5, 1, 4]);
+    expect(balance([], 8)).toEqual([]);
   });
 });
 
@@ -529,6 +545,24 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(fy.body).toMatchObject({ n: 4, insufficient: true });
     expect((await request(app).get('/api/benchmarks?sector=Nowhere&metric=ghg_scope1')).body).toMatchObject({ n: 0, insufficient: true });
     expect((await request(app).get('/api/benchmarks?sector=Cement&metric=bogus')).status).toBe(400);
+  });
+
+  it('retrieves passages from every year a question spans', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('multi-year-co', 'Multi Year Co') RETURNING id`);
+    const ids = {};
+    for (const fy of [2023, 2024, 2025]) {
+      const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', $2) RETURNING id`, [c.id, fy]);
+      ids[fy] = r.id;
+      // The newest report repeats the topic far more often, so plain ranking would return only its passages.
+      for (let i = 0; i < (fy === 2025 ? 12 : 1); i += 1) {
+        await db.query(`INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES ($1, $2, $3, 0, $4)`,
+          [r.id, c.id, 10 + i, `Independent assurance of greenhouse gas emissions for FY${fy} was ${'provided by the assurance provider '.repeat(fy === 2025 ? 4 : 1)}under ISAE 3000, passage ${i}.`]);
+      }
+    }
+    const got = await retrieve(db, { companyId: c.id, question: 'Who verified the GHG data in each year?', limit: 6 });
+    expect(new Set(got.map((p) => p.report_id))).toEqual(new Set(Object.values(ids)));
+    const first = await retrieve(db, { companyId: c.id, question: 'Who verified the GHG data?', limit: 3, years: [2023] });
+    expect(first[0].report_id).toBe(ids[2023]);
   });
 
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
