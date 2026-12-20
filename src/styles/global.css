@@ -605,3 +605,13 @@ p { max-width: 72ch; }
 .peer { display: inline-grid; gap: 3px; min-width: 120px; }
 .peer-track { position: relative; height: 4px; border-radius: 2px; background: var(--line-2); }
 .peer-track i { position: absolute; top: -3px; width: 2px; height: 10px; margin-left: -1px; background: var(--lime); border-radius: 1px; }
+
+/* Overview: the map's places as a table, in place of the two charts */
+.home-bottom.home-table { grid-template-columns: minmax(0, 1fr); }
+.home-bottom.home-table > :first-child { display: block; }
+.place-table-scroll { max-height: 260px; overflow-y: auto; }
+.place-table thead th { position: sticky; top: 0; background: var(--glass-strong); z-index: 1; }
+.table tr.selected td { background: var(--lime-tint); }
+.row-btn { all: unset; cursor: pointer; color: var(--ink); font-weight: 600; }
+.row-btn:hover { color: var(--lime); }
+.row-btn:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; border-radius: 3px; }

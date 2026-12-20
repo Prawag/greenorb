@@ -15,6 +15,9 @@ export function placeStyle(p, layer, maxTotal) {
     const c = p.assuredPct == null ? C.white : p.assuredPct >= 50 ? C.lime : p.assuredPct > 0 ? C.amber : C.red;
     return { color: c, value: `${p.assured || 0} of ${p.count} assured` };
   }
-  const rel = maxTotal ? Math.log10(1 + p.total) / Math.log10(1 + maxTotal) : 0;
-  return { color: C.white, value: `${fmtCompact(p.total)} t`, size: 8 + rel * 10 };
+  // Marker size follows the chosen measure (Scope 1 + 2 by default); a place with no such figure stays small and says so.
+  const v = p.measure === undefined ? p.total : p.measure;
+  if (v == null) return { color: C.white, value: 'no figure', size: 6 };
+  const rel = maxTotal ? Math.log10(1 + v) / Math.log10(1 + maxTotal) : 0;
+  return { color: C.white, value: `${fmtCompact(v)} ${p.measureUnit || 't'}`, size: 8 + rel * 10 };
 }

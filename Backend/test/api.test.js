@@ -18,6 +18,7 @@ import { benchmark, sectorKey } from '../src/services/benchmarks.js';
 import { planQuestion, structuredAnswer } from '../src/services/askPlan.js';
 import { checkCompanyCitations, comparisonAnswer } from '../src/services/askCompare.js';
 import { verifyAnswer } from '../src/services/verify.js';
+import { aggregateRegions } from '../src/services/regions.js';
 import { buildCoverage, integrityChecks } from '../src/services/coverage.js';
 import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
@@ -243,6 +244,19 @@ describe('coverage and integrity checks', () => {
     expect(checks.map((c) => [c.code, c.metric, c.fiscal_year])).toEqual([
       ['scope_sum', 'ghg_scope12_total', 2025], ['scale_jump', 'water_withdrawal', 2025], ['boundary_switch', 'energy_total', 2025], ['restatement', 'ghg_scope3', 2023]]);
     expect(integrityChecks(new Map([['ghg_scope1', [pub('ghg_scope1', 2024, 100), pub('ghg_scope1', 2025, 140)]]]))).toEqual([]);
+  });
+});
+
+describe('map regions', () => {
+  const p = (country, state, s1, s2, extra = {}) => ({ country, hq_state: state, scope1: s1, scope2: s2, lat: 10, lng: 20, open_flags: 1, ...extra });
+  it('sums emissions, gives a median only for five or more, and leaves country-only companies out of states', () => {
+    const pts = [p('India', 'Maharashtra', 100, 50), p('India', 'Maharashtra', 300, null, { assurance_level: 'limited' }), p('India', null, 1000, 0), p('Japan', null, null, null)];
+    const byCountry = aggregateRegions(pts);
+    expect(byCountry[0]).toMatchObject({ region: 'India', companies: 3, with_figure: 3, sum: 1450, median: null, assured_pct: 33, open_flags: 3 });
+    expect(byCountry[1]).toMatchObject({ region: 'Japan', companies: 1, with_figure: 0, sum: null });
+    expect(aggregateRegions(pts, { by: 'state' })).toEqual([expect.objectContaining({ region: 'Maharashtra', country: 'India', companies: 2, sum: 450 })]);
+    const five = Array.from({ length: 5 }, (_, i) => p('India', 'Gujarat', 0, 0, { intensity_ghg: (i + 1) * 10 }));
+    expect(aggregateRegions(five, { by: 'state', measure: 'intensity' })[0]).toMatchObject({ median: 30, sum: null });
   });
 });
 
@@ -628,6 +642,14 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(metals.body.points.every((p) => /metals/i.test(p.sector))).toBe(true);
     expect((await request(app).get('/api/globe?sector=No%20Such%20Sector')).body.points).toEqual([]);
     expect(metals.body.points[0]).toHaveProperty('assurance_level');
+    expect(metals.body.years).toContain(2025);
+    const y2025 = await request(app).get('/api/globe?fy=2025');
+    expect(y2025.body.fiscal_year).toBe(2025);
+    expect(y2025.body.points.find((p) => p.slug === 'city-co')).toMatchObject({ scope1: 5000, latest_year: 2025 });
+    expect((await request(app).get('/api/globe?fy=1999')).body.points).toEqual([]);
+    const regions = await request(app).get('/api/globe/regions?by=state&measure=scope1&sector=metals%20and%20mining');
+    expect(regions.body.regions).toEqual([expect.objectContaining({ region: 'Jharkhand', country: 'India', companies: 1, sum: 5000, median: null })]);
+    expect((await request(app).get('/api/globe/regions?measure=bogus')).status).toBe(400);
     const list = await request(app).get('/api/companies?city=Jamshedpur');
     expect(list.body.data.map((x) => x.slug)).toEqual(['city-co']);
     expect((await request(app).get('/api/companies/city-co')).body.company.hq_source.page).toBe(3);
