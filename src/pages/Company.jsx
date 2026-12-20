@@ -146,9 +146,9 @@ export default function Company() {
             <thead><tr><th>Report</th><th>Year</th><th>Status</th><th>Assurance</th><th className="num">Figures</th><th className="num">Open flags</th><th>Added</th></tr></thead>
             <tbody>
               {reports.map((r) => (
-                <tr key={r.id} className="link" onClick={() => navigate(`/reports/${r.id}`)}>
+                <tr key={r.id} className="link" onClick={(e) => { if (!e.target.closest('a')) navigate(`/reports/${r.id}`); }}>
                   <td>
-                    <div className="name">{r.title || r.file_name || `Report ${r.id}`}</div>
+                    <Link className="name" to={`/reports/${r.id}`}>{r.title || r.file_name || `Report ${r.id}`}</Link>
                     <div className="sub">{{ legacy: 'Imported from v3', url: 'From a link', local: 'Local file', upload: 'Uploaded file' }[r.source_type] || r.source_type}{r.page_count ? `, ${r.page_count} pages` : ''}</div>
                   </td>
                   <td className="nowrap">{r.fiscal_year ? `FY${r.fiscal_year}` : '–'}</td>

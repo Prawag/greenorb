@@ -119,6 +119,7 @@ export function Frame({ children }) {
   ];
   return (
     <CrumbCtx.Provider value={{ set: setCrumbs }}>
+      <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
       <div className={`app${isHome ? ' home' : ''}`}>
         <div className="backdrop" aria-hidden />
         <header className="topbar">
@@ -139,7 +140,7 @@ export function Frame({ children }) {
             </NavLink>
           ))}
         </nav>
-        <main className="main">
+        <main className="main" id="main" tabIndex={-1}>
           {!isHome && crumbs.length > 1 && (
             <div className="content">
               <nav className="crumbs" aria-label="Breadcrumb">

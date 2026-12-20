@@ -24,7 +24,7 @@
   --ink: #f1f5ee;
   --text: #c9d2c9;
   --muted: #8f9b91;
-  --faint: #67736a;
+  --faint: #838f85; /* 4.9:1 on cards, 5.4:1 on panels: secondary text and table heads stay readable (WCAG AA) */
 
   --lime: #c6f36b;
   --lime-hover: #d4f78a;
@@ -79,6 +79,9 @@ p { max-width: 72ch; }
 .nowrap { white-space: nowrap; }
 .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .strong { color: var(--ink); font-weight: 600; }
+.skip-link { position: fixed; left: 12px; top: -60px; z-index: 100; padding: 10px 16px; border-radius: 999px; background: var(--lime); color: var(--lime-ink); font-weight: 700; transition: top .15s var(--ease); }
+.skip-link:focus { top: 12px; text-decoration: none; }
+.main:focus { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .logo { display: block; color: var(--ink); }
 
