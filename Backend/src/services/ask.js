@@ -1,5 +1,7 @@
 import { METRIC_LABELS } from '../metrics.js';
 import { PUBLIC_SERIES_SQL } from '../publicMetrics.js';
+import { planQuestion, structuredAnswer } from './askPlan.js';
+import { verifyAnswer } from './verify.js';
 
 const STOP = new Set(
   `a an and are as at be by did do does for from has have how in is it its of on or that the their this to was were what when where which who why will with
@@ -107,6 +109,13 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
   const facts = await db.query(`${PUBLIC_SERIES_SQL} LIMIT 120`, [company.id]);
   facts.sort((a, b) => b.fiscal_year - a.fiscal_year || a.metric.localeCompare(b.metric));
 
+  // Figure questions are answered from the sourced series: no LLM, every number already has its page.
+  const plan = planQuestion(question);
+  if (plan.intent !== 'narrative' && !reportId) {
+    const direct = structuredAnswer(plan, facts, reportById);
+    if (direct) return { ...direct, mode: 'structured', plan, claims: direct.answer.split('\n').map((text) => ({ text, verified: true, reason: null })) };
+  }
+
   const sources = passages.map((p, i) => ({
     n: i + 1,
     chunk_id: p.id,
@@ -122,6 +131,8 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
       answer: `GreenOrb has no processed report text for ${company.name} yet. Ingest a sustainability report first.`,
       mode: 'empty',
       sources: [],
+      claims: [],
+      missing: [{ what: 'Report text', why: 'No report has been read for this company.' }],
     };
   }
 
@@ -132,6 +143,8 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
         'Set GROQ_API_KEY (or GEMINI_API_KEY / OLLAMA_BASE_URL) on the API to get written answers.',
       mode: 'extractive',
       sources,
+      claims: [],
+      missing: [],
     };
   }
 
@@ -154,6 +167,20 @@ export async function answerQuestion({ db, llm, useVector }, { company, question
   const user = `Extracted metrics (primary values):\n${factLines || '(none)'}\n\nReport passages:\n${context || '(none)'}\n\nQuestion: ${question}`;
 
   const out = await llm.chat({ system, user, maxTokens: 700, temperature: 0.1 });
-  const cited = citedOnly(out.text.trim(), sources);
-  return { answer: cited.answer, mode: 'generative', provider: out.provider, model: out.model, latency_ms: out.latencyMs, sources: cited.sources };
+  // Check the answer against the full passages it cites, drop what has no figure behind it, then keep only the cited passages.
+  const full = new Map(passages.map((p, i) => [i + 1, p.content]));
+  const checked = verifyAnswer(out.text.trim(), sources.map((s) => ({ ...s, text: full.get(s.n) })), facts.map((f) => f.value).filter((v) => v != null));
+  const cited = citedOnly(checked.answer, sources);
+  const renumber = new Map(cited.sources.map((s) => [s.chunk_id, s.n]));
+  const chunkOf = new Map(sources.map((s) => [s.n, s.chunk_id]));
+  const claims = checked.claims.map((c) => ({ ...c, citations: c.citations.map((x) => ({ ...x, n: renumber.get(chunkOf.get(x.n)) ?? null })) }));
+  const missing = [];
+  if (checked.removed) missing.push({ what: `${checked.removed} statement${checked.removed === 1 ? '' : 's'} removed`, why: 'A figure in it is not printed in the cited passages.' });
+  if (/\b(?:not|no|cannot|unable|isn[’']t|aren[’']t|doesn[’']t|does not)\b[^.]{0,60}\b(?:state[ds]?|mention\w*|provid\w*|disclos\w*|found|available|in the (?:material|passages|reports?))/i.test(checked.answer)) {
+    missing.push({ what: 'Part of the question', why: 'The retrieved report passages do not cover it.' });
+  }
+  return {
+    answer: cited.answer || 'The retrieved passages do not support a verified answer. Open the sources below, or ask about a specific figure.',
+    mode: 'generative', provider: out.provider, model: out.model, latency_ms: out.latencyMs, sources: cited.answer ? cited.sources : sources.slice(0, 4), claims, missing, plan,
+  };
 }

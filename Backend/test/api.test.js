@@ -15,6 +15,8 @@ import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
 import { citedOnly } from '../src/services/ask.js';
 import { benchmark, sectorKey } from '../src/services/benchmarks.js';
+import { planQuestion, structuredAnswer } from '../src/services/askPlan.js';
+import { verifyAnswer } from '../src/services/verify.js';
 import { buildCoverage, integrityChecks } from '../src/services/coverage.js';
 import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
@@ -113,6 +115,42 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('ask planning and verification', () => {
+  it('reads metrics, years and intent from a question', () => {
+    expect(planQuestion('What were Scope 1 and Scope 2 emissions in FY2023-24?')).toMatchObject({ years: [2024], intent: 'value' });
+    expect(planQuestion('What were Scope 1 and Scope 2 emissions in FY2023-24?').metrics).toEqual(expect.arrayContaining(['ghg_scope1', 'ghg_scope2', 'ghg_scope12_total']));
+    expect(planQuestion('How has water consumption changed since 2021?')).toMatchObject({ metrics: ['water_consumption', 'water_withdrawal'], years: [2021], intent: 'trend' });
+    expect(planQuestion('How much renewable energy is used?').metrics).toEqual(['energy_renewable_pct']);
+    expect(planQuestion('What climate targets are set?').intent).toBe('narrative');
+    expect(planQuestion('Who assured the emissions data?').intent).toBe('narrative');
+    expect(planQuestion('Why did Scope 1 rise?').intent).toBe('narrative');
+    expect(planQuestion('Revenue in FY25 and FY 24').years).toEqual([2024, 2025]);
+  });
+  const fact = (metric, fy, value, page = 12, extra = {}) => ({ id: fy, metric, fiscal_year: fy, value, unit: 'tCO2e', boundary: null, report_id: 7, page, quote: `q${fy}`, ...extra });
+  it('builds a figure answer with sources, changes and what is missing', () => {
+    const facts = [fact('ghg_scope1', 2023, 1000), fact('ghg_scope1', 2024, 1100), fact('ghg_scope1', 2025, 990, 14)];
+    const a = structuredAnswer(planQuestion('How have scope 1 and scope 3 emissions changed?'), facts);
+    expect(a.answer).toBe('Scope 1 emissions: FY2025 990 tCO2e (-10% on FY2024) [1]; FY2024 1,100 tCO2e (+10% on FY2023) [2]; FY2023 1,000 tCO2e [2]. Compound change FY2023 to FY2025: -0.5% a year.');
+    expect(a.sources.map((s) => [s.n, s.page])).toEqual([[1, 14], [2, 12]]);
+    expect(a.missing).toEqual([{ what: 'Scope 3 emissions', why: expect.any(String) }]);
+    const year = structuredAnswer(planQuestion('Scope 1 emissions in FY2024 and FY2020?'), facts);
+    expect(year.figures.map((f) => f.fiscal_year)).toEqual([2024]);
+    expect(year.missing[0].what).toBe('Scope 1 emissions, FY2020');
+    expect(structuredAnswer(planQuestion('Total waste?'), facts)).toBeNull();
+  });
+  it('removes statements whose figures are not in the cited passages', () => {
+    const sources = [{ n: 1, report_id: 7, page: 17, text: 'Total Scope 1 emissions were 8,56,434 tCO2e in FY 2023-24, down from 9,01,200.' },
+      { n: 2, report_id: 7, page: 30, text: 'We aim for net zero by 2040 and have 3 solar plants of 45.5 MW.' }];
+    const v = verifyAnswer('Scope 1 was 856,434 tCO2e in FY2024 [1]. It fell from 950,000 tCO2e [1]. Net zero is targeted for 2040, with 45.5 MW of solar at 3 plants [2]. Energy use was 12,000 MWh.', sources, [12000]);
+    expect(v.claims.map((c) => c.verified)).toEqual([true, false, true, true]);
+    expect(v.claims[1]).toMatchObject({ reason: 'figure_not_in_sources', unverified_figures: ['950,000'] });
+    expect(v.removed).toBe(1);
+    expect(v.answer).not.toContain('950,000');
+    expect(verifyAnswer('The reports do not state this.', sources).claims[0].verified).toBe(true);
+    expect(verifyAnswer('Emissions were 77,000 tCO2e.', sources).answer).toBe('');
   });
 });
 
@@ -336,12 +374,25 @@ describe.skipIf(!url)('API (Postgres)', () => {
     expect((await request(app).get('/api/flags')).body.total).toBe(0);
   });
 
-  it('answers questions with cited passages', async () => {
-    const r = await request(app).post('/api/ask').send({ company: companySlug, question: 'What were scope 1 emissions?' });
+  it('answers narrative questions with cited, verified passages', async () => {
+    const r = await request(app).post('/api/ask').send({ company: companySlug, question: 'Why did emissions from fuel change and what explains it?' });
     expect(r.status).toBe(200);
     expect(r.body.mode).toBe('generative');
     expect(r.body.sources[0].page).toBe(17);
+    expect(r.body.claims[0]).toMatchObject({ verified: true, citations: [{ n: 1, page: 17 }] });
     expect(llmCalls).toBe(1);
+  });
+
+  it('answers figure questions from the sourced series without calling the LLM', async () => {
+    const before = llmCalls;
+    const r = await request(app).post('/api/ask').send({ company: companySlug, question: 'What were scope 1 emissions?' });
+    expect(r.body.mode).toBe('structured');
+    expect(llmCalls).toBe(before);
+    expect(r.body.figures[0]).toMatchObject({ metric: 'ghg_scope1', unit: 'tCO2e' });
+    expect(r.body.answer).toMatch(/^Scope 1 emissions: FY\d{4} [\d,.]+ tCO2e \[1\]/);
+    expect(r.body.sources[0]).toMatchObject({ n: 1, page: r.body.figures[0].source.page });
+    const none = await request(app).post('/api/ask').send({ company: companySlug, question: 'How much waste was generated in FY2019?' });
+    expect(none.body.mode).not.toBe('structured'); // no sourced waste figure: falls back to the passages
   });
 
   it('treats hostile input as data', async () => {
@@ -522,7 +573,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const { answerQuestion } = await import('../src/services/ask.js');
     let prompt = '';
     const llm = { configured: true, embeddingsProvider: 'none', chat: async ({ user }) => { prompt = user; return { text: 'ok', provider: 'test', model: 'm', latencyMs: 1 }; } };
-    await answerQuestion({ db, llm, useVector: false }, { company: { id: c.id, name: 'One Rule Co' }, question: 'What were scope 1 emissions?' });
+    await answerQuestion({ db, llm, useVector: false }, { company: { id: c.id, name: 'One Rule Co' }, question: 'Why did scope 1 emissions change?' });
     expect(prompt).toContain('51,234');
     expect(prompt).not.toContain('777,777');
     expect(prompt).not.toContain('FY2035');
