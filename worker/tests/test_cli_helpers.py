@@ -60,3 +60,15 @@ def test_short_real_company_names_are_kept():
     assert company_from_filename("d.r._horton_sustainability_report_2023")[0] == "D.R. Horton"
     assert plausible_company("3M") and plausible_company("A2A S.P.A") and plausible_company("77 Bank Group")
     assert not plausible_company("2024-santanderus") and not plausible_company("X")
+
+
+def test_landing_page_links_prefer_the_report_year():
+    from greenorb_worker.fetch import link_score
+    this = link_score("/files/BRSR_FY_2024-25.pdf", "Business Responsibility and Sustainability Report", 2025)
+    last = link_score("/files/BRSR_FY_2023-24.pdf", "Business Responsibility and Sustainability Report", 2025)
+    old = link_score("/files/brsr-2019-20.pdf", "Business Responsibility and Sustainability Report", 2025)
+    assert this > last > old
+    assert link_score("/sustainability-report-fy25.pdf", "Sustainability report", 2025) > link_score("/sustainability-report-fy22.pdf", "Sustainability report", 2025)
+    assert link_score("/ar/annual-report-2025.pdf", "Annual report", 2025) > link_score("/ar/annual-report-2021.pdf", "Annual report", 2025)
+    assert link_score("/files/BRSR_FY_2023-24.pdf", "BRSR") == link_score("/files/BRSR_FY_2024-25.pdf", "BRSR")   # no hint: no preference
+    assert link_score("/terms.pdf", "Terms of use", 2025) == 0

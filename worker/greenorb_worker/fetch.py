@@ -72,7 +72,23 @@ def _get(client: httpx.Client, url: str, max_bytes: int, info: dict | None = Non
 _REPORT_WORDS = re.compile(r"sustainab|esg|brsr|business.responsibility|responsib|climate|impact|environment|annual|integrated|csr", re.I)
 
 
-def fetch_pdf(url: str, *, max_mb: int = 80, timeout_s: int = 90, info: dict | None = None) -> tuple[bytes, str]:
+def link_score(href: str, text: str, year_hint: int | None = None) -> int:
+    """How report-like a PDF link on a landing page is. With a year hint, a link for that fiscal year
+    ("2024-25", "FY25", "2025") is preferred and a link that names only other years is marked down."""
+    blob = f"{href} {text}"
+    score = len(_REPORT_WORDS.findall(blob)) + (2 if re.search(r"20[2-3]\d", blob) else 0)
+    if year_hint:
+        yy, prev = year_hint % 100, (year_hint - 1) % 100
+        wanted = re.compile(rf"{year_hint - 1}\s*[-_/–]\s*(?:20)?{yy:02d}|fy\s*[-_']?\s*(?:20)?{yy:02d}(?!\d)|(?<!\d){prev:02d}\s*[-_/–]\s*{yy:02d}(?!\d)|(?<![\d-]){year_hint}(?![\d-])", re.I)
+        years = {int(y) for y in re.findall(r"(?<!\d)(20[12]\d)(?!\d)", blob)}
+        if wanted.search(blob):
+            score += 4
+        elif years and year_hint not in years and year_hint - 1 not in years:
+            score -= 3
+    return score
+
+
+def fetch_pdf(url: str, *, max_mb: int = 80, timeout_s: int = 90, info: dict | None = None, year_hint: int | None = None) -> tuple[bytes, str]:
     """Return (pdf bytes, final url). If the URL is an HTML page, follow its most report-like PDF link.
 
     Pass `info={}` to receive the delivering response's headers in `info["headers"]` (provenance)."""
@@ -87,10 +103,9 @@ def fetch_pdf(url: str, *, max_mb: int = 80, timeout_s: int = 90, info: dict | N
         links = []
         for m in re.finditer(r"""href\s*=\s*["']([^"']+?\.pdf(?:\?[^"']*)?)["'][^>]*>(.*?)</a>""", html, re.I | re.S):
             href, text = m.group(1), re.sub(r"<[^>]+>", " ", m.group(2))
-            score = len(_REPORT_WORDS.findall(href + " " + text)) + (2 if re.search(r"20[2-3]\d", href + text) else 0)
-            links.append((score, urljoin(final, href)))
+            links.append((link_score(href, text, year_hint), urljoin(final, href)))
         links.sort(reverse=True)
-        if not links or links[0][0] == 0:
+        if not links or links[0][0] <= 0:
             raise FetchError("The URL is a web page without a sustainability-report PDF link. Paste the PDF link directly.", code="not_pdf")
         data, _, final2 = _get(client, links[0][1], max_bytes, info)
         if b"%PDF-" not in data[:1024]:

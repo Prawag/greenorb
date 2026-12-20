@@ -258,7 +258,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             progress("fetch", f"Downloading {report['source_url']}", 8)
             try:
                 data, final_url = fetch_pdf(report["source_url"], max_mb=settings.max_download_mb, timeout_s=settings.download_timeout_s,
-                                            info=fetch_info)
+                                            info=fetch_info, year_hint=report.get("fiscal_year"))
             except FetchError as exc:
                 # A busy or unreachable site is retried with backoff; a refusal or a non-PDF is final.
                 raise (TransientError if exc.transient else PermanentError)(str(exc), exc.code) from exc
