@@ -32,7 +32,8 @@ def test_cited_pages_survive_a_budget_that_is_too_small_and_no_budget_keeps_all(
     assert len(capped) == 4 and {c.page for c in capped} >= {12}
 
 
-def test_default_budget_is_sixty_thousand_characters():
+def test_default_budgets_fit_a_512_mb_database():
     from greenorb_worker.config import Settings
     s = Settings(database_url="x", worker_id="t")
-    assert (s.passage_limit, s.passage_char_budget) == (0, 60000)
+    assert (s.passage_limit, s.passage_char_budget, s.snapshot_bytes, s.snapshot_pages) == (0, 25000, 40_000, 2)
+    assert (s.storage_limit_mb, s.storage_reserve_mb) == (512, 64)

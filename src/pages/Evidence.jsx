@@ -66,7 +66,9 @@ export function PageImage({ image, quote, alt }) {
   const any = boxes.some((b) => b.active);
   return (
     <div className="page-image" style={{ aspectRatio: `${image.width} / ${image.height}` }}>
-      <img src={readUrl(image.url)} width={image.width} height={image.height} alt={alt} loading="lazy" decoding="async" />
+      <a href={readUrl(image.url)} target="_blank" rel="noopener" title="Open the page at full size">
+        <img src={readUrl(image.url)} width={image.width} height={image.height} alt={alt} loading="lazy" decoding="async" />
+      </a>
       {boxes.flatMap((b, i) => b.rects.map(([x0, y0, x1, y1], k) => (
         <span
           key={`${i}-${k}`}
@@ -144,6 +146,7 @@ export default function Evidence() {
         {data?.image && (
           <Panel title="As printed" hint="A snapshot of the page. Marked figures are the ones GreenOrb read; the one you opened is outlined." className="evidence-print">
             <PageImage image={data.image} quote={q} alt={`Page ${page} of the report as printed`} />
+            <p className="small muted" style={{ marginTop: 8 }}>Select the page to open it at full size.</p>
           </Panel>
         )}
         <div className={data?.image ? 'grid evidence-read' : 'contents'}>

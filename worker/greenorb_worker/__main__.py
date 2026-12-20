@@ -200,6 +200,39 @@ def cmd_geocode(settings: Settings, apply: bool) -> int:
     return 0
 
 
+def cmd_storage(settings: Settings, apply: bool, text_chars: int, snapshot_bytes: int) -> int:
+    """Show what takes space in the database and what `--apply` would free. A dry run by default."""
+    conn = _connect(settings)
+    before = db.database_mb(conn)
+    print(f"Database: {before:,.0f} MB of {settings.storage_limit_mb} MB"
+          f"{'  (near the limit: new reports store no snapshots or extra page text)' if db.storage_tight(conn, settings) else ''}\n")
+    for t in db.storage_report(conn):
+        print(f"  {t['name']:22} {t['mb']:8.1f} MB  {t['rows']:>10,} rows")
+    plan = db.trim_plan(conn, text_chars=text_chars, snapshot_bytes=snapshot_bytes)
+    print(f"\nTrim to {text_chars:,} characters of page text and {snapshot_bytes:,} bytes of snapshots a report:")
+    print(f"  page text: {plan['text_pages']:,} pages in {plan['text_reports']:,} reports, {plan['text_chars'] / 1e6:,.1f} M characters "
+          f"(about {plan['text_chars'] * 3 / 1048576:,.0f} MB with the search index)")
+    print(f"  snapshots: {plan['image_pages']:,} pages in {plan['image_reports']:,} reports, {plan['image_bytes'] / 1048576:,.1f} MB")
+    print("  Pages a figure or flag cites, and each report's most-cited snapshot, are always kept. No figure changes.")
+    if not apply:
+        print("\nNothing was changed. Add --apply to delete these rows and compact the two tables.")
+        conn.close()
+        return 0
+    n_text, n_img = db.trim_apply(conn)
+    print(f"\nDeleted {n_text:,} passages and {n_img:,} snapshots. Compacting tables (the site's evidence pages pause for a moment)...")
+    conn.autocommit = True
+    for table in ("esg.page_images", "esg.chunks"):
+        try:
+            conn.execute(f"VACUUM FULL {table}")
+        except Exception as exc:  # a rewrite needs room for the rows kept; plain VACUUM still lets new rows reuse the space
+            log.warning("VACUUM FULL %s failed (%s); running VACUUM instead.", table, str(exc).splitlines()[0])
+            conn.execute(f"VACUUM {table}")
+        print(f"  {table}: database now {db.database_mb(conn):,.0f} MB")
+    print(f"\nDatabase: {before:,.0f} MB -> {db.database_mb(conn):,.0f} MB")
+    conn.close()
+    return 0
+
+
 def _page_set(spec: str | None) -> set[int] | None:
     """"41-44,60" -> {41, 42, 43, 44, 60}."""
     if not spec:
@@ -687,6 +720,10 @@ def cmd_retext(settings: Settings, folder: str | None, limit: int | None, fill: 
         seen += 1
         try:
             n = reread_columns(conn, r, data, vector)
+            if fill and db.storage_tight(conn, settings):
+                log.warning("Stopping --fill: the database is within %d MB of its %d MB limit. Run `trim` first.",
+                            settings.storage_reserve_mb, settings.storage_limit_mb)
+                fill = False
             if fill:
                 n += fill_pages(conn, r, data, settings)
                 # Page snapshots for reports read before they were kept (evidence view).
@@ -780,6 +817,10 @@ def main(argv: list[str] | None = None) -> int:
     ev = sub.add_parser("eval", help="precision and recall of the table reader over worker/tests/golden")
     ev.add_argument("folder", nargs="?", default=None)
     ev.add_argument("--strict", action="store_true", help="exit 1 if a passing case fails or a known gap is fixed but not relabelled")
+    st = sub.add_parser("storage", help="show what takes space in the database and trim page text and snapshots (dry run)")
+    st.add_argument("--apply", action="store_true", help="delete the rows shown and compact the tables")
+    st.add_argument("--text-chars", type=int, default=None, help="page text to keep per report (default: PASSAGE_CHAR_BUDGET)")
+    st.add_argument("--snapshot-bytes", type=int, default=None, help="snapshots to keep per report (default: SNAPSHOT_BYTES)")
     gc = sub.add_parser("geocode", help="place companies at the city their filing states, from stored page text (dry run)")
     gc.add_argument("--apply", action="store_true", help="save the places found")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
@@ -819,6 +860,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "storage":
+        return cmd_storage(settings, args.apply, args.text_chars if args.text_chars is not None else settings.passage_char_budget,
+                           args.snapshot_bytes if args.snapshot_bytes is not None else settings.snapshot_bytes)
     if args.cmd == "geocode":
         return cmd_geocode(settings, args.apply)
     if args.cmd == "suspects":

@@ -301,8 +301,17 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         )
         result["stats"]["timings"]["fetch"] = fetch_s
         t_snap = time.time()
-        result["snapshots"] = render_pages(data, cited_pages(result["candidates"]), width=settings.snapshot_width,
-                                           byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages)
+        if db.storage_tight(conn, settings):
+            # Near the database limit: keep what the figures need (their pages' text), leave the extras.
+            cited = {c.page for c in result["candidates"] if c.page}
+            result["chunks"] = [c for c in result["chunks"] if c.page in cited]
+            result["embeddings"] = None
+            result["snapshots"] = []
+            result["stats"]["storage_tight"] = True
+            progress("store", "The database is near its size limit: storing only the cited pages' text and no snapshots", 91)
+        else:
+            result["snapshots"] = render_pages(data, cited_pages(result["candidates"]), width=settings.snapshot_width,
+                                               byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages)
         result["stats"]["timings"]["snapshots"] = round(time.time() - t_snap, 2)
         progress("store", f"Saving metrics, flags, passages and {len(result['snapshots'])} page snapshot(s)", 92)
         counts = db.save_results(conn, report=report, result=result, store_file=store_file)

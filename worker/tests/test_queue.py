@@ -201,3 +201,31 @@ def test_heartbeat_records_and_updates_a_worker(conn):
     row = conn.execute("SELECT * FROM esg.workers WHERE id = 'w:1'").fetchone()
     assert (row["state"], row["jobs_done"], row["version"], row["llm"], row["mode"]) == ("working", 3, "4.0.0", "groq(x)", "run")
     assert row["last_seen"] >= first["last_seen"] and row["started_at"] == first["started_at"]
+
+
+def test_trim_keeps_cited_pages_and_the_best_snapshot(conn):
+    from greenorb_worker.snapshots import Snapshot
+    c, r = _report(conn, "Trim Co", status="processed")
+    esg = "Scope 1 emissions tCO2e energy water withdrawal waste assured. " * 20     # dense in ESG terms
+    plain = "The board met and reviewed the committees and their charters. " * 20
+    for page, text in [(3, plain), (5, esg), (6, esg), (7, plain), (8, plain)]:
+        conn.execute("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s, %s, %s, 0, %s)", (r, c, page, text))
+    conn.execute("""INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, page)
+                    VALUES (%s, %s, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', 3)""", (c, r))            # page 3 is cited
+    db.save_snapshots(conn, r, [Snapshot(3, 900, 1274, b"x" * 30_000, [{"raw": "1"}, {"raw": "2"}]), Snapshot(5, 900, 1274, b"y" * 30_000, [{"raw": "3"}])])
+    page_chars = len(esg)
+    plan = db.trim_plan(conn, text_chars=2 * page_chars + 10, snapshot_bytes=40_000)
+    assert (plan["text_pages"], plan["image_pages"]) == (3, 1)
+    db.trim_apply(conn)
+    pages = [x["page"] for x in conn.execute("SELECT page FROM esg.chunks WHERE report_id = %s ORDER BY page", (r,)).fetchall()]
+    assert pages == [3, 5]                                                       # the cited page, then the densest that fits
+    assert [x["page"] for x in conn.execute("SELECT page FROM esg.page_images WHERE report_id = %s", (r,)).fetchall()] == [3]
+    assert db.trim_plan(conn, text_chars=2 * page_chars + 10, snapshot_bytes=40_000)["text_pages"] == 0
+
+
+def test_storage_tight_compares_with_the_limit(conn):
+    from types import SimpleNamespace
+    mb = db.database_mb(conn)
+    assert db.storage_tight(conn, SimpleNamespace(storage_limit_mb=int(mb) + 100, storage_reserve_mb=64)) is False
+    assert db.storage_tight(conn, SimpleNamespace(storage_limit_mb=int(mb) + 10, storage_reserve_mb=64)) is True
+    assert [t["name"] for t in db.storage_report(conn)]

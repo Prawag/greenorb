@@ -302,6 +302,84 @@ def save_extras(conn: psycopg.Connection, *, report_id: int, company_id: int, fi
     return n
 
 
+def database_mb(conn: psycopg.Connection) -> float:
+    return float(conn.execute("SELECT pg_database_size(current_database()) / 1048576.0 AS mb").fetchone()["mb"])
+
+
+def storage_tight(conn: psycopg.Connection, settings) -> bool:
+    """True when the database is within STORAGE_RESERVE_MB of STORAGE_LIMIT_MB. Then only what a figure needs
+    is stored (its cited pages' text); snapshots and extra page text wait, so a full database never stops
+    figures from being saved."""
+    try:
+        return database_mb(conn) > settings.storage_limit_mb - settings.storage_reserve_mb
+    except Exception:
+        return False
+
+
+def storage_report(conn: psycopg.Connection) -> list[dict]:
+    """The esg tables by size, largest first, with what their rows hold."""
+    return conn.execute(
+        """SELECT c.relname AS name, pg_total_relation_size(c.oid) / 1048576.0 AS mb, c.reltuples::bigint AS rows
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'esg' AND c.relkind = 'r' ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 12"""
+    ).fetchall()
+
+
+_RELEVANT = r"(scope\s*[123]|emission|greenhouse|ghg|tco2|energy|electricity|fuel|renewable|water|effluent|waste|recycl|assur|target|net[ -]?zero|kilolit|\mgj\M|\mmwh\M)"
+
+
+def trim_plan(conn: psycopg.Connection, *, text_chars: int, snapshot_bytes: int) -> dict:
+    """What `trim` would delete: page text beyond `text_chars` a report (pages a figure or flag cites are always
+    kept; then the pages densest in ESG terms), and snapshots beyond `snapshot_bytes` a report (the page with
+    the most figures is always kept). Read only."""
+    conn.execute("DROP TABLE IF EXISTS pg_temp.trim_chunks, pg_temp.trim_images")
+    conn.execute(
+        f"""CREATE TEMP TABLE trim_chunks AS
+            WITH page AS (
+              SELECT report_id, page, sum(length(content)) AS chars,
+                     sum(length(content) - length(regexp_replace(content, '{_RELEVANT}', '', 'gi')))::float / greatest(sum(length(content)), 1) AS density
+                FROM esg.chunks GROUP BY report_id, page
+            ), cited AS (
+              SELECT DISTINCT report_id, page FROM esg.metrics WHERE page IS NOT NULL
+              UNION SELECT DISTINCT report_id, (evidence->>'page')::int FROM esg.flags
+                     WHERE report_id IS NOT NULL AND evidence->>'page' ~ '^[0-9]+$'
+            ), ranked AS (
+              SELECT p.report_id, p.page, p.chars, c.page IS NOT NULL AS cited,
+                     sum(p.chars) OVER (PARTITION BY p.report_id ORDER BY (c.page IS NOT NULL) DESC, p.density DESC, p.page
+                                        ROWS UNBOUNDED PRECEDING) AS running
+                FROM page p LEFT JOIN cited c ON c.report_id = p.report_id AND c.page = p.page
+            )
+            SELECT report_id, page, chars FROM ranked WHERE NOT cited AND running > %s""",
+        (text_chars,),
+    )
+    if conn.execute("SELECT to_regclass('esg.page_images') IS NOT NULL AS ok").fetchone()["ok"]:
+        conn.execute(
+            """CREATE TEMP TABLE trim_images AS
+               SELECT report_id, page, bytes FROM (
+                 SELECT report_id, page, octet_length(content) AS bytes,
+                        row_number() OVER w AS rn, sum(octet_length(content)) OVER w AS running
+                   FROM esg.page_images
+                 WINDOW w AS (PARTITION BY report_id ORDER BY jsonb_array_length(boxes) DESC, page ROWS UNBOUNDED PRECEDING)
+               ) x WHERE rn > 1 AND running > %s""",
+            (snapshot_bytes,),
+        )
+    else:
+        conn.execute("CREATE TEMP TABLE trim_images (report_id bigint, page int, bytes bigint)")
+    t = conn.execute("SELECT count(*) AS pages, count(DISTINCT report_id) AS reports, coalesce(sum(chars), 0) AS chars FROM trim_chunks").fetchone()
+    i = conn.execute("SELECT count(*) AS pages, count(DISTINCT report_id) AS reports, coalesce(sum(bytes), 0) AS bytes FROM trim_images").fetchone()
+    return {"text_pages": t["pages"], "text_reports": t["reports"], "text_chars": int(t["chars"]),
+            "image_pages": i["pages"], "image_reports": i["reports"], "image_bytes": int(i["bytes"])}
+
+
+def trim_apply(conn: psycopg.Connection) -> tuple[int, int]:
+    """Delete what trim_plan chose. Returns (passages deleted, snapshots deleted)."""
+    with conn.transaction():
+        n_text = conn.execute("DELETE FROM esg.chunks c USING trim_chunks t WHERE c.report_id = t.report_id AND c.page = t.page").rowcount
+        n_img = conn.execute("DELETE FROM esg.page_images i USING trim_images t WHERE i.report_id = t.report_id AND i.page = t.page").rowcount \
+            if conn.execute("SELECT to_regclass('esg.page_images') IS NOT NULL AS ok").fetchone()["ok"] else 0
+    return n_text, n_img
+
+
 def save_snapshots(conn: psycopg.Connection, report_id: int, snapshots: list | None) -> int:
     """Replace a report's page snapshots (no-op until the API has applied migration 011). None leaves them as they are."""
     if snapshots is None or not conn.execute("SELECT to_regclass('esg.page_images') IS NOT NULL AS ok").fetchone()["ok"]:

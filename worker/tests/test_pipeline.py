@@ -99,3 +99,24 @@ def test_stage_timings_are_recorded(brsr_pdf):
     t = res["stats"]["timings"]
     assert set(t) == {"parse", "tables", "llm", "checks", "index"} and all(v >= 0 for v in t.values())
     assert sum(t.values()) <= res["stats"]["seconds"] + 0.5
+
+
+def test_near_the_limit_only_cited_page_text_is_stored(monkeypatch, brsr_pdf):
+    from greenorb_worker import db as dbm
+    from greenorb_worker import pipeline as pl
+    saved = {}
+    monkeypatch.setattr(dbm, "storage_tight", lambda conn, s: True)
+    monkeypatch.setattr(dbm, "load_file", lambda conn, rid: brsr_pdf)
+    monkeypatch.setattr(dbm, "load_report", lambda conn, rid: {"id": rid, "company_id": 1, "company_name": "Test Co", "company_slug": "test-co", "company_sector": None, "source_type": "upload", "source_url": None, "fiscal_year": None, "company_country": None, "file_name": None})
+    monkeypatch.setattr(dbm, "history", lambda conn, cid, rid: {})
+    monkeypatch.setattr(dbm, "save_results", lambda conn, report, result, store_file=None: saved.update(result) or {"metrics": 0, "flags": 0, "chunks": 0})
+    monkeypatch.setattr(dbm, "job_succeeded", lambda *a, **k: None)
+    monkeypatch.setattr(dbm, "job_log", lambda *a, **k: None)
+    job = {"id": 1, "kind": "ingest_report", "payload": {"report_id": 7}, "report_id": 7, "company_id": 1, "attempts": 1, "max_attempts": 3}
+    class Conn:  # takes the status updates process_job writes directly
+        def execute(self, *a, **k):
+            return self
+    pl.process_job(Conn(), job, settings(), LLMClient(settings()))
+    cited = {c.page for c in saved["candidates"] if c.page}
+    assert saved["snapshots"] == [] and saved["stats"]["storage_tight"] is True
+    assert saved["chunks"] and {c.page for c in saved["chunks"]} <= cited
