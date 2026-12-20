@@ -111,7 +111,7 @@ export function companiesRouter({ db, config }) {
     const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
     const rows = await db.query(
       `SELECT c.name, c.slug, c.ticker, c.sector, c.country, s.latest_year,
-              s.scope1, s.scope2, s.scope3, s.scope12, s.energy_mwh, s.water_m3, s.waste_t,
+              s.scope1, s.scope2, s.scope3, s.scope12, s.energy_mwh, s.water_withdrawal_m3, s.water_consumption_m3, s.waste_t,
               s.disclosure_score, s.assurance_level, s.open_flags, s.open_material_flags, s.report_count,
               (SELECT string_agg(p.name, ' | ' ORDER BY p.ord) FROM esg.products p
                 WHERE p.report_id = (SELECT report_id FROM esg.products WHERE company_id = c.id
@@ -137,7 +137,7 @@ export function companiesRouter({ db, config }) {
       ['Company', (r) => r.name], ['Ticker', (r) => r.ticker], ['Sector', (r) => r.sector], ['Country', (r) => r.country],
       ['Latest year', (r) => r.latest_year], ['Scope 1 (tCO2e)', (r) => r.scope1], ['Scope 2 (tCO2e)', (r) => r.scope2],
       ['Scope 3 (tCO2e)', (r) => r.scope3], ['Scope 1+2 (tCO2e)', (r) => r.scope12], ['Energy (MWh)', (r) => r.energy_mwh],
-      ['Water (m3)', (r) => r.water_m3], ['Waste (t)', (r) => r.waste_t], ['Disclosure score', (r) => r.disclosure_score],
+      ['Water withdrawn (m3)', (r) => r.water_withdrawal_m3], ['Water consumed (m3)', (r) => r.water_consumption_m3], ['Waste (t)', (r) => r.waste_t], ['Disclosure score', (r) => r.disclosure_score],
       ['Assurance', (r) => r.assurance_level], ['Open flags', (r) => r.open_flags], ['Medium or high flags', (r) => r.open_material_flags],
       ['Reports', (r) => r.report_count], ['Products and services', (r) => r.products],
       ['GreenOrb page', (r) => `${web}/companies/${r.slug}`],

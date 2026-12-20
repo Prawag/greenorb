@@ -599,6 +599,20 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect((await request(app).get(`/api/reports/${r.id}/pages/42`)).body.image).toBeNull();
   });
 
+  it('keeps water withdrawal and consumption apart in the summary and the export', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ('water-co', 'Water Co', 'Beverages') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+    for (const [metric, value, unit] of [['ghg_scope1', 9000, 'tCO2e'], ['water_withdrawal', 500000, 'm3'], ['water_consumption', 120000, 'm3']]) {
+      await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                      VALUES ($1, $2, $3, 2025, $4, $5, 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id, metric, value, unit]);
+    }
+    const s = await db.one(`SELECT water_m3, water_withdrawal_m3, water_consumption_m3 FROM esg.company_summary WHERE company_id = $1`, [c.id]);
+    expect(s).toEqual({ water_m3: 500000, water_withdrawal_m3: 500000, water_consumption_m3: 120000 });
+    const csv = (await request(app).get('/api/companies/export.csv?q=Water%20Co')).text;
+    expect(csv).toContain('Water withdrawn (m3),Water consumed (m3)');
+    expect(csv).toContain(',500000,120000,');
+  });
+
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
     const { CATALOG, METRICS } = await import('../src/metrics.js');
     const { readFileSync, existsSync } = await import('node:fs');
