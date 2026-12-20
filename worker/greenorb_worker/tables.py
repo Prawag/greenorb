@@ -401,10 +401,15 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 unit, unit_src = u, text
                 break
         if unit is None:
+            # A caption above the table ("Energy consumption (GJ)"). Only text over this table counts: on a page laid
+            # out in columns, a sentence in the next column that mentions "MWh" says nothing about this table's unit.
+            lo = (labels[0].x0 if labels else values[0].x0) - 12
+            hi = values[-1].x1 + 25
             start = header_idx - 3 if header_idx is not None else i - 8
             for k in range(i - 1, max(-1, start), -1):
-                if (u := match_unit(rows[k].text, family)):
-                    unit, unit_src = u, rows[k].text
+                caption = " ".join(c.text for c in rows[k].cells if c.x1 >= lo and c.x0 <= hi)
+                if caption and (u := match_unit(caption, family)):
+                    unit, unit_src = u, caption
                     break
         if unit is None and carried and not intensity and (u := match_unit(prev.caption, family)):
             unit, unit_src = u, prev.caption

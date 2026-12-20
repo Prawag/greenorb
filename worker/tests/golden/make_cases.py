@@ -233,6 +233,17 @@ case("remarks-column-after-values", [COVER, grid(100, [
     ["Total Scope 2 emissions", "tCO2e", "1,23,456", "1,20,001", "Lower by 3 per cent"],
 ], [40, 200, 300, 370, 440])], [E("ghg_scope1", 2025, 856434), E("ghg_scope1", 2024, 790112), E("ghg_scope2", 2025, 123456), E("ghg_scope2", 2024, 120001)])
 
+# 9d. A table in one column and running text in the other: the text's units are not the table's.
+SIDE = ["Across our sites we track resources closely.", "We report water in kilolitres and energy in MWh", "for every plant, and review both each quarter", "with the site heads and the central team."]
+for name, tx, px in (("table-left-of-prose", 40, 380), ("table-right-of-prose", 300, 40)):
+    case(name, [COVER, [(tx, 60, "Energy consumption (GJ)")] + grid(80, [
+        ["Parameter", "FY 2024-25", "FY 2023-24"],
+        ["Electricity (A)", "4,00,000", "3,90,000"], ["Fuel (B)", "8,00,000", "7,00,000"], ["Other sources (C)", "34,567", "32,333"],
+        ["Total energy consumed (A+B+C)", "12,34,567", "11,22,333"],
+    ], [tx, tx + 170, tx + 240]) + [(px, 94 + 14 * i, t) for i, t in enumerate(SIDE)]],
+        [E("energy_total", 2025, 1234567 * 0.277777778), E("energy_total", 2024, 1122333 * 0.277777778)],
+        note="Before E5 the neighbouring sentence's 'MWh' was taken as the table's unit, a 3.6-fold error.")
+
 # 10. A cover that names the report year once and a target year several times.
 case("report-year-on-cover", [[(40, 80, "Sustainability Report 2024"), (40, 110, "Our 2025 goals: 2025 water target, 2025 waste target"),
                                (40, 130, "On track for 2025")], grid(100, [
