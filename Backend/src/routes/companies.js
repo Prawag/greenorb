@@ -5,6 +5,7 @@ import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
 import { buildSeries, deriveIntensity } from '../services/trends.js';
+import { benchmark, sectorKey } from '../services/benchmarks.js';
 
 const SORTS = {
   name: 'c.name',
@@ -266,6 +267,53 @@ export function companiesRouter({ db, config }) {
     res.json(row);
   });
 
+  return r;
+}
+
+/** Peer benchmarks: how a metric is distributed across the companies of one sector. */
+export function benchmarksRouter({ db }) {
+  const r = Router();
+  r.get('/', async (req, res) => {
+    const q = parse(
+      z.object({
+        sector: z.string().trim().min(2).max(120),
+        metric: z.enum(Object.keys(METRICS)),
+        fy: z.coerce.number().int().min(1990).max(2100).optional(),
+        company: z.string().trim().max(120).optional(),
+      }),
+      req.query,
+    );
+    const key = sectorKey(q.sector);
+    const sectors = (await db.query(`SELECT DISTINCT sector FROM esg.companies WHERE sector IS NOT NULL`)).map((x) => x.sector).filter((x) => sectorKey(x) === key);
+    // One figure per company: the requested year, or else its latest within the two most recent years the sector has.
+    const rows = sectors.length
+      ? await db.query(
+          `WITH best AS (
+             SELECT DISTINCT ON (m.company_id, m.fiscal_year) m.company_id, m.fiscal_year, m.value, m.unit, m.boundary
+               FROM esg.public_metrics m JOIN esg.companies c ON c.id = m.company_id
+              WHERE m.metric = $1 AND c.sector = ANY($2) AND ($3::int IS NULL OR m.fiscal_year = $3)
+              ORDER BY m.company_id, m.fiscal_year, m.is_primary DESC, (m.status = 'verified') DESC, m.confidence DESC, m.id DESC
+           ), recent AS (SELECT max(fiscal_year) AS y FROM best)
+           SELECT DISTINCT ON (b.company_id) c.slug, c.name, b.value, b.unit, b.boundary, b.fiscal_year
+             FROM best b JOIN esg.companies c ON c.id = b.company_id, recent
+            WHERE b.fiscal_year >= recent.y - 1
+            ORDER BY b.company_id, b.fiscal_year DESC`,
+          [q.metric, sectors, q.fy ?? null],
+        )
+      : [];
+    const stats = benchmark(rows);
+    const years = [...new Set(rows.map((x) => x.fiscal_year))].sort();
+    const mine = q.company && !stats.insufficient ? stats.companies.find((c) => c.slug === q.company) || null : null;
+    res.json({
+      sector: sectors[0] || q.sector,
+      sector_spellings: sectors,
+      metric: { key: q.metric, ...METRICS[q.metric] },
+      fiscal_years: years,
+      basis: q.fy ? `FY${q.fy}` : 'latest year per company, within the two most recent years',
+      ...stats,
+      company: q.company ? mine : undefined,
+    });
+  });
   return r;
 }
 

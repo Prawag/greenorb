@@ -14,6 +14,7 @@ import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
 import { citedOnly } from '../src/services/ask.js';
+import { benchmark, sectorKey } from '../src/services/benchmarks.js';
 import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
 
@@ -111,6 +112,22 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('benchmarks', () => {
+  const row = (name, value) => ({ slug: name.toLowerCase(), name, value, fiscal_year: 2025 });
+  it('needs five peers and reports quartiles, rank and percentile', () => {
+    expect(benchmark([row('A', 1), row('B', 2), row('C', 3), row('D', 4)])).toEqual({ n: 4, insufficient: true, min_peers: 5 });
+    const b = benchmark([row('E', 50), row('A', 10), row('C', 30), row('B', 20), row('D', 40), row('Nil', null)]);
+    expect(b).toMatchObject({ n: 5, insufficient: false, median: 30, p25: 20, p75: 40, min: 10, max: 50 });
+    expect(b.companies.map((c) => [c.name, c.rank, c.percentile])).toEqual([['A', 1, 20], ['B', 2, 40], ['C', 3, 60], ['D', 4, 80], ['E', 5, 100]]);
+  });
+  it('groups spellings of one sector', () => {
+    expect(sectorKey('Information Technology ')).toBe(sectorKey('IT'));
+    expect(sectorKey('Metals & Mining')).toBe(sectorKey('metals and mining'));
+    expect(sectorKey('Oil, Gas & Consumable Fuels')).toBe(sectorKey('Oil Gas and Consumable Fuels'));
+    expect(sectorKey('Chemicals')).not.toBe(sectorKey('Power'));
   });
 });
 
@@ -399,6 +416,24 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(s1.cagr).toEqual({ from: 2022, to: 2025, years: 3, pct: -6.78 });
     expect(res.body.metrics.find((m) => m.key === 'energy_renewable_pct').kind).toBe('share');
     expect((await request(app).get('/api/companies/no-such-co/series')).status).toBe(404);
+  });
+
+  it('benchmarks a metric across the companies of a sector', async () => {
+    const values = [100, 200, 300, 400, 500, 7]; // the last is below the public floor for emissions
+    for (const [i, v] of values.entries()) {
+      const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ($1, $2, $3) RETURNING id`, [`bench-${i}`, `Bench ${i}`, i % 2 ? 'Cement & Lime' : 'cement and lime']);
+      const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2025) RETURNING id`, [c.id]);
+      await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                      VALUES ($1, $2, 'ghg_scope1', $3, $4, 'tCO2e', 'table', 0.9, true, true, 3, 'q')`, [c.id, r.id, i === 0 ? 2024 : 2025, v]);
+    }
+    const res = await request(app).get('/api/benchmarks?sector=Cement%20%26%20Lime&metric=ghg_scope1&company=bench-1');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ n: 5, insufficient: false, median: 300, fiscal_years: [2024, 2025], sector_spellings: expect.arrayContaining(['Cement & Lime', 'cement and lime']) });
+    expect(res.body.company).toMatchObject({ slug: 'bench-1', rank: 2, percentile: 40 });
+    const fy = await request(app).get('/api/benchmarks?sector=cement%20and%20lime&metric=ghg_scope1&fy=2025');
+    expect(fy.body).toMatchObject({ n: 4, insufficient: true });
+    expect((await request(app).get('/api/benchmarks?sector=Nowhere&metric=ghg_scope1')).body).toMatchObject({ n: 0, insufficient: true });
+    expect((await request(app).get('/api/benchmarks?sector=Cement&metric=bogus')).status).toBe(400);
   });
 
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
