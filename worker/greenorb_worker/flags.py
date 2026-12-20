@@ -53,6 +53,7 @@ def evaluate(
     claims: Claims,
     conflicts: list[dict],
     history: dict[tuple[str, int], dict],
+    chart_pages: list[int] | tuple = (),
 ) -> list[Flag]:
     """`history` maps (metric, year) -> {"value", "report_id", "page"} from the company's other reports."""
     flags: list[Flag] = []
@@ -67,6 +68,15 @@ def evaluate(
         flags.append(Flag("NO_GHG_DATA", "medium", "No GHG emissions figures found",
                           "Neither the table parser nor the LLM found Scope 1/2/3 figures. The report may not disclose them, "
                           "or they sit in charts/images. Check the report manually."))
+
+    # 1b. Pages about emissions or resources that are mostly charts, while no figure was read from them.
+    cited = {c.page for c in best.values()}
+    charts = [p for p in chart_pages if p not in cited]
+    if charts and not ghg_found:
+        flags.append(Flag("FIGURES_IN_CHART", "low", "Figures may be shown only in charts",
+                          f"Page{'s' if len(charts) > 1 else ''} {', '.join(map(str, charts[:8]))} discuss emissions, energy, water or waste and are "
+                          "mostly drawings or pictures. Numbers drawn as bars or lines cannot be read from the text layer; read them from the page.",
+                          {"page": charts[0], "pages": charts[:8]}))
 
     # 2. Assurance.
     if ghg_found and assurance.level == "none":

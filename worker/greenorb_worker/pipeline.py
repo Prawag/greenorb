@@ -20,6 +20,7 @@ from .metrics import METRICS
 from .numbers import detect_locale, detect_report_year
 from .pdf import open_document
 from .products import extract_lca, extract_products
+from .prose import extract_prose
 from . import provenance as prov
 from .select import merge
 from .snapshots import cited_pages, render_pages
@@ -138,6 +139,9 @@ def analyse(
     lap("parse")
     progress("extract", "Parsing tables", 35)
     table, year, period_label, year_method, locale = read_tables(doc, year_hint)
+    # Figures stated in sentences, only for metric and year pairs no table gave.
+    prose = extract_prose(doc, year, locale, {(c.metric, c.fiscal_year) for c in table if c.value is not None})
+    table = table + prose
     lap("tables")
     progress("extract", f"Table parser found {len(table)} readings", 45)
 
@@ -172,7 +176,9 @@ def analyse(
     assurance = detect_assurance(doc)
     claims = detect_claims(doc)
     frameworks = detect_frameworks(doc)
-    flags = evaluate(candidates, report_year=year, assurance=assurance, claims=claims, conflicts=conflicts, history=history or {})
+    chart_pages = [p.number for p in doc.pages if p.chart]
+    flags = evaluate(candidates, report_year=year, assurance=assurance, claims=claims, conflicts=conflicts, history=history or {},
+                     chart_pages=chart_pages)
 
     lap("checks")
     progress("index", "Building passages for Ask-the-report", 80)
@@ -207,7 +213,9 @@ def analyse(
         "pages_not_read": max(0, doc.page_count - len(doc.pages)),
         "locale": locale,
         "year_method": year_method,
-        "table_readings": len(table),
+        "table_readings": len(table) - len(prose),
+        "prose_readings": len(prose),
+        "chart_pages": chart_pages[:20],
         "llm_readings": len(llm_cands),
         "llm_rejected": sum(1 for c in llm_cands if c.status == "rejected"),
         "metrics_kept": len(kept),

@@ -53,6 +53,7 @@ class Page:
     scanned: bool = False
     ocr: bool = False
     columns: bool = False  # read column by column (see layout.py)
+    chart: bool = False    # mostly drawings or pictures beside little text: figures may be in a chart
 
     def table_text(self, max_chars: int | None = None) -> str:
         out = "\n".join(r.as_table_line() for r in self.rows)
@@ -118,19 +119,65 @@ def build_rows(words: list[tuple], page_width: float) -> list[Row]:
     return out
 
 
-def _ocr_page(page: "pymupdf.Page") -> str | None:
+_TOPIC = re.compile(r"scope\s*[123]|emission|\bghg\b|greenhouse|tco2|co2e|energy|water|waste|renewable", re.I)
+
+
+def _ocr_page(page: "pymupdf.Page", dpi: int = 200) -> tuple[str, list[tuple]] | None:
+    """OCR a page: (text, words). Words carry their position in page points, like PyMuPDF's own words,
+    so a scanned table is read in columns the same way a printed one is."""
     try:
         import io
 
         import pytesseract
         from PIL import Image
 
-        pix = page.get_pixmap(dpi=200)
+        pix = page.get_pixmap(dpi=dpi)
         img = Image.open(io.BytesIO(pix.tobytes("png")))
-        return pytesseract.image_to_string(img)
+        d = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
     except Exception as exc:  # tesseract missing or failed: degrade gracefully
         log.debug("OCR unavailable on page %s: %s", page.number + 1, exc)
         return None
+    k = 72.0 / dpi
+    words: list[tuple] = []
+    lines: dict[tuple, list[str]] = {}
+    for i, raw in enumerate(d["text"]):
+        t = (raw or "").strip()
+        try:
+            conf = float(d["conf"][i])
+        except (TypeError, ValueError):
+            conf = -1.0
+        if not t or conf < 30:
+            continue
+        x, y, w, h = d["left"][i] * k, d["top"][i] * k, d["width"][i] * k, d["height"][i] * k
+        words.append((x, y, x + w, y + h, t))
+        lines.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(t)
+    return "\n".join(" ".join(ws) for ws in lines.values()), words
+
+
+def _image_share(pg: "pymupdf.Page") -> float:
+    """Fraction of the page covered by pictures."""
+    area = pg.rect.width * pg.rect.height or 1.0
+    covered = 0.0
+    try:
+        for info in pg.get_image_info():
+            r = pymupdf.Rect(info["bbox"]) & pg.rect
+            covered += max(0.0, r.width) * max(0.0, r.height)
+    except Exception:
+        return 0.0
+    return min(1.0, covered / area)
+
+
+def _is_chart(pg: "pymupdf.Page", text: str, image_share: float) -> bool:
+    """A page about emissions, energy, water or waste that is mostly drawing: bars, lines and pies carry
+    their numbers as shapes, which no text reader can read."""
+    if not _TOPIC.search(text) or len(text) > 2500:
+        return False
+    if 0.15 <= image_share <= 0.9:
+        return True
+    try:
+        return len(pg.get_cdrawings()) >= 40
+    except Exception:
+        return False
 
 
 def open_document(data: bytes, *, max_pages: int = 400, ocr_pages: int = 15) -> Document:
@@ -138,25 +185,43 @@ def open_document(data: bytes, *, max_pages: int = 400, ocr_pages: int = 15) -> 
     if doc.needs_pass:
         raise ValueError("The PDF is password-protected.")
     pages: list[Page] = []
-    ocr_budget = ocr_pages
+    scanned_idx: list[int] = []
     try:
         for i, pg in enumerate(doc):
             if i >= max_pages:
                 break
             text, columns = page_text(pg)
             words = pg.get_text("words", sort=False) or []
-            scanned = len(text.strip()) < 40 and len(pg.get_images()) > 0
+            chars = len(text.strip())
+            share = _image_share(pg) if chars < 400 or _TOPIC.search(text) else 0.0
+            # A scan is a page-sized picture; a running header or page number printed over it does not make it text.
+            scanned = (chars < 40 and len(pg.get_images()) > 0) or (chars < 400 and share > 0.5)
             page = Page(number=i + 1, text=_clean_block(text), rows=build_rows(list(words), pg.rect.width), width=pg.rect.width,
-                        scanned=scanned, columns=columns)
-            if scanned and ocr_budget > 0:
-                ocr_text = _ocr_page(pg)
-                if ocr_text and len(ocr_text.strip()) > 40:
-                    ocr_budget -= 1
-                    page.text = _clean_block(ocr_text)
-                    page.rows = [Row(y=float(j), cells=[Cell(0, 0, _clean(line))]) for j, line in enumerate(ocr_text.splitlines()) if line.strip()]
-                    page.ocr = True
-                    page.columns = False
+                        scanned=scanned, columns=columns, chart=not scanned and _is_chart(pg, text, share))
+            if scanned:
+                scanned_idx.append(i)
             pages.append(page)
+        # OCR is slow, so the budget goes to the scanned pages most likely to hold figures: those next to
+        # pages that talk about emissions, energy, water or waste, before covers and photographs.
+        def near_topic(i: int) -> int:
+            return sum(len(_TOPIC.findall(pages[j].text)) for j in range(max(0, i - 2), min(len(pages), i + 3)) if j != i)
+
+        all_scanned = len(scanned_idx) > 0.8 * max(1, len(pages))
+        order = scanned_idx if all_scanned else sorted(scanned_idx, key=lambda i: (-near_topic(i), i))
+        done = 0
+        for i in order[: 2 * max(0, ocr_pages)]:  # a cover or photograph that yields no text does not use up the budget
+            if done >= ocr_pages:
+                break
+            got = _ocr_page(doc[i])
+            if not got or len(got[0].strip()) <= 40:
+                continue
+            done += 1
+            ocr_text, ocr_words = got
+            page = pages[i]
+            page.text = _clean_block(ocr_text)
+            page.rows = build_rows(ocr_words, page.width)
+            page.ocr = True
+            page.columns = False
         return Document(pages=pages, page_count=doc.page_count, metadata=dict(doc.metadata or {}))
     finally:
         doc.close()

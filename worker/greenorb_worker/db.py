@@ -181,7 +181,7 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
     report_id, company_id = report["id"], report["company_id"]
     with conn.transaction():
         conn.execute(
-            "DELETE FROM esg.metrics WHERE report_id = %s AND method IN ('table','llm','table+llm') AND status <> 'verified'",
+            "DELETE FROM esg.metrics WHERE report_id = %s AND method IN ('table','prose','llm','table+llm') AND status <> 'verified'",
             (report_id,),
         )
         reviewed = {
@@ -199,9 +199,13 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         # it, they are left out rather than failing the whole report on the old CHECK constraint.
         catalogue = conn.execute("SELECT to_regclass('esg.metric_defs') IS NOT NULL AS ok").fetchone()["ok"]
         known = {r["key"] for r in conn.execute("SELECT key FROM esg.metric_defs").fetchall()} if catalogue else LEGACY_METRICS
+        # 'prose' readings need migration 015; on an older schema they are left out the same way.
+        prose_ok = "prose" in (conn.execute(
+            "SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'metrics_method_check' AND conrelid = 'esg.metrics'::regclass"
+        ).fetchone() or {"d": "prose"})["d"]
         metric_ids: dict[tuple[str, int], int] = {}
         for c in sorted(result["candidates"], key=lambda c: -c.confidence):
-            if c.metric not in known:
+            if c.metric not in known or (c.method == "prose" and not prose_ok):
                 continue
             row = conn.execute(
                 """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, period_label, value, unit, raw_value,
