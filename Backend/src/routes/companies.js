@@ -4,7 +4,7 @@ import { HttpError, notFound, pageQuery, parse, requireAdmin, slugify } from '..
 import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
-import { buildSeries } from '../services/trends.js';
+import { buildSeries, deriveIntensity } from '../services/trends.js';
 
 const SORTS = {
   name: 'c.name',
@@ -213,6 +213,8 @@ export function companiesRouter({ db, config }) {
       first_year: years.length ? Math.min(...years) : null,
       last_year: years.length ? Math.max(...years) : null,
       metrics,
+      // Intensity computed here from two sourced figures; shown as "derived", after any figure the report prints itself.
+      derived: deriveIntensity(byMetric),
     });
   });
 

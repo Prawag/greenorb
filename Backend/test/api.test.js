@@ -14,7 +14,7 @@ import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
 import { joinPassages } from '../src/routes/reports.js';
 import { citedOnly } from '../src/services/ask.js';
-import { buildSeries } from '../src/services/trends.js';
+import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -111,6 +111,33 @@ describe('trends', () => {
     expect(nil.points.map((p) => [p.yoy_pct, p.yoy_reason, p.restated])).toEqual([[null, null, false], [null, null, false], [null, 'gap', true]]);
     expect(nil.cagr).toEqual({ from: 2022, to: 2024, years: 2, pct: 20 });
     expect(buildSeries([]).latest).toBeNull();
+  });
+});
+
+describe('derived intensity', () => {
+  const p = (fy, value, unit, n, boundary = null) => ({ fiscal_year: fy, value, unit, boundary, source: { report_id: 1, page: n, quote: 'q' } });
+  it('divides sourced figures by sourced revenue of the same year and keeps both sources', () => {
+    const out = deriveIntensity({
+      revenue: [p(2024, 1000, 'INR crore', 3), p(2025, 1250, 'INR crore', 3)],
+      ghg_scope1: [p(2024, 8000, 'tCO2e', 40), p(2025, 9000, 'tCO2e', 40)],
+      ghg_scope2_location: [p(2025, 1500, 'tCO2e', 40)],
+      ghg_scope2_market: [p(2025, 1000, 'tCO2e', 40)],
+      energy_total: [p(2025, 50000, 'MWh', 38)],
+      intensity_ghg_revenue: [p(2025, 8.1, 'tCO2e/INR crore', 40)],
+    });
+    const ghg = out.find((d) => d.key === 'derived_ghg_intensity_revenue');
+    expect(ghg.points).toHaveLength(1); // 2024 has no Scope 2, so no Scope 1 + 2 intensity
+    expect(ghg.points[0]).toMatchObject({ fiscal_year: 2025, value: 8, derived: true, numerator: 10000, revenue: 1250, reported: { value: 8.1 } });
+    expect(ghg.points[0].sources.map((s) => s.page)).toEqual([40, 40, 3]);
+    expect(out.find((d) => d.key === 'derived_energy_intensity_revenue').points[0].value).toBe(40);
+    expect(out.find((d) => d.key === 'derived_water_intensity_revenue')).toBeUndefined();
+  });
+  it('prefers a reported Scope 1 + 2 total and refuses mismatched boundaries or missing revenue', () => {
+    const total = deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3)], ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)], ghg_scope1: [p(2025, 1, 'tCO2e', 9)] });
+    expect(total[0].points[0].value).toBe(5);
+    expect(deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3, 'standalone')], waste_generated: [p(2025, 50, 't', 9, 'consolidated')] })).toEqual([]);
+    expect(deriveIntensity({ ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)] })).toEqual([]);
+    expect(deriveIntensity({ revenue: [p(2025, 0, 'INR crore', 3)], waste_generated: [p(2025, 50, 't', 9)] })).toEqual([]);
   });
 });
 
