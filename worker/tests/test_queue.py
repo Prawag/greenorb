@@ -192,3 +192,12 @@ def test_snapshots_are_stored_and_replaced(conn):
     assert [(x["page"], bytes(x["content"])) for x in rows] == [(4, b"xyz")]
     conn.execute("INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, page, method) VALUES (%s,%s,'ghg_scope1',2025,5,'tCO2e','5',4,'table')", (c, r))
     assert [(f.metric, f.page, f.raw_value) for f in db.stored_figures(conn, r)] == [("ghg_scope1", 4, "5")]
+
+
+def test_heartbeat_records_and_updates_a_worker(conn):
+    assert db.heartbeat(conn, "w:1", state="idle", version="4.0.0", llm="groq(x)", mode="run") is True
+    first = conn.execute("SELECT * FROM esg.workers WHERE id = 'w:1'").fetchone()
+    assert db.heartbeat(conn, "w:1", state="working", jobs_done=3) is True
+    row = conn.execute("SELECT * FROM esg.workers WHERE id = 'w:1'").fetchone()
+    assert (row["state"], row["jobs_done"], row["version"], row["llm"], row["mode"]) == ("working", 3, "4.0.0", "groq(x)", "run")
+    assert row["last_seen"] >= first["last_seen"] and row["started_at"] == first["started_at"]

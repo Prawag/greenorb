@@ -51,6 +51,21 @@ def _set_code(conn: psycopg.Connection, table: str, row_id: int | None, code: st
         conn.execute(f"UPDATE esg.{table} SET error_code = %s WHERE id = %s", (code, row_id))
 
 
+def heartbeat(conn: psycopg.Connection, worker_id: str, *, state: str = "idle", jobs_done: int = 0, version: str | None = None,
+              llm: str | None = None, mode: str | None = None) -> bool:
+    """Record that this worker is alive (no-op until the API has applied migration 014)."""
+    if not conn.execute("SELECT to_regclass('esg.workers') IS NOT NULL AS ok").fetchone()["ok"]:
+        return False
+    conn.execute(
+        """INSERT INTO esg.workers (id, version, state, jobs_done, llm, mode) VALUES (%s, %s, %s, %s, %s, %s)
+           ON CONFLICT (id) DO UPDATE SET last_seen = now(), state = EXCLUDED.state, jobs_done = EXCLUDED.jobs_done,
+                 version = coalesce(EXCLUDED.version, esg.workers.version), llm = coalesce(EXCLUDED.llm, esg.workers.llm),
+                 mode = coalesce(EXCLUDED.mode, esg.workers.mode)""",
+        (worker_id, version, state, jobs_done, llm, mode),
+    )
+    return True
+
+
 # ── Queue ─────────────────────────────────────────────────────────────────────
 def requeue_stale(conn: psycopg.Connection, minutes: int) -> int:
     """Put jobs whose worker went silent back in the queue. A job that has already used all its

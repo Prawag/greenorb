@@ -624,8 +624,13 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('pipe-co', 'Pipe Co') RETURNING id`);
     await db.query(`INSERT INTO esg.reports (company_id, source_type, status, error, error_code) VALUES ($1, 'url', 'failed', 'Download failed: HTTP 404.', 'fetch_http')`, [c.id]);
     await db.query(`INSERT INTO esg.reports (company_id, source_type, status, zero_reason, llm_status) VALUES ($1, 'url', 'processed', 'no_keywords', 'used'), ($1, 'url', 'processed', 'no_keywords', 'unavailable')`, [c.id]);
+    await db.query(`INSERT INTO esg.workers (id, version, state, jobs_done, last_seen) VALUES ('laptop:1', '4.0.0', 'idle', 7, now()), ('old:2', '4.0.0', 'working', 3, now() - interval '3 hours')`);
+    await db.query(`UPDATE esg.reports SET processed_at = now(), stats = '{"timings": {"parse": 2.5, "llm": 11, "tables": 0.4}}' WHERE company_id = $1 AND zero_reason = 'no_keywords' AND llm_status = 'used'`, [c.id]);
     const res = await request(app).get('/api/pipeline').set(auth);
     expect(res.status).toBe(200);
+    expect(res.body.workers_alive).toBe(1);
+    expect(res.body.workers.map((w) => [w.id, w.alive, w.jobs_done])).toEqual([['laptop:1', true, 7], ['old:2', false, 3]]);
+    expect(res.body.stage_timings[0]).toMatchObject({ stage: 'llm', median_s: 11, max_s: 11 });
     expect(res.headers['cache-control']).toContain('no-store');
     expect(res.body.failures_by_code).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'fetch_http', n: 1 })]));
     expect(res.body.empty_reports_by_reason.find((x) => x.reason === 'no_keywords').n).toBe(2);

@@ -92,3 +92,10 @@ def test_reports_without_figures_say_why():
 def test_reports_with_figures_have_no_zero_reason(brsr_pdf):
     res = analyse(brsr_pdf, settings=settings(), llm=LLMClient(settings()))
     assert res["stats"]["zero_reason"] is None
+
+
+def test_stage_timings_are_recorded(brsr_pdf):
+    res = analyse(brsr_pdf, settings=settings(), llm=LLMClient(settings()))
+    t = res["stats"]["timings"]
+    assert set(t) == {"parse", "tables", "llm", "checks", "index"} and all(v >= 0 for v in t.values())
+    assert sum(t.values()) <= res["stats"]["seconds"] + 0.5

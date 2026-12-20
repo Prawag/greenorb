@@ -46,7 +46,7 @@ export function statsRouter({ db }) {
 export function pipelineRouter({ db, config }) {
   const r = Router();
   r.get('/', requireAdmin(config), async (_req, res) => {
-    const [queue, failures, zero, llm, recent] = await Promise.all([
+    const [queue, failures, zero, llm, recent, workers, timings] = await Promise.all([
       db.one(`SELECT count(*) FILTER (WHERE status = 'queued')::int AS queued,
                      count(*) FILTER (WHERE status = 'running')::int AS running,
                      count(*) FILTER (WHERE status = 'failed')::int AS failed,
@@ -64,9 +64,21 @@ export function pipelineRouter({ db, config }) {
       db.query(`SELECT r.id, r.error_code, r.error, r.updated_at, c.name AS company_name, c.slug AS company_slug
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.status = 'failed' ORDER BY r.updated_at DESC LIMIT 15`),
+      // Heartbeats (migration 014). A worker silent for two minutes is not counted as alive.
+      db.query(`SELECT id, version, state, mode, llm, jobs_done, started_at, last_seen,
+                       (state <> 'stopped' AND last_seen > now() - interval '2 minutes') AS alive
+                  FROM esg.workers WHERE last_seen > now() - interval '7 days' ORDER BY last_seen DESC LIMIT 12`).catch(() => []),
+      // Median and slowest seconds per stage over the last 100 reports read.
+      db.query(`SELECT t.key AS stage, count(*)::int AS reports,
+                       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY t.value::numeric))::numeric, 2)::float AS median_s,
+                       round(max(t.value::numeric), 2)::float AS max_s
+                  FROM (SELECT stats FROM esg.reports WHERE status = 'processed' AND stats ? 'timings' ORDER BY processed_at DESC LIMIT 100) r,
+                       jsonb_each_text(r.stats->'timings') t
+                 GROUP BY t.key ORDER BY median_s DESC`),
     ]);
     res.json({
       queue, failures_by_code: failures, empty_reports_by_reason: zero, llm_status: llm, recent_failures: recent,
+      workers, workers_alive: workers.filter((w) => w.alive).length, stage_timings: timings,
       empty_reports: zero.reduce((a, x) => a + x.n, 0),
     });
   });

@@ -68,8 +68,22 @@ def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = N
             log.info("Queued %d report(s) again that were read while the LLM was unavailable.", n)
     done = 0
     last_stale_check = 0.0
+    last_beat = 0.0
+    llm_names = " → ".join(f"{p.name}({p.model})" for p in llm.providers) or "none"
+    mode = "drain" if drain else "local" if (local_files or only_local) else "run"
+
+    def beat(state: str, force: bool = False) -> None:
+        nonlocal last_beat
+        if force or time.time() - last_beat > 30:
+            try:
+                db.heartbeat(conn, settings.worker_id, state=state, jobs_done=done, version=__version__, llm=llm_names, mode=mode)
+            except Exception as exc:  # a heartbeat must never stop the worker
+                log.debug("heartbeat failed: %s", exc)
+            last_beat = time.time()
+
     while not _stop:
         try:
+            beat("idle")
             if time.time() - last_stale_check > 60:
                 n = db.requeue_stale(conn, settings.stale_lock_minutes)
                 if n:
@@ -90,12 +104,18 @@ def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = N
                 break
             time.sleep(settings.poll_seconds)
             continue
+        beat("working", force=True)
         outcome = process_job(conn, job, settings, llm)
         log.info("Job %s → %s", job["id"], outcome)
         done += 1
+        beat("idle", force=True)
         if max_jobs and done >= max_jobs:
             break
     log.info("Worker stopped after %d job(s).", done)
+    try:
+        beat("stopped", force=True)
+    except Exception:
+        pass
     conn.close()
     return 0
 
