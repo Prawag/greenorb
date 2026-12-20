@@ -17,7 +17,8 @@ function median(sorted) {
 }
 
 export function aggregateRegions(points, { by = 'country', measure = 'scope12' } = {}) {
-  const get = MEASURES[measure] || MEASURES.scope12;
+  const candidate = Object.prototype.hasOwnProperty.call(MEASURES, measure) ? MEASURES[measure] : null;
+  const get = typeof candidate === 'function' ? candidate : MEASURES.scope12;
   const groups = new Map();
   for (const p of points) {
     if (by === 'state' && !p.hq_state) continue; // a company placed only by country belongs to no state
