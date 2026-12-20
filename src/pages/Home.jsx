@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, FileCheck2, Building2, Link2, ShieldCheck, X } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
@@ -61,8 +61,15 @@ const LEGENDS = {
   emissions: [[C.white, 'Marker size shows Scope 1 + 2']],
 };
 
+/** Sectors on the map with how many companies each has, largest first. */
+export function sectorCounts(points) {
+  const m = new Map();
+  for (const p of points) m.set(p.sector || 'Unclassified', (m.get(p.sector || 'Unclassified') || 0) + 1);
+  return [...m.entries()].map(([sector, n]) => ({ sector, n })).sort((a, b) => b.n - a.n || a.sector.localeCompare(b.sector));
+}
+
 /* ── Place card ────────────────────────────────────────────────────── */
-function PlaceCard({ place, layer, onClose }) {
+function PlaceCard({ place, layer, sector, onClose }) {
   const st = placeStyle(place, layer, place.total);
   const [pos, setPos] = useState(null);
   useEffect(() => {
@@ -116,7 +123,7 @@ function PlaceCard({ place, layer, onClose }) {
         {place.exact && place.count === 1 ? (
           <Link className="btn btn-primary" to={`/companies/${place.companies[0].slug}`}>Open company</Link>
         ) : place.exact ? (
-          <Link className="btn btn-primary" to={`/companies?country=${encodeURIComponent(place.country)}&city=${encodeURIComponent(place.city)}`}>
+          <Link className="btn btn-primary" to={`/companies?country=${encodeURIComponent(place.country)}&city=${encodeURIComponent(place.city)}${sector ? `&sector=${encodeURIComponent(sector)}` : ''}`}>
             {place.count > 8 ? `See all ${place.count} in ${place.label}` : `Compare companies in ${place.label}`}
           </Link>
         ) : (
@@ -390,12 +397,25 @@ export default function Home() {
   useCrumbs([{ label: 'Overview' }]);
   const globe = useApi('/globe', { cache: true });
   const stats = useApi('/stats', { poll: 60000, cache: true });
-  const [layer, setLayer] = useState('flags');
-  const [selKey, setSelKey] = useState(null);
-  const points = globe.data?.points || [];
+  // The map's state lives in the address (?layer=&sector=&place=), so a view can be shared or reopened.
+  const [params, setParams] = useSearchParams();
+  const layer = LAYERS.some((l) => l.id === params.get('layer')) ? params.get('layer') : 'flags';
+  const sector = params.get('sector') || '';
+  const selKey = params.get('place');
+  const setParam = useCallback((patch) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    Object.entries(patch).forEach(([k, v]) => (v ? next.set(k, v) : next.delete(k)));
+    return next;
+  }, { replace: true }), [setParams]);
+  const setLayer = (id) => setParam({ layer: id === 'flags' ? '' : id });
+  const setSelKey = (k) => setParam({ place: k });
+  const all = globe.data?.points || [];
+  const sectors = useMemo(() => sectorCounts(all), [all]);
+  // A sector filter narrows the map and every panel fed by it, so the charts describe what the map shows.
+  const points = useMemo(() => (sector ? all.filter((p) => (p.sector || 'Unclassified') === sector) : all), [all, sector]);
   const places = useMemo(() => buildPlaces(points), [points]);
   const selected = places.find((p) => p.key === selKey) || null;
-  const onSelect = useCallback((k) => setSelKey(k), []);
+  const onSelect = useCallback((k) => setParam({ place: k }), [setParam]);
   const empty = stats.data && !Number(stats.data.totals.companies_with_data);
 
   return (
@@ -412,9 +432,15 @@ export default function Home() {
         {LAYERS.map((l) => (
           <button key={l.id} className={`layer-btn${layer === l.id ? ' on' : ''}`} onClick={() => setLayer(l.id)} aria-pressed={layer === l.id}>{l.label}</button>
         ))}
+        {sectors.length > 1 && (
+          <select className="select layer-select" value={sector} onChange={(e) => setParam({ sector: e.target.value, place: '' })} aria-label="Show one sector on the map">
+            <option value="">All sectors ({all.length})</option>
+            {sectors.map((x) => <option key={x.sector} value={x.sector}>{x.sector} ({x.n})</option>)}
+          </select>
+        )}
       </div>
 
-      {selected && <PlaceCard place={selected} layer={layer} onClose={() => setSelKey(null)} />}
+      {selected && <PlaceCard place={selected} layer={layer} sector={sector} onClose={() => setSelKey('')} />}
 
       <aside className="home-side">
         {(globe.stale || stats.stale) && !(globe.error || stats.error) && (
