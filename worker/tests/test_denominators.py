@@ -38,3 +38,35 @@ def test_section_a_revenue_and_headcount_carry_their_page():
     assert "Turnover" in got["revenue"].quote
     assert (got["employees_total"].value, got["employees_total"].page, got["employees_total"].raw_value) == (12345.0, 2, "12,345")
     assert extract_denominators(doc, None) == []
+
+
+def test_dates_in_the_turnover_statement_are_not_the_amount():
+    ctx = "22. (i) Whether CSR is applicable as per section 135 of Companies Act, 2013? Yes\n"
+    tata = "ii) Turnover (in H Crore) for Tata Steel Limited (as on March 31, 2024) 1,40,932.65 iii) Net worth (in H Crore) for Tata Steel Limited (as on March 31, 2024) 1,38,041.53"
+    assert read_turnover(ctx + tata)[:2] == (140932.65, "1,40,932.65")
+    for text, crore in {
+        "Turnover (in ₹ crore) for FY 2024-25: 5,432.10 Net worth 2,100": 5432.10,
+        "Turnover (₹ crore) as at 31st March 2025 12,345.67 Net worth 9,000": 12345.67,
+        "Turnover (in Rs. Crore) 31.03.2025: 812.5 Net worth 300": 812.5,
+        "Turnover (in Rs. crore) 2024 2,345 (FY24) Net worth 900": 2345.0,
+    }.items():
+        assert read_turnover(ctx + text)[0] == crore, text
+
+
+def test_turnover_as_on_the_previous_march_is_filed_under_that_year():
+    page = [(40, 60, "SECTION A: GENERAL DISCLOSURES"),
+            (40, 100, "24. i) Whether CSR is applicable as per section 135 of Companies Act, 2013? Yes"),
+            (40, 114, "ii) Turnover (in H Crore) for Tata Steel Limited (as on March 31, 2024) 1,40,932.65"),
+            (40, 128, "iii) Net worth (in H Crore) for Tata Steel Limited (as on March 31, 2024) 1,38,041.53")]
+    doc = open_document(make_pdf([[(40, 80, "Business Responsibility and Sustainability Report, a cover page")], page]))
+    rev = next(c for c in extract_denominators(doc, 2025) if c.metric == "revenue")
+    assert (rev.value, rev.fiscal_year) == (140932.65, 2024) and "31 March 2024" in rev.notes[-1]
+
+
+def test_the_largest_employee_total_wins_over_the_differently_abled_table():
+    head = [(40, 120, "Particulars"), (250, 120, "Total (A)"), (330, 120, "Male No. (B)")]
+    allstaff = head + [(40, 134, "Total employees (D + E)"), (250, 134, "35,820"), (330, 134, "31,400")]
+    abled = [(40, 400, "b. Differently abled Employees and workers")] + [(x, y + 300, t) for x, y, t in head] + [(40, 434, "Total Employees (D+ E)"), (250, 434, "152"), (330, 434, "146")]
+    for pages in ([allstaff + abled], [abled, allstaff], [abled + allstaff]):
+        doc = open_document(make_pdf([[(40, 80, "Business Responsibility and Sustainability Report, a cover page")]] + pages))
+        assert next(c for c in extract_denominators(doc, 2025) if c.metric == "employees_total").value == 35820.0

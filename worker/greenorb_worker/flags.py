@@ -179,6 +179,22 @@ def evaluate(
                           "its figures in thousands, lakh, crore or millions, or this row may be a ratio. Check the unit on the page.",
                           {"page": c.page, "quote": c.quote, "value": c.value}, (c.metric, c.fiscal_year)))
 
+    # 12b. Too small for the workforce the same report states: a person drinks about 0.75 m3 of water a year
+    # and an office uses about 1 MWh of energy per employee, so a whole company below these misread its unit.
+    per_head = {"water_withdrawal": (1.0, "m³"), "water_consumption": (1.0, "m³"), "energy_total": (0.2, "MWh")}
+    flagged = {c.metric for c in small}
+    for (m, y), c in sorted(best.items(), key=lambda kv: -kv[0][1]):
+        staff = best.get(("employees_total", y))
+        if m not in per_head or m in flagged or not staff or not staff.value or c.value is None or staff.value < 50:
+            continue
+        floor, unit = per_head[m]
+        if c.value / staff.value < floor:
+            flagged.add(m)
+            flags.append(Flag("UNIT_SCALE_SUSPECT", "medium", f"{m.replace('_', ' ')} for FY{y} is too small for {staff.value:,.0f} employees",
+                              f"Read as {_fmt(c.value, c.unit)}, which is {c.value / staff.value:.2g} {unit} per employee. The table probably states "
+                              "its figures in lakh, thousands or millions. Check the unit on the page.",
+                              {"page": c.page, "quote": c.quote, "value": c.value, "employees": staff.value}, (m, y)))
+
     # 13. Table parser and LLM disagree.
     for cf in conflicts[:5]:
         flags.append(Flag("EXTRACTION_CONFLICT", "info", f"Two readings disagree for {cf['metric']} FY{cf['fiscal_year']}",

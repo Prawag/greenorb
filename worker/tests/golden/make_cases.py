@@ -259,6 +259,68 @@ case("european-decimal-commas", [[(40, 60, "Nachhaltigkeitsbericht 2024"), (40, 
     ["Total energy consumption", "MWh", "3.400.000", "3.250.000"],
 ], [40, 250, 380, 470])], [E("ghg_scope1", 2024, 1098120.0), E("ghg_scope1", 2023, 1204300.5), E("energy_total", 2024, 3250000), E("energy_total", 2023, 3400000)])
 
+
+# ── Patterns from live reports (20 Dec 2026 data check). The layouts copy the real pages; the companies
+# are named only so the pattern can be traced. ──────────────────────────────────────────────────────
+
+# 12. Holcim, AES, BAT: a row of column years under a metric label was stored as figures (2,022 Mt).
+case("year-row-under-label", [[(40, 60, "Climate report 2024")] + grid(100, [
+    ["", "", "2022", "2023", "2024"],
+    ["ABSOLUTE SCOPE 1 EMISSIONS BY SOURCE", "Mt CO2e", "2022", "2023", "2024"],
+    ["Cement kilns", "Mt CO2e", "52.1", "50.3", "48.0"],
+    ["Other sources", "Mt CO2e", "8.0", "7.9", "7.0"],
+    ["Total Scope 2 emissions", "Mt CO2e", "3.1", "3.0", "2.9"],
+], [40, 250, 340, 410, 480])], [E("ghg_scope2", 2024, 2.9e6), E("ghg_scope2", 2023, 3.0e6), E("ghg_scope2", 2022, 3.1e6)],
+     absent=["ghg_scope1"], note="Holcim p.89: '2022 2023 2024' on the label row became 2,022,000,000 tCO2e.")
+
+# 13. Acciona, Adient: a sentence ending in a year was read as a figure ("... in | 2024").
+case("year-ending-a-sentence", [[(40, 60, "Sustainability Report 2024"),
+    (40, 100, "Scope 1 GHG emissions (tonnes CO2e) under this scheme in"), (470, 100, "2024"),
+    (40, 120, "7% total water withdrawals (m3) in fiscal year"), (470, 120, "2024")] + grid(160, [
+    ["", "Unit", "2023", "2024"],
+    ["Scope 1 emissions", "tCO2e", "41,200", "39,850"],
+], [40, 250, 380, 470])], [E("ghg_scope1", 2024, 39850), E("ghg_scope1", 2023, 41200)], absent=["water_withdrawal"],
+     note="Acciona p.111 and Adient p.47 stored 2,024 as a figure.")
+
+# 14. Coal India: the total row says kilolitres, its parts are listed under 'in Lakh kiloliters' and add up to it.
+case("water-total-under-lakh-heading", [COVER, grid(100, [
+    ["Parameter", "FY 2024-25", "FY 2023-24"],
+    ["Water withdrawal by source (in Lakh kiloliters)", "", ""],
+    ["(i) Surface water", "152.87", "92.86"],
+    ["(ii) Groundwater", "5,716.99", "5,700.36"],
+    ["(iii) Third party water", "22.34", "21.5"],
+    ["(iv) Seawater / desalinated water", "0", "0"],
+    ["(v) Others", "0", "38.7257"],
+    ["Total volume of water withdrawal (in kilolitres) (i + ii + iii + iv + v)", "5,892.20", "5,853.443"],
+], [40, 380, 480], step=13)], [E("water_withdrawal", 2025, 589_220_000), E("water_withdrawal", 2024, 585_344_300)],
+     note="Coal India p.30 stored 5,892 m3 for about 589 million m3.")
+
+# 15. Coal India and Reliance intensity rows: the BRSR wording says 'per rupee' whatever the company divided by.
+case("intensity-rows-real-wording", [COVER, [
+    (40, 100, "Parameter"), (280, 100, "Unit"), (420, 100, "FY 2024-25"), (500, 100, "FY 2023-24"),
+    (40, 116, "Total energy consumed (A+B+C+D+E+F)"), (280, 116, "GJ"), (420, 116, "1,90,92,097.64"), (500, 116, "1,72,74,205.44"),
+    (40, 134, "Energy intensity per rupee of turnover (Total energy"), (420, 134, "133.167618"), (500, 134, "121.37"),
+    (40, 144, "consumed / Revenue from operations) (GJ / Rs in Crores)"),
+    (40, 162, "Total Scope 1 and Scope 2 emission intensity per"), (280, 162, "Metric tonnes of"), (420, 162, "244.10"), (500, 162, "243.51"),
+    (40, 172, "rupee of turnover"), (280, 172, "CO2 equivalent/"),
+    (40, 190, "Water intensity per rupee of turnover (Total water"), (420, 190, "0.0000374"), (500, 190, "0.0000355"),
+    (40, 200, "consumed / Revenue from operations) (KL/INR)"),
+]], [
+    E("energy_total", 2025, 19092097.64 * 0.277777778), E("energy_total", 2024, 17274205.44 * 0.277777778),
+    E("intensity_energy_revenue", 2025, 133.167618 * 0.277777778), E("intensity_energy_revenue", 2024, 121.37 * 0.277777778),
+    E("intensity_water_revenue", 2025, 374.0), E("intensity_water_revenue", 2024, 355.0),
+], absent=["intensity_ghg_revenue"],
+     note="Coal India stored 2,441,000,000 tCO2e per crore (244.10 per crore read as per rupee); the energy and water rows "
+          "were dropped because their labels also name 'Total energy consumed' and 'Total water consumed'.")
+
+# 16. CG Power: 'In MtCO2e' meaning metric tonnes; as megatonnes it would be 2 Gt.
+case("mt-meaning-metric-tonnes", [COVER, grid(100, [
+    ["Parameter", "Unit", "FY 2024-25", "FY 2023-24"],
+    ["Total Scope 1 emissions", "In MtCO2e", "2065", "2469"],
+    ["Total Scope 2 emissions", "In MtCO2e", "18,450", "17,900"],
+], X4)], [E("ghg_scope1", 2025, 2065), E("ghg_scope1", 2024, 2469), E("ghg_scope2", 2025, 18450), E("ghg_scope2", 2024, 17900)],
+     note="CG Power p.148 stored 2,065,000,000 tCO2e.")
+
 if __name__ == "__main__":
     for c in CASES:
         (HERE / f"{c['name']}.json").write_text(json.dumps(c, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

@@ -17,7 +17,7 @@ from .numbers import NUM_IN_TEXT, parse_number
 from .pdf import Document, Page
 from .tables import Candidate
 from .signals import _snippet
-from .units import UnitMatch, match_unit, plausible
+from .units import UnitMatch, match_unit, plausible, plausible_for
 
 log = logging.getLogger(__name__)
 
@@ -282,7 +282,7 @@ def _to_candidate(it: dict, doc: Document, locale: str, batch_pages: list[int], 
             notes.append(f"Unit '{raw_unit or '?'}' not recognised; assumed {mdef.unit}.")
             conf -= 0.2
     value = num * unit.factor
-    if not plausible(value, unit.canonical):
+    if not plausible(value, unit.canonical) or not plausible_for(metric, value):
         return None
     try:
         cited = int(it.get("page"))

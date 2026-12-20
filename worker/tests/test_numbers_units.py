@@ -135,3 +135,17 @@ def test_report_year_prefers_title_and_year_end_over_target_years():
         assert (got[0], got[2]) == (year, method), text
     assert d(["Financial Year for which reporting is being done: 2023-24", "Sustainability Report 2022"])[2] == "brsr_statement"
     assert d(["no years here"], hint=2021) == (2021, None, "hint")
+
+
+def test_resources_too_small_for_the_workforce_are_flagged():
+    from greenorb_worker.flags import evaluate
+    from greenorb_worker.signals import Assurance, Claims
+    from greenorb_worker.tables import Candidate
+    c = lambda m, v, unit="m3": Candidate(m, 2025, v, unit, str(v), unit, 29, "q")
+    run = lambda *cs: [f for f in evaluate(list(cs), report_year=2025, assurance=Assurance(), claims=Claims(), conflicts=[], history={}) if f.code == "UNIT_SCALE_SUSPECT"]
+    staff = c("employees_total", 15138, "people")
+    hit = run(c("water_withdrawal", 5892.2), c("ghg_scope1", 26676819, "tCO2e"), staff)    # Coal India, water in lakh kL read as kL
+    assert len(hit) == 1 and hit[0].metric == ("water_withdrawal", 2025) and hit[0].evidence["employees"] == 15138
+    assert run(c("water_withdrawal", 900000.0), staff) == []
+    assert run(c("energy_total", 1200.0, "MWh"), staff)[0].metric == ("energy_total", 2025)
+    assert run(c("water_withdrawal", 200.0), c("employees_total", 40, "people")) == []              # too few staff to judge

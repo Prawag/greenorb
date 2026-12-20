@@ -16,7 +16,7 @@ from .metrics import METRICS, match_metric
 from .numbers import find_periods, parse_number
 from .pdf import Document
 from .tables import Candidate
-from .units import SCALED_LABELS, match_unit, plausible, scale_label
+from .units import SCALED_LABELS, match_unit, plausible, plausible_for, scale_label
 
 _UNIT = (r"(?:(?:million|mn|thousand|lakh|crore|billion)\s+)?(?:metric\s+)?(?:tonnes?|tons?)(?:\s+of)?\s+(?:CO2(?:\s*-?\s*e(?:quivalent)?)?|carbon dioxide equivalent)"
          r"|(?:Mt|kt|t|MT)\s*CO2\s*-?e?|[Mk]?tCO2e?|MMT\s*CO2e?"
@@ -63,7 +63,7 @@ def read_page(text: str, page: int, doc_year: int | None, locale: str = "us") ->
             if num is None:
                 continue
             value = num * factor
-            if value <= 0 or not plausible(value, canonical):
+            if value <= 0 or not plausible(value, canonical) or not plausible_for(metric, value):
                 continue
             # The period named in this sentence, nearest the figure; otherwise the report's own year.
             periods = find_periods(sentence) or [(int(y), y) for y in re.findall(r"(?<![\d-])(20\d\d)(?![\d-])", sentence)]

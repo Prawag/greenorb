@@ -160,20 +160,29 @@ _DENOMINATORS = [
 ]
 
 
-def ratio_unit(unit_text: str | None, label: str, family: str) -> UnitMatch | None:
+def ratio_unit(unit_text: str | None, label: str, family: str, *, with_source: bool = False):
     """Unit of a reported revenue intensity, normalised to <canonical unit> per INR crore.
 
     The numerator must be a recognised unit ("tCO2e", "GJ", "kL") and the denominator must be rupees
     ("/ crore", "per rupee of turnover", "/ ₹ lakh"); anything else returns None, so nothing is guessed."""
+    none = (None, None) if with_source else None
     unit_text, label = _norm(unit_text or ""), _norm(label)
     both = f"{unit_text} {label}"
     if _FOREIGN.search(both) or not _INR.search(both):
-        return None
+        return none
+    if not unit_text.strip() or not match_unit(re.split(r"/|\bper\b", unit_text, maxsplit=1, flags=re.I)[0], family):
+        # The unit is often printed inside the label, after the formula: "... (Total energy consumed / Revenue from
+        # operations) (GJ / Rs in Crores)". The last bracketed ratio whose top is a unit is the unit.
+        for top, bottom in reversed(re.findall(r"\(([^()/]{1,40})/([^()]{1,40})\)", label)):
+            if match_unit(top, family) and _INR.search(bottom):
+                unit_text = f"{top}/{bottom}"
+                break
     parts = re.split(r"/|\bper\b", unit_text, maxsplit=1, flags=re.I)
     numerator_text, denominator_text = (parts[0], parts[1]) if len(parts) == 2 and parts[1].strip() else (unit_text, "")
+    source = "unit" if denominator_text else "label"
     numerator = match_unit(numerator_text, family) or match_unit(re.split(r"\bper\b|/", label, maxsplit=1, flags=re.I)[0], family)
     if numerator is None:
-        return None
+        return none
     if not denominator_text:
         tail = re.split(r"\bper\b|/", label, maxsplit=1, flags=re.I)
         denominator_text = tail[1] if len(tail) == 2 else ""
@@ -181,9 +190,12 @@ def ratio_unit(unit_text: str | None, label: str, family: str) -> UnitMatch | No
         if pattern.search(denominator_text):
             canonical = FAMILIES[family][1]
             scale, scale_name = scale_label(numerator_text) if numerator.label not in SCALED_LABELS else (1.0, None)
-            return UnitMatch(numerator.factor * scale * per_crore, f"{canonical}/INR crore",
-                             f"{(scale_name + ' ') if scale_name else ''}{numerator.label} per {name}")
-    return None
+            match = UnitMatch(numerator.factor * scale * per_crore, f"{canonical}/INR crore",
+                              f"{(scale_name + ' ') if scale_name else ''}{numerator.label} per {name}")
+            if not _INR.search(denominator_text) and source == "unit":
+                source = "label"  # the unit cell named no currency: the rupee came from the row's wording
+            return (match, source) if with_source else match
+    return none
 
 
 # Plausibility bounds on normalised values (largest emitters are ~10^9 tCO2e incl. Scope 3).
@@ -213,6 +225,18 @@ SUSPECT_BELOW = {
 def suspiciously_small(metric: str, value: float | None) -> bool:
     limit = SUSPECT_BELOW.get(metric)
     return limit is not None and value is not None and 0 < value < limit
+
+
+# The largest any one company reports: NTPC's Scope 1 is about 0.3 Gt and Saudi Aramco's Scope 3 about
+# 1.6 Gt. A figure above these is a year, a target or a unit read wrongly, never a company's emissions.
+METRIC_MAX = {
+    "ghg_scope1": 1e9, "ghg_scope2": 1e9, "ghg_scope2_location": 1e9, "ghg_scope2_market": 1e9,
+    "ghg_scope12_total": 1.5e9, "ghg_scope3": 3e9,
+}
+
+
+def plausible_for(metric: str, value: float) -> bool:
+    return value <= METRIC_MAX.get(metric, float("inf"))
 
 
 def plausible(value: float, canonical: str) -> bool:
