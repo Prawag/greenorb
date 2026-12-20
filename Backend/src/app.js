@@ -8,7 +8,7 @@ import { benchmarksRouter, companiesRouter, globeRouter, productsRouter } from '
 import { metricsRouter, reportsRouter } from './routes/reports.js';
 import { flagsRouter } from './routes/flags.js';
 import { ingestRouter, jobsRouter } from './routes/ingest.js';
-import { askRouter, authRouter, healthRouter, sitemapRouter, statsRouter } from './routes/misc.js';
+import { askRouter, authRouter, healthRouter, pipelineRouter, sitemapRouter, statsRouter } from './routes/misc.js';
 
 export function createApp({ db, config, llm, features = { vector: false } }) {
   const app = express();
@@ -56,6 +56,7 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
   app.use('/api/health', healthRouter(deps));
   app.use('/api/auth', authRouter(deps));
   app.use('/api/stats', statsRouter(deps));
+  app.use('/api/pipeline', pipelineRouter(deps));
   app.use('/api/companies', companiesRouter(deps));
   app.use('/api/globe', globeRouter(deps));
   app.use('/api/benchmarks', benchmarksRouter(deps));
@@ -107,7 +108,7 @@ export function cachePolicy(req, res, next) {
   }
   const p = req.path;
   let policy;
-  if (req.get('authorization') || p.startsWith('/auth') || p.startsWith('/jobs') || p.startsWith('/ingest')) policy = 'private, no-store';
+  if (req.get('authorization') || p.startsWith('/auth') || p.startsWith('/jobs') || p.startsWith('/ingest') || p.startsWith('/pipeline')) policy = 'private, no-store';
   else if (p.startsWith('/health')) policy = 'public, max-age=0, s-maxage=15, stale-while-revalidate=300';
   else if (p.startsWith('/flags')) policy = 'public, max-age=0, s-maxage=30, stale-while-revalidate=86400';
   else if (/^\/reports\/\d+\/file/.test(p)) policy = 'public, max-age=3600';

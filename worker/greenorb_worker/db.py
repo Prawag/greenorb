@@ -237,6 +237,8 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         if has_column(conn, "reports", "llm_status"):
             conn.execute("UPDATE esg.reports SET llm_status = %s, error_code = NULL WHERE id = %s",
                          ((result.get("stats") or {}).get("llm_status"), report_id))
+        if has_column(conn, "reports", "zero_reason"):
+            conn.execute("UPDATE esg.reports SET zero_reason = %s WHERE id = %s", ((result.get("stats") or {}).get("zero_reason"), report_id))
         if store_file is not None:
             conn.execute(
                 "INSERT INTO esg.report_files (report_id, content) VALUES (%s, %s) ON CONFLICT (report_id) DO NOTHING",

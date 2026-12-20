@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import React from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useApi } from '../hooks/useApi.js';
@@ -32,7 +33,7 @@ export default function Review() {
 
   return (
     <div className="content">
-      <PageHead title="Review queue">
+      <PageHead title="Review queue" actions={<Link className="btn" to="/pipeline">Pipeline summary</Link>}>
         Possible problems found while reading reports, such as missing assurance, totals that don’t add up, or large unexplained changes. Each flag shows its evidence. Confirm real issues and dismiss false alarms; decisions are kept if a report is read again.
       </PageHead>
       {!reviewer.isReviewer && (

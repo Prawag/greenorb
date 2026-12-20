@@ -613,6 +613,21 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(csv).toContain(',500000,120000,');
   });
 
+  it('summarises the pipeline for reviewers only', async () => {
+    expect((await request(app).get('/api/pipeline')).status).toBe(401);
+    const c = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('pipe-co', 'Pipe Co') RETURNING id`);
+    await db.query(`INSERT INTO esg.reports (company_id, source_type, status, error, error_code) VALUES ($1, 'url', 'failed', 'Download failed: HTTP 404.', 'fetch_http')`, [c.id]);
+    await db.query(`INSERT INTO esg.reports (company_id, source_type, status, zero_reason, llm_status) VALUES ($1, 'url', 'processed', 'no_keywords', 'used'), ($1, 'url', 'processed', 'no_keywords', 'unavailable')`, [c.id]);
+    const res = await request(app).get('/api/pipeline').set(auth);
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toContain('no-store');
+    expect(res.body.failures_by_code).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'fetch_http', n: 1 })]));
+    expect(res.body.empty_reports_by_reason.find((x) => x.reason === 'no_keywords').n).toBe(2);
+    expect(res.body.llm_status).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'unavailable', n: 1 })]));
+    expect(res.body.recent_failures[0]).toMatchObject({ company_slug: 'pipe-co', error_code: 'fetch_http' });
+    expect(res.body.queue).toHaveProperty('queued');
+  });
+
   it('keeps the metric catalogue, its worker copy and esg.metric_defs identical', async () => {
     const { CATALOG, METRICS } = await import('../src/metrics.js');
     const { readFileSync, existsSync } = await import('node:fs');

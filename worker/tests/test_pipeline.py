@@ -70,3 +70,25 @@ def test_llm_provider_failover():
     data, provider = llm.chat_json("sys", "user")
     assert data == {"ok": True} and provider == "gemini"
     assert any("groq" in c for c in calls)
+
+
+def test_reports_without_figures_say_why():
+    from greenorb_worker.pdf import open_document
+    from greenorb_worker.pipeline import zero_reason
+    from tests.conftest import make_pdf
+    lines = lambda text: [(40, 60 + 12 * i, f"{text} {i}") for i in range(14)]
+    plain = open_document(make_pdf([lines("The board met and reviewed governance matters in the quarter")]))
+    assert zero_reason(plain, [], "used") == "no_keywords"
+    esg = open_document(make_pdf([lines("Scope 1 emissions and energy consumption are discussed in our charts for tCO2e")]))
+    assert zero_reason(esg, [], "used") == "keywords_no_tables"
+    assert zero_reason(esg, [], "unavailable") == "llm_missed"
+    assert zero_reason(esg, [object()], "used") == "values_rejected"
+    long = open_document(make_pdf([lines("Scope 1 emissions tCO2e energy")] * 3), max_pages=2)
+    assert zero_reason(long, [], "used") == "truncated"
+    res = analyse(make_pdf([lines("The board met and reviewed governance matters in the quarter")]), settings=settings(llm_providers=[]), llm=LLMClient(settings(llm_providers=[])))
+    assert res["stats"]["zero_reason"] == "no_keywords" and res["stats"]["pages_not_read"] == 0
+
+
+def test_reports_with_figures_have_no_zero_reason(brsr_pdf):
+    res = analyse(brsr_pdf, settings=settings(), llm=LLMClient(settings()))
+    assert res["stats"]["zero_reason"] is None
