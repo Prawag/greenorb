@@ -17,6 +17,7 @@ const SORTS = {
   disclosure: 's.disclosure_score',
   flags: 's.open_flags',
   year: 's.latest_year',
+  intensity: 'intensity_ghg',
   updated: 'c.updated_at',
 };
 
@@ -45,9 +46,20 @@ export function companiesRouter({ db, config }) {
     const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
     const offset = (q.page - 1) * q.limit;
     const rows = await db.query(
-      `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
+      `WITH peer AS (
+         -- Where each company's Scope 1 sits within its sector: the share of peers at or below it.
+         SELECT ps.company_id, count(*) OVER (PARTITION BY pc.sector)::int AS n,
+                round(100 * cume_dist() OVER (PARTITION BY pc.sector ORDER BY ps.scope1))::int AS pct
+           FROM esg.company_summary ps JOIN esg.companies pc ON pc.id = ps.company_id
+          WHERE ps.scope1 IS NOT NULL AND pc.sector IS NOT NULL
+       )
+       SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.disclosure_score, s.data_confidence,
               s.open_flags, s.open_material_flags, s.report_count, s.assurance_level, s.has_legacy_data,
+              CASE WHEN p.n >= 5 THEN p.pct END AS scope1_percentile, CASE WHEN p.n >= 5 THEN p.n END AS scope1_peers,
+              -- Scope 1 + 2 per INR crore of revenue, as the latest report prints it.
+              (SELECT pm.value FROM esg.public_metrics pm WHERE pm.company_id = c.id AND pm.metric = 'intensity_ghg_revenue'
+                ORDER BY pm.fiscal_year DESC, pm.is_primary DESC, pm.confidence DESC LIMIT 1) AS intensity_ghg,
               -- Scope 1 by year, for the directory's trend line: the best public figure of each of the last six years.
               (SELECT json_agg(json_build_array(t.fiscal_year, t.value) ORDER BY t.fiscal_year)
                  FROM (SELECT DISTINCT ON (pm.fiscal_year) pm.fiscal_year, pm.value
@@ -57,6 +69,7 @@ export function companiesRouter({ db, config }) {
               count(*) OVER () AS total
          FROM esg.companies c
          JOIN esg.company_summary s ON s.company_id = c.id
+         LEFT JOIN peer p ON p.company_id = c.id
         WHERE ($1::text IS NULL OR c.name ILIKE '%' || $1 || '%' OR c.ticker ILIKE $1 OR EXISTS (
                 SELECT 1 FROM unnest(c.aliases) a WHERE a ILIKE '%' || $1 || '%'))
           AND ($2::text IS NULL OR c.sector = $2)

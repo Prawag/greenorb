@@ -581,6 +581,15 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ n: 5, insufficient: false, median: 300, fiscal_years: [2024, 2025], sector_spellings: expect.arrayContaining(['Cement & Lime', 'cement and lime']) });
     expect(res.body.company).toMatchObject({ slug: 'bench-1', rank: 2, percentile: 40 });
+    // The directory carries each company's place among its sector peers (exact sector spelling, five or more).
+    await db.query(`UPDATE esg.companies SET sector = 'Cement & Lime' WHERE slug LIKE 'bench-%'`);
+    const b3 = await db.one(`SELECT id FROM esg.companies WHERE slug = 'bench-3'`);
+    await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+                    SELECT $1, id, 'intensity_ghg_revenue', 2025, 19.06, 'tCO2e/INR crore', 'table', 0.87, true, true, 3, 'q' FROM esg.reports WHERE company_id = $1`, [b3.id]);
+    const dir = (await request(app).get('/api/companies?q=Bench&sort=scope1&order=asc&limit=50')).body.data;
+    expect(dir.filter((x) => x.scope1 != null).map((x) => [x.slug, x.scope1_percentile, x.scope1_peers])).toEqual([['bench-0', 20, 5], ['bench-1', 40, 5], ['bench-2', 60, 5], ['bench-3', 80, 5], ['bench-4', 100, 5]]);
+    expect(dir.find((x) => x.slug === 'bench-3').intensity_ghg).toBe(19.06);
+    expect((await request(app).get('/api/companies?q=Bench&sort=intensity')).body.data[0].slug).toBe('bench-3');
     const fy = await request(app).get('/api/benchmarks?sector=cement%20and%20lime&metric=ghg_scope1&fy=2025');
     expect(fy.body).toMatchObject({ n: 4, insufficient: true });
     expect((await request(app).get('/api/benchmarks?sector=Nowhere&metric=ghg_scope1')).body).toMatchObject({ n: 0, insufficient: true });

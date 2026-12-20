@@ -595,3 +595,13 @@ p { max-width: 72ch; }
   .evidence-split { grid-template-columns: 1fr; }
   .evidence-split .evidence-print { position: static; }
 }
+
+/* Directory: column chooser and peer position */
+.col-menu { position: relative; }
+.col-menu > summary { list-style: none; cursor: pointer; }
+.col-menu > summary::-webkit-details-marker { display: none; }
+.col-menu-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 190px; padding: 10px 12px; display: grid; gap: 6px; background: var(--glass-strong); border: 1px solid var(--line-2); border-radius: var(--r-sm); box-shadow: var(--shadow); font-size: 13px; }
+.col-menu-list label { display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; }
+.peer { display: inline-grid; gap: 3px; min-width: 120px; }
+.peer-track { position: relative; height: 4px; border-radius: 2px; background: var(--line-2); }
+.peer-track i { position: absolute; top: -3px; width: 2px; height: 10px; margin-left: -1px; background: var(--lime); border-radius: 1px; }
