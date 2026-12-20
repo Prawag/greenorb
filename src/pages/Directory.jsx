@@ -5,6 +5,7 @@ import { readUrl } from '../api.js';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Assurance, Empty, ErrorNotice, PageHead, Pager, Panel, SkelRows } from '../components/ui.jsx';
+import { Sparkline, Delta } from '../components/Statement.jsx';
 import { fmtCompact } from '../format.js';
 
 const COLS = [
@@ -16,6 +17,13 @@ const COLS = [
   { key: 'disclosure', label: 'Disclosure', num: true },
   { key: 'flags', label: 'Open flags', num: true },
 ];
+
+/** Change of the latest year on the year before it, when both are there and the earlier one is not zero. */
+export function trendChange(trend) {
+  const [prev, last] = trend.slice(-2);
+  if (!prev || !last || last[0] - prev[0] !== 1 || !prev[1]) return null;
+  return ((last[1] - prev[1]) / prev[1]) * 100;
+}
 
 export default function Directory() {
   useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, disclosure scores and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
@@ -30,7 +38,7 @@ export default function Directory() {
   const order = params.get('order') || '';
   const page = Number(params.get('page') || 1);
   const [search, setSearch] = useState(q);
-  const limit = 25;
+  const limit = 50;
 
   const update = (patch) => {
     const next = new URLSearchParams(params);
@@ -104,6 +112,7 @@ export default function Directory() {
                       </button>
                     </th>
                   ))}
+                  <th title="Scope 1 over the last six fiscal years, and the change on the previous year">Scope 1 trend</th>
                   <th>Assurance</th>
                 </tr>
               </thead>
@@ -121,6 +130,14 @@ export default function Directory() {
                       <td className="num">{fmtCompact(c.scope3)}</td>
                       <td className="num">{c.disclosure_score ?? <span className="faint">–</span>}</td>
                       <td className="num" style={{ color: c.open_material_flags ? 'var(--red)' : undefined }}>{c.open_flags || <span className="faint">–</span>}</td>
+                      <td>
+                        {c.scope1_trend?.length > 1 ? (
+                          <span className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+                            <Sparkline points={c.scope1_trend.map(([fy, value]) => ({ fiscal_year: fy, value }))} label={`Scope 1, FY${c.scope1_trend[0][0]} to FY${c.scope1_trend[c.scope1_trend.length - 1][0]}`} />
+                            <span className="small"><Delta pct={trendChange(c.scope1_trend)} /></span>
+                          </span>
+                        ) : <span className="faint">–</span>}
+                      </td>
                       <td>
                         {c.latest_year ? <Assurance level={c.assurance_level} />
                           : c.has_legacy_data ? <span className="tag tag-quiet" title="Only v3 figures without source pages, which are not shown">Needs a report</span>

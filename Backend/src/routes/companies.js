@@ -48,6 +48,12 @@ export function companiesRouter({ db, config }) {
       `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.disclosure_score, s.data_confidence,
               s.open_flags, s.open_material_flags, s.report_count, s.assurance_level, s.has_legacy_data,
+              -- Scope 1 by year, for the directory's trend line: the best public figure of each of the last six years.
+              (SELECT json_agg(json_build_array(t.fiscal_year, t.value) ORDER BY t.fiscal_year)
+                 FROM (SELECT DISTINCT ON (pm.fiscal_year) pm.fiscal_year, pm.value
+                         FROM esg.public_metrics pm
+                        WHERE pm.company_id = c.id AND pm.metric = 'ghg_scope1' AND pm.fiscal_year > s.latest_year - 6
+                        ORDER BY pm.fiscal_year, pm.is_primary DESC, (pm.status = 'verified') DESC, pm.confidence DESC, pm.id DESC) t) AS scope1_trend,
               count(*) OVER () AS total
          FROM esg.companies c
          JOIN esg.company_summary s ON s.company_id = c.id
