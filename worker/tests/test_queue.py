@@ -229,3 +229,18 @@ def test_storage_tight_compares_with_the_limit(conn):
     assert db.storage_tight(conn, SimpleNamespace(storage_limit_mb=int(mb) + 100, storage_reserve_mb=64)) is False
     assert db.storage_tight(conn, SimpleNamespace(storage_limit_mb=int(mb) + 10, storage_reserve_mb=64)) is True
     assert [t["name"] for t in db.storage_report(conn)]
+
+
+def test_suspects_include_years_impossible_values_and_water_per_employee(conn):
+    from greenorb_worker.units import SUSPECT_BELOW
+    c, r = _report(conn, "Suspect Patterns Co", status="processed")
+    add = lambda metric, fy, value, raw, unit="tCO2e", primary=True: conn.execute(
+        """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, method, confidence, grounded, is_primary)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, 'table', 0.9, true, %s)""", (c, r, metric, fy, value, unit, raw, primary))
+    add("ghg_scope1", 2023, 2023e6, "2023")
+    add("ghg_scope1", 2025, 48500, "48,500")
+    add("intensity_ghg_revenue", 2025, 2.441e9, "244.10", "tCO2e/INR crore")
+    add("water_withdrawal", 2025, 5892.2, "5,892.20", "m3")
+    add("employees_total", 2025, 15138, "15,138", "people")
+    got = {(x["metric"], x["fiscal_year"]) for x in db.suspect_metrics(conn, SUSPECT_BELOW) if x["company"] == "Suspect Patterns Co"}
+    assert got == {("ghg_scope1", 2023), ("intensity_ghg_revenue", 2025), ("water_withdrawal", 2025)}

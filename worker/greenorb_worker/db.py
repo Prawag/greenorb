@@ -524,7 +524,28 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
                 ORDER BY c.name, m.fiscal_year DESC""",
             (metric, limit),
         ).fetchall()
-    return out
+    # The patterns the 20 Dec reader fixes correct (and migration 016 hides from public figures): bare years
+    # read as figures, emissions or intensities no company reaches, and water too small for the workforce.
+    out += conn.execute(
+        """SELECT m.id, m.metric, m.fiscal_year, m.value, m.unit, m.raw_value, m.raw_unit, m.page, m.report_id, m.company_id,
+                  c.name AS company, r.source_type, r.file_name, r.status AS report_status,
+                  (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id)) AS refetchable
+             FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+            WHERE m.status = 'extracted' AND m.method <> 'legacy' AND m.value IS NOT NULL AND (
+                  (coalesce(m.raw_value, '') ~ '^\s*\(?(19[5-9][0-9]|20[0-9][0-9])\)?\s*$'
+                   AND (abs(regexp_replace(m.raw_value, '\D', '', 'g')::int - m.fiscal_year) <= 6
+                        OR (regexp_replace(m.raw_value, '\D', '', 'g')::int >= 2025 AND regexp_replace(m.raw_value, '\D', '', 'g')::int % 5 = 0)))
+               OR (m.metric IN ('ghg_scope1', 'ghg_scope2', 'ghg_scope2_location', 'ghg_scope2_market') AND m.value > 1e9)
+               OR (m.metric = 'ghg_scope12_total' AND m.value > 1.5e9) OR (m.metric = 'ghg_scope3' AND m.value > 3e9)
+               OR (m.metric = 'intensity_ghg_revenue' AND m.value > 20000) OR (m.metric = 'intensity_energy_revenue' AND m.value > 200000)
+               OR (m.metric = 'intensity_water_revenue' AND m.value > 5000000) OR (m.metric = 'intensity_waste_revenue' AND m.value > 100000)
+               OR (m.metric IN ('water_withdrawal', 'water_consumption') AND m.is_primary AND EXISTS (
+                     SELECT 1 FROM esg.metrics e WHERE e.report_id = m.report_id AND e.metric = 'employees_total' AND e.fiscal_year = m.fiscal_year
+                        AND e.value >= 50 AND m.value < e.value)))
+            ORDER BY c.name, m.fiscal_year DESC"""
+    ).fetchall()
+    seen: set[int] = set()
+    return [r for r in out if not (r["id"] in seen or seen.add(r["id"]))]
 
 
 def requeue_report(conn: psycopg.Connection, report_id: int, company_id: int, reason: str) -> bool:

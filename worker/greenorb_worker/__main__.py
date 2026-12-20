@@ -151,7 +151,8 @@ def cmd_analyse(settings: Settings, path: str, year: int | None, as_json: bool) 
 
 
 def cmd_suspects(settings: Settings, requeue: bool) -> int:
-    """List stored figures that are too small to be company totals (usually a dropped "lakh" or "'000").
+    """List stored figures the reader now reads differently: too small to be company totals (a dropped "lakh" or
+    "'000"), bare years read as figures, and emissions or intensities no company reaches.
     A dry run by default: nothing changes unless --requeue is given, and then the reports are only read again."""
     from .units import SUSPECT_BELOW
 
@@ -160,10 +161,10 @@ def cmd_suspects(settings: Settings, requeue: bool) -> int:
     reports: dict[int, dict] = {}
     for r in rows:
         print(f"{r['company'][:38]:38} report #{r['report_id']:<6} p.{r['page'] or '?':<4} {r['metric']:20} FY{r['fiscal_year']} "
-              f"{r['value']:>12,.2f} {r['unit']:5} (printed: {r['raw_value']} {r['raw_unit'] or ''})")
+              f"{r['value']:>16,.2f} {r['unit']:5} (printed: {r['raw_value']} {r['raw_unit'] or ''})")
         reports[r["report_id"]] = r
     local = [r for r in reports.values() if not r["refetchable"]]
-    print(f"\n{len(rows)} figure(s) in {len(reports)} report(s) look too small. "
+    print(f"\n{len(rows)} figure(s) in {len(reports)} report(s) need reading again. "
           f"{len(local)} of those reports came from a local folder: read them again with `bulk <folder> --retry-suspect`.")
     if requeue:
         n = sum(db.requeue_report(conn, r["report_id"], r["company_id"], "Read again: a figure looked too small for its unit.")
