@@ -51,6 +51,21 @@ def _set_code(conn: psycopg.Connection, table: str, row_id: int | None, code: st
         conn.execute(f"UPDATE esg.{table} SET error_code = %s WHERE id = %s", (code, row_id))
 
 
+def heartbeat(conn: psycopg.Connection, worker_id: str, *, state: str = "idle", jobs_done: int = 0, version: str | None = None,
+              llm: str | None = None, mode: str | None = None) -> bool:
+    """Record that this worker is alive (no-op until the API has applied migration 014)."""
+    if not conn.execute("SELECT to_regclass('esg.workers') IS NOT NULL AS ok").fetchone()["ok"]:
+        return False
+    conn.execute(
+        """INSERT INTO esg.workers (id, version, state, jobs_done, llm, mode) VALUES (%s, %s, %s, %s, %s, %s)
+           ON CONFLICT (id) DO UPDATE SET last_seen = now(), state = EXCLUDED.state, jobs_done = EXCLUDED.jobs_done,
+                 version = coalesce(EXCLUDED.version, esg.workers.version), llm = coalesce(EXCLUDED.llm, esg.workers.llm),
+                 mode = coalesce(EXCLUDED.mode, esg.workers.mode)""",
+        (worker_id, version, state, jobs_done, llm, mode),
+    )
+    return True
+
+
 # ── Queue ─────────────────────────────────────────────────────────────────────
 def requeue_stale(conn: psycopg.Connection, minutes: int) -> int:
     """Put jobs whose worker went silent back in the queue. A job that has already used all its
@@ -166,7 +181,7 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
     report_id, company_id = report["id"], report["company_id"]
     with conn.transaction():
         conn.execute(
-            "DELETE FROM esg.metrics WHERE report_id = %s AND method IN ('table','llm','table+llm') AND status <> 'verified'",
+            "DELETE FROM esg.metrics WHERE report_id = %s AND method IN ('table','prose','llm','table+llm') AND status <> 'verified'",
             (report_id,),
         )
         reviewed = {
@@ -184,9 +199,13 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         # it, they are left out rather than failing the whole report on the old CHECK constraint.
         catalogue = conn.execute("SELECT to_regclass('esg.metric_defs') IS NOT NULL AS ok").fetchone()["ok"]
         known = {r["key"] for r in conn.execute("SELECT key FROM esg.metric_defs").fetchall()} if catalogue else LEGACY_METRICS
+        # 'prose' readings need migration 015; on an older schema they are left out the same way.
+        prose_ok = "prose" in (conn.execute(
+            "SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'metrics_method_check' AND conrelid = 'esg.metrics'::regclass"
+        ).fetchone() or {"d": "prose"})["d"]
         metric_ids: dict[tuple[str, int], int] = {}
         for c in sorted(result["candidates"], key=lambda c: -c.confidence):
-            if c.metric not in known:
+            if c.metric not in known or (c.method == "prose" and not prose_ok):
                 continue
             row = conn.execute(
                 """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, period_label, value, unit, raw_value,
@@ -281,6 +300,84 @@ def save_extras(conn: psycopg.Connection, *, report_id: int, company_id: int, fi
     if provenance and has_schema(conn, "provenance"):
         conn.execute("UPDATE esg.reports SET provenance = %s WHERE id = %s", (Jsonb(provenance), report_id))
     return n
+
+
+def database_mb(conn: psycopg.Connection) -> float:
+    return float(conn.execute("SELECT pg_database_size(current_database()) / 1048576.0 AS mb").fetchone()["mb"])
+
+
+def storage_tight(conn: psycopg.Connection, settings) -> bool:
+    """True when the database is within STORAGE_RESERVE_MB of STORAGE_LIMIT_MB. Then only what a figure needs
+    is stored (its cited pages' text); snapshots and extra page text wait, so a full database never stops
+    figures from being saved."""
+    try:
+        return database_mb(conn) > settings.storage_limit_mb - settings.storage_reserve_mb
+    except Exception:
+        return False
+
+
+def storage_report(conn: psycopg.Connection) -> list[dict]:
+    """The esg tables by size, largest first, with what their rows hold."""
+    return conn.execute(
+        """SELECT c.relname AS name, pg_total_relation_size(c.oid) / 1048576.0 AS mb, c.reltuples::bigint AS rows
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'esg' AND c.relkind = 'r' ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 12"""
+    ).fetchall()
+
+
+_RELEVANT = r"(scope\s*[123]|emission|greenhouse|ghg|tco2|energy|electricity|fuel|renewable|water|effluent|waste|recycl|assur|target|net[ -]?zero|kilolit|\mgj\M|\mmwh\M)"
+
+
+def trim_plan(conn: psycopg.Connection, *, text_chars: int, snapshot_bytes: int) -> dict:
+    """What `trim` would delete: page text beyond `text_chars` a report (pages a figure or flag cites are always
+    kept; then the pages densest in ESG terms), and snapshots beyond `snapshot_bytes` a report (the page with
+    the most figures is always kept). Read only."""
+    conn.execute("DROP TABLE IF EXISTS pg_temp.trim_chunks, pg_temp.trim_images")
+    conn.execute(
+        f"""CREATE TEMP TABLE trim_chunks AS
+            WITH page AS (
+              SELECT report_id, page, sum(length(content)) AS chars,
+                     sum(length(content) - length(regexp_replace(content, '{_RELEVANT}', '', 'gi')))::float / greatest(sum(length(content)), 1) AS density
+                FROM esg.chunks GROUP BY report_id, page
+            ), cited AS (
+              SELECT DISTINCT report_id, page FROM esg.metrics WHERE page IS NOT NULL
+              UNION SELECT DISTINCT report_id, (evidence->>'page')::int FROM esg.flags
+                     WHERE report_id IS NOT NULL AND evidence->>'page' ~ '^[0-9]+$'
+            ), ranked AS (
+              SELECT p.report_id, p.page, p.chars, c.page IS NOT NULL AS cited,
+                     sum(p.chars) OVER (PARTITION BY p.report_id ORDER BY (c.page IS NOT NULL) DESC, p.density DESC, p.page
+                                        ROWS UNBOUNDED PRECEDING) AS running
+                FROM page p LEFT JOIN cited c ON c.report_id = p.report_id AND c.page = p.page
+            )
+            SELECT report_id, page, chars FROM ranked WHERE NOT cited AND running > %s""",
+        (text_chars,),
+    )
+    if conn.execute("SELECT to_regclass('esg.page_images') IS NOT NULL AS ok").fetchone()["ok"]:
+        conn.execute(
+            """CREATE TEMP TABLE trim_images AS
+               SELECT report_id, page, bytes FROM (
+                 SELECT report_id, page, octet_length(content) AS bytes,
+                        row_number() OVER w AS rn, sum(octet_length(content)) OVER w AS running
+                   FROM esg.page_images
+                 WINDOW w AS (PARTITION BY report_id ORDER BY jsonb_array_length(boxes) DESC, page ROWS UNBOUNDED PRECEDING)
+               ) x WHERE rn > 1 AND running > %s""",
+            (snapshot_bytes,),
+        )
+    else:
+        conn.execute("CREATE TEMP TABLE trim_images (report_id bigint, page int, bytes bigint)")
+    t = conn.execute("SELECT count(*) AS pages, count(DISTINCT report_id) AS reports, coalesce(sum(chars), 0) AS chars FROM trim_chunks").fetchone()
+    i = conn.execute("SELECT count(*) AS pages, count(DISTINCT report_id) AS reports, coalesce(sum(bytes), 0) AS bytes FROM trim_images").fetchone()
+    return {"text_pages": t["pages"], "text_reports": t["reports"], "text_chars": int(t["chars"]),
+            "image_pages": i["pages"], "image_reports": i["reports"], "image_bytes": int(i["bytes"])}
+
+
+def trim_apply(conn: psycopg.Connection) -> tuple[int, int]:
+    """Delete what trim_plan chose. Returns (passages deleted, snapshots deleted)."""
+    with conn.transaction():
+        n_text = conn.execute("DELETE FROM esg.chunks c USING trim_chunks t WHERE c.report_id = t.report_id AND c.page = t.page").rowcount
+        n_img = conn.execute("DELETE FROM esg.page_images i USING trim_images t WHERE i.report_id = t.report_id AND i.page = t.page").rowcount \
+            if conn.execute("SELECT to_regclass('esg.page_images') IS NOT NULL AS ok").fetchone()["ok"] else 0
+    return n_text, n_img
 
 
 def save_snapshots(conn: psycopg.Connection, report_id: int, snapshots: list | None) -> int:
@@ -427,7 +524,28 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
                 ORDER BY c.name, m.fiscal_year DESC""",
             (metric, limit),
         ).fetchall()
-    return out
+    # The patterns the 20 Dec reader fixes correct (and migration 016 hides from public figures): bare years
+    # read as figures, emissions or intensities no company reaches, and water too small for the workforce.
+    out += conn.execute(
+        """SELECT m.id, m.metric, m.fiscal_year, m.value, m.unit, m.raw_value, m.raw_unit, m.page, m.report_id, m.company_id,
+                  c.name AS company, r.source_type, r.file_name, r.status AS report_status,
+                  (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id)) AS refetchable
+             FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+            WHERE m.status = 'extracted' AND m.method <> 'legacy' AND m.value IS NOT NULL AND (
+                  (coalesce(m.raw_value, '') ~ '^\s*\(?(19[5-9][0-9]|20[0-9][0-9])\)?\s*$'
+                   AND (abs(regexp_replace(m.raw_value, '\D', '', 'g')::int - m.fiscal_year) <= 6
+                        OR (regexp_replace(m.raw_value, '\D', '', 'g')::int >= 2025 AND regexp_replace(m.raw_value, '\D', '', 'g')::int % 5 = 0)))
+               OR (m.metric IN ('ghg_scope1', 'ghg_scope2', 'ghg_scope2_location', 'ghg_scope2_market') AND m.value > 1e9)
+               OR (m.metric = 'ghg_scope12_total' AND m.value > 1.5e9) OR (m.metric = 'ghg_scope3' AND m.value > 3e9)
+               OR (m.metric = 'intensity_ghg_revenue' AND m.value > 20000) OR (m.metric = 'intensity_energy_revenue' AND m.value > 200000)
+               OR (m.metric = 'intensity_water_revenue' AND m.value > 5000000) OR (m.metric = 'intensity_waste_revenue' AND m.value > 100000)
+               OR (m.metric IN ('water_withdrawal', 'water_consumption') AND m.is_primary AND EXISTS (
+                     SELECT 1 FROM esg.metrics e WHERE e.report_id = m.report_id AND e.metric = 'employees_total' AND e.fiscal_year = m.fiscal_year
+                        AND e.value >= 50 AND m.value < e.value)))
+            ORDER BY c.name, m.fiscal_year DESC"""
+    ).fetchall()
+    seen: set[int] = set()
+    return [r for r in out if not (r["id"] in seen or seen.add(r["id"]))]
 
 
 def requeue_report(conn: psycopg.Connection, report_id: int, company_id: int, reason: str) -> bool:

@@ -94,7 +94,7 @@ export default function Ingest() {
       <PageHead title="Add a report">
         Upload a sustainability, BRSR or annual report, or paste a link to one. GreenOrb reads the emissions, energy, water and waste figures and links each one to its page.
       </PageHead>
-      {health?.worker?.stalled && <Notice tone="warn">Reports have waited over two minutes. The report reader (worker) may not be running.</Notice>}
+      {health?.worker?.stalled && <Notice tone="warn">Reports have waited over three hours. The scheduled report reader may not be running.</Notice>}
       {!canSubmit && <Notice tone="info" action={<button className="btn btn-sm" onClick={reviewer.open}>Reviewer sign-in</button>}>Adding reports requires reviewer access.</Notice>}
 
       <div className="grid grid-main">
@@ -174,9 +174,9 @@ export default function Ingest() {
               <table className="table">
                 <tbody>
                   {recent.data.data.map((j) => (
-                    <tr key={j.id} className={j.report_id ? 'link' : ''} onClick={() => j.report_id && navigate(`/reports/${j.report_id}`)}>
+                    <tr key={j.id} className={j.report_id ? 'link' : ''} onClick={(e) => { if (j.report_id && !e.target.closest('a')) navigate(`/reports/${j.report_id}`); }}>
                       <td>
-                        <div className="name">{j.company_name}</div>
+                        {j.report_id ? <Link className="name" to={`/reports/${j.report_id}`}>{j.company_name}</Link> : <div className="name">{j.company_name}</div>}
                         <div className="sub">{timeAgo(j.updated_at)}</div>
                       </td>
                       <td style={{ textAlign: 'right' }}>{j.status === 'running' ? <span className="tag tag-info">{j.progress}%</span> : <StatusTag status={j.status} />}</td>

@@ -33,6 +33,9 @@ export const EMPTY = {
 };
 const LLM = { used: 'Read with the AI reader', unavailable: 'AI reader unavailable at the time', not_configured: 'No AI reader configured', 'not recorded': 'Not recorded' };
 
+export const STAGES = { fetch: 'Download', parse: 'Read the PDF layout', tables: 'Read tables', llm: 'AI reader', checks: 'Assurance, targets and flags', index: 'Page text for Ask', snapshots: 'Page snapshots' };
+export const workerState = (w) => (!w.alive ? (w.state === 'stopped' ? 'Stopped' : 'Not responding') : w.state === 'working' ? 'Reading a report' : 'Waiting for work');
+
 /** Rows of a count table with each row's share of the total, largest first. */
 export function shares(rows, key) {
   const total = rows.reduce((a, r) => a + r.n, 0);
@@ -83,6 +86,37 @@ export default function Pipeline() {
               </tr></tbody>
             </table>
           </Panel>
+          <div className="grid grid-2 mt-20">
+            <Panel title="Workers" hint={`${data.workers_alive} alive now. A worker counts as alive for two minutes after its last heartbeat.`} flush>
+              {data.workers.length ? (
+                <table className="table dense">
+                  <thead><tr><th>Worker</th><th>State</th><th className="num">Reports read</th><th>Last heartbeat</th></tr></thead>
+                  <tbody>
+                    {data.workers.map((w) => (
+                      <tr key={w.id} className={w.alive ? '' : 'dim'}>
+                        <td><div className="metric">{w.id}</div><div className="sub">{[w.mode, w.version && `v${w.version}`, w.llm].filter(Boolean).join(', ')}</div></td>
+                        <td><span className={`tag ${w.alive ? (w.state === 'working' ? 'tag-info' : 'tag-ok') : 'tag-quiet'}`}>{workerState(w)}</span></td>
+                        <td className="num">{w.jobs_done}</td>
+                        <td className="nowrap muted">{timeAgo(w.last_seen)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : <Empty>No worker has reported in yet. Workers report after they update to this version.</Empty>}
+            </Panel>
+            <Panel title="Where the time goes" hint="Seconds per stage over the last 100 reports read" flush>
+              {data.stage_timings.length ? (
+                <table className="table dense">
+                  <thead><tr><th>Stage</th><th className="num">Median</th><th className="num">Slowest</th><th className="num">Reports</th></tr></thead>
+                  <tbody>
+                    {data.stage_timings.map((t) => (
+                      <tr key={t.stage}><td className="metric">{STAGES[t.stage] || t.stage}</td><td className="num">{t.median_s} s</td><td className="num">{t.max_s} s</td><td className="num">{t.reports}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : <Empty>No timings yet. They are recorded for reports read from this version on.</Empty>}
+            </Panel>
+          </div>
           <div className="grid grid-2 mt-20">
             <Panel title="Reports read without figures" hint={`${data.empty_reports.toLocaleString()} processed reports hold no figure`} flush>
               <Counts rows={shares(data.empty_reports_by_reason, 'reason')} labels={EMPTY} name="Reason" />

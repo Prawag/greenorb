@@ -100,7 +100,7 @@ export function StatusTag({ status }) {
 export function Basis({ method, confidence, status }) {
   if (status === 'verified') return <span className="basis"><b>Checked by a reviewer</b></span>;
   if (method === 'legacy') return <span className="basis" style={{ color: 'var(--amber)' }}>Unverified import from v3</span>;
-  const label = { table: 'Read from table', llm: 'Read by AI, found on page', 'table+llm': 'Table and AI agree', manual: 'Entered manually' }[method] || METHOD_LABELS[method] || method;
+  const label = { table: 'Read from table', prose: 'Read from a sentence', llm: 'Read by AI, found on page', 'table+llm': 'Table and AI agree', manual: 'Entered manually' }[method] || METHOD_LABELS[method] || method;
   return <span className="basis" title="How sure GreenOrb is that this reading is correct"><b>{label}</b> ({Math.round((confidence ?? 0) * 100)}% confidence)</span>;
 }
 

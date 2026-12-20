@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "size": "node scripts/check-bundle.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.577.0",

@@ -68,8 +68,22 @@ def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = N
             log.info("Queued %d report(s) again that were read while the LLM was unavailable.", n)
     done = 0
     last_stale_check = 0.0
+    last_beat = 0.0
+    llm_names = " → ".join(f"{p.name}({p.model})" for p in llm.providers) or "none"
+    mode = "drain" if drain else "local" if (local_files or only_local) else "run"
+
+    def beat(state: str, force: bool = False) -> None:
+        nonlocal last_beat
+        if force or time.time() - last_beat > 30:
+            try:
+                db.heartbeat(conn, settings.worker_id, state=state, jobs_done=done, version=__version__, llm=llm_names, mode=mode)
+            except Exception as exc:  # a heartbeat must never stop the worker
+                log.debug("heartbeat failed: %s", exc)
+            last_beat = time.time()
+
     while not _stop:
         try:
+            beat("idle")
             if time.time() - last_stale_check > 60:
                 n = db.requeue_stale(conn, settings.stale_lock_minutes)
                 if n:
@@ -90,12 +104,18 @@ def cmd_run(settings: Settings, *, drain: bool = False, max_jobs: int | None = N
                 break
             time.sleep(settings.poll_seconds)
             continue
+        beat("working", force=True)
         outcome = process_job(conn, job, settings, llm)
         log.info("Job %s → %s", job["id"], outcome)
         done += 1
+        beat("idle", force=True)
         if max_jobs and done >= max_jobs:
             break
     log.info("Worker stopped after %d job(s).", done)
+    try:
+        beat("stopped", force=True)
+    except Exception:
+        pass
     conn.close()
     return 0
 
@@ -131,7 +151,8 @@ def cmd_analyse(settings: Settings, path: str, year: int | None, as_json: bool) 
 
 
 def cmd_suspects(settings: Settings, requeue: bool) -> int:
-    """List stored figures that are too small to be company totals (usually a dropped "lakh" or "'000").
+    """List stored figures the reader now reads differently: too small to be company totals (a dropped "lakh" or
+    "'000"), bare years read as figures, and emissions or intensities no company reaches.
     A dry run by default: nothing changes unless --requeue is given, and then the reports are only read again."""
     from .units import SUSPECT_BELOW
 
@@ -140,10 +161,10 @@ def cmd_suspects(settings: Settings, requeue: bool) -> int:
     reports: dict[int, dict] = {}
     for r in rows:
         print(f"{r['company'][:38]:38} report #{r['report_id']:<6} p.{r['page'] or '?':<4} {r['metric']:20} FY{r['fiscal_year']} "
-              f"{r['value']:>12,.2f} {r['unit']:5} (printed: {r['raw_value']} {r['raw_unit'] or ''})")
+              f"{r['value']:>16,.2f} {r['unit']:5} (printed: {r['raw_value']} {r['raw_unit'] or ''})")
         reports[r["report_id"]] = r
     local = [r for r in reports.values() if not r["refetchable"]]
-    print(f"\n{len(rows)} figure(s) in {len(reports)} report(s) look too small. "
+    print(f"\n{len(rows)} figure(s) in {len(reports)} report(s) need reading again. "
           f"{len(local)} of those reports came from a local folder: read them again with `bulk <folder> --retry-suspect`.")
     if requeue:
         n = sum(db.requeue_report(conn, r["report_id"], r["company_id"], "Read again: a figure looked too small for its unit.")
@@ -176,6 +197,39 @@ def cmd_geocode(settings: Settings, apply: bool) -> int:
         if apply:
             db.save_hq(conn, c["id"], report_id, hq)
     print(f"\n{placed} of {len(todo)} companies without a city can be placed from stored page text." + ("" if apply else " Nothing was changed; add --apply to save."))
+    conn.close()
+    return 0
+
+
+def cmd_storage(settings: Settings, apply: bool, text_chars: int, snapshot_bytes: int) -> int:
+    """Show what takes space in the database and what `--apply` would free. A dry run by default."""
+    conn = _connect(settings)
+    before = db.database_mb(conn)
+    print(f"Database: {before:,.0f} MB of {settings.storage_limit_mb} MB"
+          f"{'  (near the limit: new reports store no snapshots or extra page text)' if db.storage_tight(conn, settings) else ''}\n")
+    for t in db.storage_report(conn):
+        print(f"  {t['name']:22} {t['mb']:8.1f} MB  {t['rows']:>10,} rows")
+    plan = db.trim_plan(conn, text_chars=text_chars, snapshot_bytes=snapshot_bytes)
+    print(f"\nTrim to {text_chars:,} characters of page text and {snapshot_bytes:,} bytes of snapshots a report:")
+    print(f"  page text: {plan['text_pages']:,} pages in {plan['text_reports']:,} reports, {plan['text_chars'] / 1e6:,.1f} M characters "
+          f"(about {plan['text_chars'] * 3 / 1048576:,.0f} MB with the search index)")
+    print(f"  snapshots: {plan['image_pages']:,} pages in {plan['image_reports']:,} reports, {plan['image_bytes'] / 1048576:,.1f} MB")
+    print("  Pages a figure or flag cites, and each report's most-cited snapshot, are always kept. No figure changes.")
+    if not apply:
+        print("\nNothing was changed. Add --apply to delete these rows and compact the two tables.")
+        conn.close()
+        return 0
+    n_text, n_img = db.trim_apply(conn)
+    print(f"\nDeleted {n_text:,} passages and {n_img:,} snapshots. Compacting tables (the site's evidence pages pause for a moment)...")
+    conn.autocommit = True
+    for table in ("esg.page_images", "esg.chunks"):
+        try:
+            conn.execute(f"VACUUM FULL {table}")
+        except Exception as exc:  # a rewrite needs room for the rows kept; plain VACUUM still lets new rows reuse the space
+            log.warning("VACUUM FULL %s failed (%s); running VACUUM instead.", table, str(exc).splitlines()[0])
+            conn.execute(f"VACUUM {table}")
+        print(f"  {table}: database now {db.database_mb(conn):,.0f} MB")
+    print(f"\nDatabase: {before:,.0f} MB -> {db.database_mb(conn):,.0f} MB")
     conn.close()
     return 0
 
@@ -667,6 +721,10 @@ def cmd_retext(settings: Settings, folder: str | None, limit: int | None, fill: 
         seen += 1
         try:
             n = reread_columns(conn, r, data, vector)
+            if fill and db.storage_tight(conn, settings):
+                log.warning("Stopping --fill: the database is within %d MB of its %d MB limit. Run `trim` first.",
+                            settings.storage_reserve_mb, settings.storage_limit_mb)
+                fill = False
             if fill:
                 n += fill_pages(conn, r, data, settings)
                 # Page snapshots for reports read before they were kept (evidence view).
@@ -760,6 +818,10 @@ def main(argv: list[str] | None = None) -> int:
     ev = sub.add_parser("eval", help="precision and recall of the table reader over worker/tests/golden")
     ev.add_argument("folder", nargs="?", default=None)
     ev.add_argument("--strict", action="store_true", help="exit 1 if a passing case fails or a known gap is fixed but not relabelled")
+    st = sub.add_parser("storage", help="show what takes space in the database and trim page text and snapshots (dry run)")
+    st.add_argument("--apply", action="store_true", help="delete the rows shown and compact the tables")
+    st.add_argument("--text-chars", type=int, default=None, help="page text to keep per report (default: PASSAGE_CHAR_BUDGET)")
+    st.add_argument("--snapshot-bytes", type=int, default=None, help="snapshots to keep per report (default: SNAPSHOT_BYTES)")
     gc = sub.add_parser("geocode", help="place companies at the city their filing states, from stored page text (dry run)")
     gc.add_argument("--apply", action="store_true", help="save the places found")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
@@ -799,6 +861,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_harvest(settings, args.seeds, args.count)
     if args.cmd == "analyse":
         return cmd_analyse(settings, args.pdf, args.year, args.json)
+    if args.cmd == "storage":
+        return cmd_storage(settings, args.apply, args.text_chars if args.text_chars is not None else settings.passage_char_budget,
+                           args.snapshot_bytes if args.snapshot_bytes is not None else settings.snapshot_bytes)
     if args.cmd == "geocode":
         return cmd_geocode(settings, args.apply)
     if args.cmd == "suspects":

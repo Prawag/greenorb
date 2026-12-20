@@ -20,6 +20,7 @@ from .metrics import METRICS
 from .numbers import detect_locale, detect_report_year
 from .pdf import open_document
 from .products import extract_lca, extract_products
+from .prose import extract_prose
 from . import provenance as prov
 from .select import merge
 from .snapshots import cited_pages, render_pages
@@ -115,6 +116,14 @@ def analyse(
 ) -> dict:
     """Pure analysis (no database): returns candidates, flags, chunks and report metadata."""
     t0 = time.time()
+    timings: dict[str, float] = {}
+    mark = [t0]
+
+    def lap(stage: str) -> None:
+        now = time.time()
+        timings[stage] = round(timings.get(stage, 0.0) + now - mark[0], 2)
+        mark[0] = now
+
     progress("parse", "Reading PDF layout", 15)
     try:
         doc = open_document(data, max_pages=settings.max_pages, ocr_pages=settings.ocr_pages)
@@ -127,8 +136,13 @@ def analyse(
         raise PermanentError("The PDF has no extractable text (scanned images and OCR unavailable).", "no_text")
     progress("parse", f"{doc.page_count} pages, {text_pages} with text, {sum(p.ocr for p in doc.pages)} OCR'd", 25)
 
+    lap("parse")
     progress("extract", "Parsing tables", 35)
     table, year, period_label, year_method, locale = read_tables(doc, year_hint)
+    # Figures stated in sentences, only for metric and year pairs no table gave.
+    prose = extract_prose(doc, year, locale, {(c.metric, c.fiscal_year) for c in table if c.value is not None})
+    table = table + prose
+    lap("tables")
     progress("extract", f"Table parser found {len(table)} readings", 45)
 
     have_families = {METRICS[c.metric].family for c in table if c.value is not None and c.fiscal_year == year}
@@ -145,6 +159,7 @@ def analyse(
         llm_notes.append("No LLM configured: table extraction only.")
     for n in llm_notes:
         progress("extract", n, 65)
+    lap("llm")
 
     candidates, conflicts = merge(table, llm_cands)
     if year is None:
@@ -161,8 +176,11 @@ def analyse(
     assurance = detect_assurance(doc)
     claims = detect_claims(doc)
     frameworks = detect_frameworks(doc)
-    flags = evaluate(candidates, report_year=year, assurance=assurance, claims=claims, conflicts=conflicts, history=history or {})
+    chart_pages = [p.number for p in doc.pages if p.chart]
+    flags = evaluate(candidates, report_year=year, assurance=assurance, claims=claims, conflicts=conflicts, history=history or {},
+                     chart_pages=chart_pages)
 
+    lap("checks")
     progress("index", "Building passages for Ask-the-report", 80)
     cited = {c.page for c in candidates if c.page}
     for f in flags:
@@ -186,6 +204,7 @@ def analyse(
 
     kept = [c for c in candidates if c.status != "rejected" and c.value is not None]
     llm_status = "not_configured" if not llm.configured else "unavailable" if any(n.startswith("LLM unavailable") for n in llm_notes) else "used"
+    lap("index")
     environmental = [c for c in kept if METRICS[c.metric].kind != "denominator"]
     stats = {
         "llm_status": llm_status,
@@ -194,7 +213,9 @@ def analyse(
         "pages_not_read": max(0, doc.page_count - len(doc.pages)),
         "locale": locale,
         "year_method": year_method,
-        "table_readings": len(table),
+        "table_readings": len(table) - len(prose),
+        "prose_readings": len(prose),
+        "chart_pages": chart_pages[:20],
         "llm_readings": len(llm_cands),
         "llm_rejected": sum(1 for c in llm_cands if c.status == "rejected"),
         "metrics_kept": len(kept),
@@ -202,6 +223,7 @@ def analyse(
         "ocr_pages": sum(p.ocr for p in doc.pages),
         "scanned_pages": sum(p.scanned for p in doc.pages),
         "seconds": round(time.time() - t0, 1),
+        "timings": timings,   # seconds per stage: parse, tables, llm, checks, index (fetch, snapshots and store are added by process_job)
         "llm_notes": llm_notes,
     }
     title = (doc.metadata.get("title") or "").strip() or None
@@ -240,6 +262,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         return "failed"
     conn.execute("UPDATE esg.reports SET status = 'processing', error = NULL WHERE id = %s", (report_id,))
     progress("fetch", f"Processing {report['company_name']} report #{report_id}", 5)
+    t_fetch = time.time()
     try:
         data = db.load_file(conn, report_id)
         store_file = None
@@ -265,6 +288,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             progress("fetch", f"Downloaded {len(data) / 1_048_576:.1f} MB", 12)
             if settings.store_fetched_pdfs:
                 store_file = data
+        fetch_s = round(time.time() - t_fetch, 2)
         result = analyse(
             data, settings=settings, llm=llm, year_hint=report.get("fiscal_year"),
             history=db.history(conn, report["company_id"], report_id), country_hint=report.get("company_country"), progress=progress,
@@ -275,8 +299,20 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
             source_url=None if local_path else report.get("source_url"), final_url=final_url,
             http=prov.http_info(fetch_info.get("headers")), local_path=local_path,
         )
-        result["snapshots"] = render_pages(data, cited_pages(result["candidates"]), width=settings.snapshot_width,
-                                           byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages)
+        result["stats"]["timings"]["fetch"] = fetch_s
+        t_snap = time.time()
+        if db.storage_tight(conn, settings):
+            # Near the database limit: keep what the figures need (their pages' text), leave the extras.
+            cited = {c.page for c in result["candidates"] if c.page}
+            result["chunks"] = [c for c in result["chunks"] if c.page in cited]
+            result["embeddings"] = None
+            result["snapshots"] = []
+            result["stats"]["storage_tight"] = True
+            progress("store", "The database is near its size limit: storing only the cited pages' text and no snapshots", 91)
+        else:
+            result["snapshots"] = render_pages(data, cited_pages(result["candidates"]), width=settings.snapshot_width,
+                                               byte_budget=settings.snapshot_bytes, max_pages=settings.snapshot_pages)
+        result["stats"]["timings"]["snapshots"] = round(time.time() - t_snap, 2)
         progress("store", f"Saving metrics, flags, passages and {len(result['snapshots'])} page snapshot(s)", 92)
         counts = db.save_results(conn, report=report, result=result, store_file=store_file)
         kept = result["stats"]["metrics_kept"]

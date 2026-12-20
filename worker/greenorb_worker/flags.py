@@ -53,6 +53,7 @@ def evaluate(
     claims: Claims,
     conflicts: list[dict],
     history: dict[tuple[str, int], dict],
+    chart_pages: list[int] | tuple = (),
 ) -> list[Flag]:
     """`history` maps (metric, year) -> {"value", "report_id", "page"} from the company's other reports."""
     flags: list[Flag] = []
@@ -67,6 +68,15 @@ def evaluate(
         flags.append(Flag("NO_GHG_DATA", "medium", "No GHG emissions figures found",
                           "Neither the table parser nor the LLM found Scope 1/2/3 figures. The report may not disclose them, "
                           "or they sit in charts/images. Check the report manually."))
+
+    # 1b. Pages about emissions or resources that are mostly charts, while no figure was read from them.
+    cited = {c.page for c in best.values()}
+    charts = [p for p in chart_pages if p not in cited]
+    if charts and not ghg_found:
+        flags.append(Flag("FIGURES_IN_CHART", "low", "Figures may be shown only in charts",
+                          f"Page{'s' if len(charts) > 1 else ''} {', '.join(map(str, charts[:8]))} discuss emissions, energy, water or waste and are "
+                          "mostly drawings or pictures. Numbers drawn as bars or lines cannot be read from the text layer; read them from the page.",
+                          {"page": charts[0], "pages": charts[:8]}))
 
     # 2. Assurance.
     if ghg_found and assurance.level == "none":
@@ -168,6 +178,22 @@ def evaluate(
                           f"Read as {_fmt(c.value, c.unit)}, below {SUSPECT_BELOW[c.metric]:g} {c.unit} for a whole company. The table may state "
                           "its figures in thousands, lakh, crore or millions, or this row may be a ratio. Check the unit on the page.",
                           {"page": c.page, "quote": c.quote, "value": c.value}, (c.metric, c.fiscal_year)))
+
+    # 12b. Too small for the workforce the same report states: a person drinks about 0.75 m3 of water a year
+    # and an office uses about 1 MWh of energy per employee, so a whole company below these misread its unit.
+    per_head = {"water_withdrawal": (1.0, "m³"), "water_consumption": (1.0, "m³"), "energy_total": (0.2, "MWh")}
+    flagged = {c.metric for c in small}
+    for (m, y), c in sorted(best.items(), key=lambda kv: -kv[0][1]):
+        staff = best.get(("employees_total", y))
+        if m not in per_head or m in flagged or not staff or not staff.value or c.value is None or staff.value < 50:
+            continue
+        floor, unit = per_head[m]
+        if c.value / staff.value < floor:
+            flagged.add(m)
+            flags.append(Flag("UNIT_SCALE_SUSPECT", "medium", f"{m.replace('_', ' ')} for FY{y} is too small for {staff.value:,.0f} employees",
+                              f"Read as {_fmt(c.value, c.unit)}, which is {c.value / staff.value:.2g} {unit} per employee. The table probably states "
+                              "its figures in lakh, thousands or millions. Check the unit on the page.",
+                              {"page": c.page, "quote": c.quote, "value": c.value, "employees": staff.value}, (m, y)))
 
     # 13. Table parser and LLM disagree.
     for cf in conflicts[:5]:

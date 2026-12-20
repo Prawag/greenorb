@@ -29,8 +29,22 @@ _FOREIGN = re.compile(r"\$|\busd\b|€|\beur\b|£|\bgbp\b", re.I)
 _EMPLOYEES = re.compile(r"total\s+employees\s*\(\s*d\s*\+\s*e\s*\)", re.I)
 
 
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+# "(as on March 31, 2024)", "as at 31st March 2025", "for FY 2024-25", "31.03.2025": dates and periods, not amounts.
+_DATE = re.compile(
+    rf"\b(?:as\s+(?:on|at)\s+|for\s+the\s+year\s+ended\s+|ended\s+)?(?:{_MONTHS}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+(?:19|20)\d{{2}}"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTHS},?\s+(?:19|20)\d{{2}}|\d{{1,2}}[./-]\d{{1,2}}[./-](?:19|20)\d{{2}})"
+    rf"|\bF\.?Y\.?\s*'?(?:19|20)?\d{{2}}(?:\s*[-–/]\s*\d{{2,4}})?|\b(?:19|20)\d{{2}}\s*[-–/]\s*\d{{2,4}}\b",
+    re.I,
+)
+_AS_OF_YEAR = re.compile(rf"(?:{_MONTHS}\s+3[01](?:st)?,?\s+|3[01](?:st)?\s+{_MONTHS},?\s+|3[01][./-]0?3[./-])((?:19|20)\d{{2}})", re.I)
+
+
 def read_turnover(text: str) -> tuple[float, str, int, int] | None:
-    """(INR crore, printed value, start, end) for the first usable "Turnover (in Rs.)" statement in a page's text."""
+    """(INR crore, printed value, start, end) for the first usable "Turnover (in Rs.)" statement in a page's text.
+
+    Dates and periods in the statement ("for Tata Steel Limited (as on March 31, 2024) 1,40,932.65") are
+    stepped over, so the year is never read as the amount."""
     for m in _TURNOVER.finditer(text):
         if not _CSR_CTX.search(text[max(0, m.start() - 500): m.end() + 500]):
             continue  # "turnover" in running text (attrition, product turnover share) is not this disclosure
@@ -40,8 +54,11 @@ def read_turnover(text: str) -> tuple[float, str, int, int] | None:
             window = window[: cut.start()]
         if _FOREIGN.search(window):
             continue
+        dates = [d.span() for d in _DATE.finditer(window)]
         for n in NUM_IN_TEXT.finditer(window):
             raw = n.group(0)
+            if any(a <= n.start() < b for a, b in dates) or re.fullmatch(r"\(?(?:19|20)\d{2}\)?", raw.strip()):
+                continue  # part of a date or a bare year
             value = parse_number(raw)
             if value is None or value <= 0 or re.fullmatch(r"\(?\d{1,2}\)?", raw.strip()):
                 continue  # item numbers such as "(ii)" or "23"
@@ -60,6 +77,7 @@ def read_turnover(text: str) -> tuple[float, str, int, int] | None:
 def extract_denominators(doc: Document, year: int | None) -> list[Candidate]:
     """Revenue (INR crore) and total employees for the report's own year."""
     out: list[Candidate] = []
+    staff: list[Candidate] = []
     if year is None:
         return out
     for page in doc.pages[:60]:  # Section A opens the BRSR
@@ -67,20 +85,26 @@ def extract_denominators(doc: Document, year: int | None) -> list[Candidate]:
             hit = read_turnover(page.text)
             if hit:
                 crore, raw, a, b = hit
-                out.append(Candidate("revenue", year, crore, "INR crore", raw, "rupees", page.number, _snippet(page.text, a, b, 90)[:300],
-                                     confidence=0.8, notes=["BRSR Section A: turnover stated in the CSR details."]))
-        if not any(c.metric == "employees_total" for c in out):
-            for row in page.rows:
-                if not _EMPLOYEES.search(row.text):
-                    continue
-                label_end = next((i for i, c in enumerate(row.cells) if _EMPLOYEES.search(c.text)), 0)
-                tail = _EMPLOYEES.split(row.cells[label_end].text)[-1].split() + [c.text for c in row.cells[label_end + 1:]]
-                first = next((t for t in tail if parse_number(t) is not None), None)
-                value = parse_number(first) if first else None
-                if value is not None and value >= 1 and value == int(value) and "%" not in first:
-                    out.append(Candidate("employees_total", year, float(value), "people", first, None, page.number, row.as_table_line()[:300],
-                                         confidence=0.8, notes=["BRSR Section A: Total employees (D + E), first column (total)."]))
-                break
-        if len(out) == 2:
-            break
+                # "Turnover ... (as on March 31, 2024)" in a FY2025 report is the previous year's turnover.
+                as_of = _AS_OF_YEAR.search(page.text[max(0, a - 160): b])
+                fy = int(as_of.group(1)) if as_of and abs(int(as_of.group(1)) - year) <= 1 else year
+                notes = ["BRSR Section A: turnover stated in the CSR details."]
+                if fy != year:
+                    notes.append(f"The statement gives the turnover as on 31 March {fy}, so it is filed under FY{fy}.")
+                out.append(Candidate("revenue", fy, crore, "INR crore", raw, None, page.number, _snippet(page.text, a, b, 90)[:300],
+                                     confidence=0.8, notes=notes))
+        for row in page.rows:
+            if not _EMPLOYEES.search(row.text):
+                continue
+            label_end = next((i for i, c in enumerate(row.cells) if _EMPLOYEES.search(c.text)), 0)
+            tail = _EMPLOYEES.split(row.cells[label_end].text)[-1].split() + [c.text for c in row.cells[label_end + 1:]]
+            first = next((t for t in tail if parse_number(t) is not None), None)
+            value = parse_number(first) if first else None
+            if value is not None and value >= 1 and value == int(value) and "%" not in first:
+                staff.append(Candidate("employees_total", year, float(value), "people", first, None, page.number, row.as_table_line()[:300],
+                                       confidence=0.8, notes=["BRSR Section A: Total employees (D + E), first column (total)."]))
+    # The same row label opens the table of all employees and the table of differently abled employees
+    # (Tata Steel: 152), so the largest is the workforce.
+    if staff:
+        out.append(max(staff, key=lambda c: c.value))
     return out

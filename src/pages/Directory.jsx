@@ -1,22 +1,63 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
 import { readUrl } from '../api.js';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Assurance, Empty, ErrorNotice, PageHead, Pager, Panel, SkelRows } from '../components/ui.jsx';
 import { Sparkline, Delta } from '../components/Statement.jsx';
+import CompareAsk from '../components/CompareAsk.jsx';
 import { fmtCompact } from '../format.js';
 
-const COLS = [
-  { key: 'name', label: 'Company' },
-  { key: 'year', label: 'Latest year', num: true },
-  { key: 'scope1', label: 'Scope 1', num: true },
-  { key: 'scope2', label: 'Scope 2', num: true },
-  { key: 'scope3', label: 'Scope 3', num: true },
-  { key: 'disclosure', label: 'Disclosure', num: true },
-  { key: 'flags', label: 'Open flags', num: true },
+// Every column the directory can show. `sort` is the API sort key; `fixed` columns cannot be hidden;
+// `off` columns start hidden. The reader's choice is kept in this browser.
+export const COLS = [
+  { key: 'name', label: 'Company', sort: 'name', fixed: true },
+  { key: 'year', label: 'Latest year', sort: 'year', num: true },
+  { key: 'scope1', label: 'Scope 1', sort: 'scope1', num: true },
+  { key: 'scope2', label: 'Scope 2', sort: 'scope2', num: true },
+  { key: 'scope3', label: 'Scope 3', sort: 'scope3', num: true },
+  { key: 'intensity', label: 'Intensity', sort: 'intensity', num: true, title: 'Scope 1 + 2 per ₹ crore of revenue, as the report prints it' },
+  { key: 'peers', label: 'Among peers', title: 'Where Scope 1 sits among companies of the same sector with a figure (five or more)' },
+  { key: 'trend', label: 'Scope 1 trend', title: 'Scope 1 over the last six fiscal years, and the change on the previous year' },
+  { key: 'disclosure', label: 'Disclosure', sort: 'disclosure', num: true },
+  { key: 'flags', label: 'Open flags', sort: 'flags', num: true },
+  { key: 'assurance', label: 'Assurance' },
+  { key: 'place', label: 'Based in', off: true },
+  { key: 'reports', label: 'Reports', num: true, off: true },
 ];
+const STORE = 'greenorb.directory.columns';
+
+/** The columns to show, from a saved list of hidden keys; fixed columns always show and unknown keys are ignored. */
+export function visibleColumns(hidden) {
+  const off = new Set(Array.isArray(hidden) ? hidden : COLS.filter((c) => c.off).map((c) => c.key));
+  return COLS.filter((c) => c.fixed || !off.has(c.key));
+}
+
+function loadHidden() {
+  try { const v = JSON.parse(window.localStorage.getItem(STORE)); return Array.isArray(v) ? v : null; } catch { return null; }
+}
+function saveHidden(v) {
+  try { window.localStorage.setItem(STORE, JSON.stringify(v)); } catch { /* private mode: the choice lasts for this visit */ }
+}
+
+/** "Lower than 60% of 12 peers": where a company's Scope 1 sits in its sector. Lower emissions read as better. */
+export function peerText(pct, n) {
+  if (pct == null || !n) return null;
+  const lowerThan = 100 - pct;
+  return { text: lowerThan >= 50 ? `Lower than ${lowerThan}% of peers` : `Higher than ${Math.max(0, pct - Math.round(100 / n))}% of peers`, pct, n };
+}
+
+function Peers({ pct, n }) {
+  const p = peerText(pct, n);
+  if (!p) return <span className="faint" title="Fewer than five peers with a Scope 1 figure">–</span>;
+  return (
+    <span className="peer" title={`${p.text} (${n} companies in this sector report Scope 1)`}>
+      <span className="peer-track" aria-hidden><i style={{ left: `${Math.min(100, Math.max(0, pct))}%` }} /></span>
+      <span className="small muted">{p.text}</span>
+    </span>
+  );
+}
 
 /** Change of the latest year on the year before it, when both are there and the earlier one is not zero. */
 export function trendChange(trend) {
@@ -25,7 +66,47 @@ export function trendChange(trend) {
   return ((last[1] - prev[1]) / prev[1]) * 100;
 }
 
+function cell(key, c) {
+  const dash = <span className="faint">–</span>;
+  switch (key) {
+    case 'name': return (
+      <>
+        <Link className="name" to={`/companies/${c.slug}`}>{c.name}</Link>
+        <div className="sub">{[c.sector, c.country].filter(Boolean).join(', ') || 'Sector and country not set'}</div>
+      </>
+    );
+    case 'year': return c.latest_year ? `FY${c.latest_year}` : dash;
+    case 'scope1': return fmtCompact(c.scope1);
+    case 'scope2': return fmtCompact(c.scope2);
+    case 'scope3': return fmtCompact(c.scope3);
+    case 'intensity': return c.intensity_ghg != null ? <span title="tCO₂e per ₹ crore of revenue, as reported">{fmtCompact(c.intensity_ghg)}</span> : dash;
+    case 'peers': return <Peers pct={c.scope1_percentile} n={c.scope1_peers} />;
+    case 'trend': return c.scope1_trend?.length > 1 ? (
+      <span className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+        <Sparkline points={c.scope1_trend.map(([fy, value]) => ({ fiscal_year: fy, value }))} label={`Scope 1, FY${c.scope1_trend[0][0]} to FY${c.scope1_trend[c.scope1_trend.length - 1][0]}`} />
+        <span className="small"><Delta pct={trendChange(c.scope1_trend)} /></span>
+      </span>
+    ) : dash;
+    case 'disclosure': return c.disclosure_score ?? dash;
+    case 'flags': return c.open_flags ? <span style={{ color: c.open_material_flags ? 'var(--red)' : undefined }}>{c.open_flags}</span> : dash;
+    case 'assurance': return c.latest_year ? <Assurance level={c.assurance_level} />
+      : c.has_legacy_data ? <span className="tag tag-quiet" title="Only v3 figures without source pages, which are not shown">Needs a report</span>
+      : c.report_count ? <span className="tag tag-info">Report queued</span> : dash;
+    case 'place': return c.hq_city || dash;
+    case 'reports': return c.report_count ?? dash;
+    default: return null;
+  }
+}
+
 export default function Directory() {
+  const [hidden, setHidden] = useState(loadHidden);
+  const shown = visibleColumns(hidden);
+  const toggle = (key) => {
+    const off = new Set(hidden ?? COLS.filter((c) => c.off).map((c) => c.key));
+    if (off.has(key)) off.delete(key); else off.add(key);
+    setHidden([...off]);
+    saveHidden([...off]);
+  };
   useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, disclosure scores and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -96,57 +177,40 @@ export default function Directory() {
           {city && <span className="tag tag-info">Based in {city}</span>}
           {filtered && <button className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setParams({ has_data: hasData }, { replace: true }); }}>Clear filters</button>}
           <span className="spacer" />
+          <details className="col-menu">
+            <summary className="btn btn-sm">Columns</summary>
+            <div className="col-menu-list" role="group" aria-label="Columns to show">
+              {COLS.filter((c) => !c.fixed).map((c) => (
+                <label key={c.key}><input type="checkbox" checked={shown.some((x) => x.key === c.key)} onChange={() => toggle(c.key)} /> {c.label}</label>
+              ))}
+            </div>
+          </details>
           {data && <span className="small muted">{data.total.toLocaleString()} {data.total === 1 ? 'company' : 'companies'}</span>}
         </div>
 
         {loading && !data ? <SkelRows rows={10} /> : data?.data?.length ? (
           <div className="table-wrap" style={{ opacity: loading ? 0.6 : 1 }}>
-            <table className="table">
+            <table className="table dense">
               <thead>
                 <tr>
-                  {COLS.map((c) => (
-                    <th key={c.key} className={c.num ? 'num' : ''} aria-sort={sort === c.key ? (dir(c.key) === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                      <button className={sort === c.key ? 'sorted' : ''} onClick={() => clickSort(c.key)}>
-                        {c.label}
-                        {sort === c.key && (dir(c.key) === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                      </button>
+                  {shown.map((c) => (
+                    <th key={c.key} className={c.num ? 'num' : ''} title={c.title} aria-sort={c.sort ? (sort === c.sort ? (dir(c.sort) === 'asc' ? 'ascending' : 'descending') : 'none') : undefined}>
+                      {c.sort ? (
+                        <button className={sort === c.sort ? 'sorted' : ''} onClick={() => clickSort(c.sort)}>
+                          {c.label}
+                          {sort === c.sort && (dir(c.sort) === 'asc' ? <ArrowUp size={12} aria-hidden /> : <ArrowDown size={12} aria-hidden />)}
+                        </button>
+                      ) : c.label}
                     </th>
                   ))}
-                  <th title="Scope 1 over the last six fiscal years, and the change on the previous year">Scope 1 trend</th>
-                  <th>Assurance</th>
                 </tr>
               </thead>
               <tbody>
-                {data.data.map((c) => {
-                  return (
-                    <tr key={c.id} className="link" onClick={() => navigate(`/companies/${c.slug}`)}>
-                      <td>
-                        <div className="name">{c.name}</div>
-                        <div className="sub">{[c.sector, c.hq_city, c.country].filter(Boolean).join(', ') || 'Sector and country not set'}</div>
-                      </td>
-                      <td className="num">{c.latest_year ? `FY${c.latest_year}` : <span className="faint">–</span>}</td>
-                      <td className="num">{fmtCompact(c.scope1)}</td>
-                      <td className="num">{fmtCompact(c.scope2)}</td>
-                      <td className="num">{fmtCompact(c.scope3)}</td>
-                      <td className="num">{c.disclosure_score ?? <span className="faint">–</span>}</td>
-                      <td className="num" style={{ color: c.open_material_flags ? 'var(--red)' : undefined }}>{c.open_flags || <span className="faint">–</span>}</td>
-                      <td>
-                        {c.scope1_trend?.length > 1 ? (
-                          <span className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-                            <Sparkline points={c.scope1_trend.map(([fy, value]) => ({ fiscal_year: fy, value }))} label={`Scope 1, FY${c.scope1_trend[0][0]} to FY${c.scope1_trend[c.scope1_trend.length - 1][0]}`} />
-                            <span className="small"><Delta pct={trendChange(c.scope1_trend)} /></span>
-                          </span>
-                        ) : <span className="faint">–</span>}
-                      </td>
-                      <td>
-                        {c.latest_year ? <Assurance level={c.assurance_level} />
-                          : c.has_legacy_data ? <span className="tag tag-quiet" title="Only v3 figures without source pages, which are not shown">Needs a report</span>
-                          : c.report_count ? <span className="tag tag-info">Report queued</span>
-                          : <span className="faint">–</span>}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {data.data.map((c) => (
+                  <tr key={c.id} className="link" onClick={(e) => { if (!e.target.closest('a')) navigate(`/companies/${c.slug}`); }}>
+                    {shown.map((col) => <td key={col.key} className={col.num ? 'num' : ''}>{cell(col.key, c)}</td>)}
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -156,6 +220,9 @@ export default function Directory() {
           </Empty>
         )}
         {data && <Pager page={data.page} totalPages={data.totalPages} total={data.total} limit={limit} onChange={(p) => update({ page: p })} />}
+      </Panel>
+      <Panel title="Ask across companies" hint="One question, answered for each company from its own report pages" className="mt-20">
+        <CompareAsk sector={sector} rows={data?.data} />
       </Panel>
     </div>
   );

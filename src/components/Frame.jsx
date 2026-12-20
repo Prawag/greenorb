@@ -92,7 +92,7 @@ function SystemStatus() {
   else if (data) {
     const w = data.worker || {};
     tone = w.stalled ? 'warn' : 'ok';
-    text = w.stalled ? 'Reader not responding' : w.running ? 'Reading a report' : w.queued ? `${w.queued} report${w.queued === 1 ? '' : 's'} queued` : 'All systems normal';
+    text = statusText(w);
     detail = [w.last_seen ? `Last report read ${timeAgo(w.last_seen)}` : '', data.database_size_mb != null ? `Database ${data.database_size_mb} MB` : '']
       .filter(Boolean).join('. ');
   }
@@ -101,6 +101,16 @@ function SystemStatus() {
       <span className={`status-dot ${tone}`} aria-hidden />{text}
     </span>
   );
+}
+
+/** What the status chip says about the report reader. */
+export function statusText(w) {
+  if (w.stalled) return 'Reader not responding';
+  if (w.running) return 'Reading a report';
+  const cloud = (w.queued || 0) - (w.queued_local || 0);
+  if (cloud > 0) return `${cloud} report${cloud === 1 ? '' : 's'} queued`;
+  if (w.queued_local) return `${w.queued_local} local report${w.queued_local === 1 ? '' : 's'} waiting`;
+  return 'All systems normal';
 }
 
 export function Frame({ children }) {
@@ -119,6 +129,7 @@ export function Frame({ children }) {
   ];
   return (
     <CrumbCtx.Provider value={{ set: setCrumbs }}>
+      <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
       <div className={`app${isHome ? ' home' : ''}`}>
         <div className="backdrop" aria-hidden />
         <header className="topbar">
@@ -139,7 +150,7 @@ export function Frame({ children }) {
             </NavLink>
           ))}
         </nav>
-        <main className="main">
+        <main className="main" id="main" tabIndex={-1}>
           {!isHome && crumbs.length > 1 && (
             <div className="content">
               <nav className="crumbs" aria-label="Breadcrumb">

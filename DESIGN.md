@@ -14,7 +14,7 @@ Every figure stays traceable to the page it came from.
 | `--bg` | #0C130E | Page ground |
 | `--glass` | rgba(17,25,19,.68) + blur 22px | Panels, top bar, rail |
 | `--card` | rgba(255,255,255,.045) | Cards inside panels |
-| `--ink` / `--text` / `--muted` | #F1F5EE / #C9D2C9 / #8F9B91 | Headings / body / secondary |
+| `--ink` / `--text` / `--muted` / `--faint` | #F1F5EE / #C9D2C9 / #8F9B91 / #838F85 | Headings / body / secondary / table heads and placeholders |
 | `--lime` | #C6F36B | Selection, primary action, source chips. Use it once per view for emphasis. |
 | `--good` | #47D764 | "Good" states and decreases in emissions |
 | `--amber` / `--red` | #F2B54D / #F27466 | Flag severity and increases in emissions |
@@ -63,3 +63,17 @@ The identity above stays. These rules raise how much a screen says without addin
 - **Marks:** a small amber `r` after a figure that a later report restated. "derived from sourced figures"
   in the sub-line for anything GreenOrb computed.
 - Charts are plain SVG. No chart library for lines and bars a table cell can carry.
+
+## Accessibility and weight (added December 2026)
+- **Contrast:** every text colour is at least 4.5:1 on the page ground, on panels and on cards
+  (`src/a11y.test.js` computes this from the tokens and fails the build below it). `--faint` was
+  #67736A (3.3:1 on cards) and is now #838F85. Over the live globe a panel's ground is lighter than
+  over the backdrop, so secondary text there has less margin: keep long secondary text off the overview.
+- **Keyboard:** everything a pointer can open has a link or button behind it. Table rows may be
+  clickable as a convenience, but the row's name is always a real link. A "Skip to content" link is
+  the first stop on every page. Focus shows as a 2px lime outline.
+- **Names:** icon-only buttons carry `aria-label`; sortable column heads carry `aria-sort`; toggles carry
+  `aria-pressed`; decorative graphics are `aria-hidden`.
+- **Motion:** all animation and the globe's rotation stop under `prefers-reduced-motion`.
+- **Weight:** `npm run size` holds first-load JavaScript (app shell plus React) under 100 kB gzip and each
+  page under 12 kB. The globe (three.js, about 550 kB gzip) loads only after the overview has painted.

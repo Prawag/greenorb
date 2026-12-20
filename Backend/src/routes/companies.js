@@ -6,6 +6,7 @@ import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
 import { buildSeries, deriveIntensity } from '../services/trends.js';
 import { benchmark, sectorKey } from '../services/benchmarks.js';
+import { MEASURES, aggregateRegions } from '../services/regions.js';
 import { buildCoverage, integrityChecks } from '../services/coverage.js';
 import { CATALOG } from '../metrics.js';
 
@@ -17,6 +18,7 @@ const SORTS = {
   disclosure: 's.disclosure_score',
   flags: 's.open_flags',
   year: 's.latest_year',
+  intensity: 'intensity_ghg',
   updated: 'c.updated_at',
 };
 
@@ -45,9 +47,20 @@ export function companiesRouter({ db, config }) {
     const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
     const offset = (q.page - 1) * q.limit;
     const rows = await db.query(
-      `SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
+      `WITH peer AS (
+         -- Where each company's Scope 1 sits within its sector: the share of peers at or below it.
+         SELECT ps.company_id, count(*) OVER (PARTITION BY pc.sector)::int AS n,
+                round(100 * cume_dist() OVER (PARTITION BY pc.sector ORDER BY ps.scope1))::int AS pct
+           FROM esg.company_summary ps JOIN esg.companies pc ON pc.id = ps.company_id
+          WHERE ps.scope1 IS NOT NULL AND pc.sector IS NOT NULL
+       )
+       SELECT c.id, c.slug, c.name, c.ticker, c.sector, c.country, c.hq_city,
               s.latest_year, s.scope1, s.scope2, s.scope3, s.disclosure_score, s.data_confidence,
               s.open_flags, s.open_material_flags, s.report_count, s.assurance_level, s.has_legacy_data,
+              CASE WHEN p.n >= 5 THEN p.pct END AS scope1_percentile, CASE WHEN p.n >= 5 THEN p.n END AS scope1_peers,
+              -- Scope 1 + 2 per INR crore of revenue, as the latest report prints it.
+              (SELECT pm.value FROM esg.public_metrics pm WHERE pm.company_id = c.id AND pm.metric = 'intensity_ghg_revenue'
+                ORDER BY pm.fiscal_year DESC, pm.is_primary DESC, pm.confidence DESC LIMIT 1) AS intensity_ghg,
               -- Scope 1 by year, for the directory's trend line: the best public figure of each of the last six years.
               (SELECT json_agg(json_build_array(t.fiscal_year, t.value) ORDER BY t.fiscal_year)
                  FROM (SELECT DISTINCT ON (pm.fiscal_year) pm.fiscal_year, pm.value
@@ -57,6 +70,7 @@ export function companiesRouter({ db, config }) {
               count(*) OVER () AS total
          FROM esg.companies c
          JOIN esg.company_summary s ON s.company_id = c.id
+         LEFT JOIN peer p ON p.company_id = c.id
         WHERE ($1::text IS NULL OR c.name ILIKE '%' || $1 || '%' OR c.ticker ILIKE $1 OR EXISTS (
                 SELECT 1 FROM unnest(c.aliases) a WHERE a ILIKE '%' || $1 || '%'))
           AND ($2::text IS NULL OR c.sector = $2)
@@ -356,14 +370,35 @@ export function benchmarksRouter({ db }) {
 
 export function globeRouter({ db }) {
   const r = Router();
-  // ?sector= narrows the map to one sector (spellings grouped as in the benchmarks); ?country= to one country.
-  r.get('/', async (req, res) => {
-    const q = parse(z.object({ sector: z.string().trim().max(120).optional(), country: z.string().trim().max(120).optional() }), req.query);
+  const query = z.object({
+    sector: z.string().trim().max(120).optional(),
+    country: z.string().trim().max(120).optional(),
+    fy: z.coerce.number().int().min(1990).max(2100).optional(),
+  });
+
+  /** Companies with figures and a place. Latest year per company, or one fiscal year when ?fy= is given. */
+  async function load(q) {
     const all = await db.query(
       `SELECT c.slug, c.name, c.sector, c.country, c.hq_city, c.hq_state, c.lat, c.lng, c.location_precision,
-              s.latest_year, s.scope1, s.scope2, s.scope3, s.open_flags, s.open_material_flags, s.disclosure_score, s.assurance_level
+              coalesce(v.fy, s.latest_year) AS latest_year,
+              CASE WHEN $1::int IS NULL THEN s.scope1 ELSE v.scope1 END AS scope1,
+              CASE WHEN $1::int IS NULL THEN s.scope2 ELSE v.scope2 END AS scope2,
+              CASE WHEN $1::int IS NULL THEN s.scope3 ELSE v.scope3 END AS scope3,
+              s.open_flags, s.open_material_flags, s.disclosure_score, s.assurance_level,
+              (SELECT pm.value FROM esg.public_metrics pm WHERE pm.company_id = c.id AND pm.metric = 'intensity_ghg_revenue'
+                  AND ($1::int IS NULL OR pm.fiscal_year = $1)
+                ORDER BY pm.fiscal_year DESC, pm.is_primary DESC, pm.confidence DESC LIMIT 1) AS intensity_ghg
          FROM esg.companies c JOIN esg.company_summary s ON s.company_id = c.id
-        WHERE s.latest_year IS NOT NULL`,
+         LEFT JOIN (
+           SELECT company_id, $1::int AS fy,
+                  max(value) FILTER (WHERE metric = 'ghg_scope1') AS scope1,
+                  coalesce(max(value) FILTER (WHERE metric = 'ghg_scope2_market'), max(value) FILTER (WHERE metric = 'ghg_scope2_location'),
+                           max(value) FILTER (WHERE metric = 'ghg_scope2')) AS scope2,
+                  max(value) FILTER (WHERE metric = 'ghg_scope3') AS scope3
+             FROM esg.public_metrics WHERE fiscal_year = $1 AND is_primary AND metric LIKE 'ghg_%' GROUP BY company_id
+         ) v ON v.company_id = c.id
+        WHERE s.latest_year IS NOT NULL AND ($1::int IS NULL OR v.company_id IS NOT NULL)`,
+      [q.fy ?? null],
     );
     const rows = all.filter((x) => (!q.sector || sectorKey(x.sector) === sectorKey(q.sector)) && (!q.country || x.country === q.country));
     const points = [];
@@ -378,7 +413,25 @@ export function globeRouter({ db }) {
       }
       points.push({ ...row, lat, lng, location_precision: precision });
     }
-    res.json({ points, unplaced: rows.length - points.length });
+    return { points, unplaced: rows.length - points.length };
+  }
+
+  // ?sector= narrows the map to one sector (spellings grouped as in the benchmarks), ?country= to one country,
+  // ?fy= to the figures of one fiscal year instead of each company's latest.
+  r.get('/', async (req, res) => {
+    const q = parse(query, req.query);
+    const [data, years] = await Promise.all([
+      load(q),
+      db.query(`SELECT DISTINCT fiscal_year FROM esg.public_metrics WHERE metric LIKE 'ghg_%' ORDER BY fiscal_year DESC LIMIT 12`),
+    ]);
+    res.json({ ...data, fiscal_year: q.fy ?? null, years: years.map((y) => y.fiscal_year) });
+  });
+
+  // Totals by country or state for one measure: count, sum (for emissions), median (five or more companies).
+  r.get('/regions', async (req, res) => {
+    const q = parse(query.extend({ by: z.enum(['country', 'state']).default('country'), measure: z.enum(Object.keys(MEASURES)).default('scope12') }), req.query);
+    const { points } = await load(q);
+    res.json({ by: q.by, measure: q.measure, fiscal_year: q.fy ?? null, basis: q.fy ? `FY${q.fy}` : 'latest year per company', regions: aggregateRegions(points, q) });
   });
   return r;
 }

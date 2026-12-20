@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from .metrics import METRICS, match_intensity, match_metric
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
-from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, ratio_unit, scale_label
+from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, plausible_for, ratio_unit, scale_label
 
 
 @dataclass
@@ -285,6 +285,60 @@ def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
     return labels, units, values
 
 
+_BARE_YEAR = re.compile(r"\s*\(?(?:19[5-9]\d|20\d\d)\)?\s*")
+
+
+def _year_row(values: list[Cell], label: str, doc_year: int | None) -> bool:
+    """True when a row's only numbers are years printed bare: a row of column heads ("Scope 1 | 2021 2022
+    2023") or a date at the end of a sentence ("... in | 2024"), never a figure. A lone bare year counts
+    as a date when it is near the report year, a round target year (2030, 2050), or follows a sentence."""
+    nums = [c for c in values if not is_null_token(c.text)]
+    if not nums or not all(_BARE_YEAR.fullmatch(c.text) for c in nums):
+        return False
+    years = [int(re.sub(r"\D", "", c.text)) for c in nums]
+    if len(years) >= 2:
+        return all(abs(b - a) == 1 for a, b in zip(years, years[1:]))
+    y = years[0]
+    return (doc_year is not None and abs(y - doc_year) <= 6) or (y >= 2025 and y % 5 == 0) or len(label) > 40
+
+
+# Upper bounds for a reported intensity per INR crore of revenue. The most intensive Indian companies are
+# near 1,500 tCO2e, 4,000 MWh, 50,000 m3 and 5,000 t per crore; anything far above is a misread scale.
+INTENSITY_MAX = {"ghg": 20_000.0, "energy": 200_000.0, "water": 5_000_000.0, "waste": 100_000.0}
+
+
+def _intensity_plausible(family: str, per_crore: float) -> bool:
+    return 0 < per_crore <= INTENSITY_MAX.get(family, float("inf"))
+
+
+def _first_number(cells: list[Cell], locale: str) -> float | None:
+    return next((v for c in cells if (v := parse_number(c.text, locale)) is not None), None)
+
+
+def _section_scale(rows, parts, has_values, i: int, header_idx: int | None, family: str, locale: str):
+    """(scale, name, caption) when row i is the total of the rows under a caption that states a scale.
+
+    Coal India's BRSR heads its water table "Water withdrawal by source (in Lakh kiloliters)" but labels the
+    total row "(in kilolitres)": the parts (152.87 + 5,716.99 + 22.34) add up to the total (5,892.20), so the
+    total is in lakh too. The scale is applied only when that sum holds to 0.5%."""
+    total = _first_number(parts[i][2], locale)
+    if not total:
+        return None
+    start = header_idx if header_idx is not None else max(0, i - 12)
+    for k in range(i - 1, start - 1, -1):
+        if has_values[k]:
+            continue
+        caption = rows[k].text
+        name_scale = scale_label(caption)
+        if not name_scale[1] or not match_unit(caption, family):
+            continue
+        part_values = [v for m in range(k + 1, i) if has_values[m] and (v := _first_number(parts[m][2], locale)) is not None]
+        if len(part_values) >= 2 and abs(sum(part_values) - total) <= 0.005 * abs(total):
+            return name_scale[0], name_scale[1], caption
+        return None
+    return None
+
+
 def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None, prev: Tail | None = None) -> list[Candidate]:
     """Readings from one page. `prev` is the header of a table left open on the page before (see table_tail)."""
     rows = _split_side_by_side(page.rows)
@@ -301,6 +355,8 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
         if not has_values[i]:
             continue
         own = " ".join(c.text for c in labels).strip()
+        if _year_row(values, own, doc_year):
+            continue
 
         # Label resolution: own text, else wrapped lines above (back to the previous value row), else below.
         # Only look at text in the label column (left of the numbers, right of any narrative column).
@@ -325,19 +381,22 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
         # A short continuation line right below belongs to this label ("Total energy consumed from" /
         # "renewable sources (A+B+C)"), so match on the joined text first.
         own_full = f"{own} {below}".strip() if own and below and _continuation(below, own) else own
-        metric = match_metric(own_full, page.text) if own else None
+        ratio_text = " ".join(x for x in [*above, own, below] if x).strip() if (not own or _continuation(own, " ".join(above))) else f"{own} {below}".strip()
+        early = match_intensity(own_full) if own_full else None
+        early = early or match_intensity(ratio_text)
+        metric = None if early else (match_metric(own_full, page.text) if own else None)
         label_text = own_full
-        if metric is None and (not own or _continuation(own, " ".join(above))):
+        if metric is None and not early and (not own or _continuation(own, " ".join(above))):
             label_text = " ".join(above + [own]).strip()
             metric = match_metric(label_text, page.text)
-        if metric is None and below and (not own or _continuation(below)):
+        if metric is None and not early and below and (not own or _continuation(below)):
             label_text = " ".join(([own] if own else above[-1:]) + [below]).strip()
             metric = match_metric(label_text, page.text)
         intensity = False
         if metric is None:
             # A ratio the report prints itself ("... per rupee of turnover") is kept as a reported intensity.
-            label_text = " ".join(x for x in [*above, own, below] if x).strip() if (not own or _continuation(own, " ".join(above))) else f"{own} {below}".strip()
-            metric = match_intensity(label_text)
+            label_text = own_full if early and match_intensity(own_full or "") else ratio_text
+            metric = early or match_intensity(label_text)
             if metric is None:
                 continue
             intensity = True
@@ -392,19 +451,30 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
         unit_src = None
         family = mdef.of if intensity else mdef.family
         if intensity:
-            unit = ratio_unit(" ".join(c.text for c in units), " ".join([label_text, *trailing]), family)
+            unit, denominator_from = ratio_unit(" ".join(c.text for c in units), " ".join([label_text, *trailing, below]), family, with_source=True)
             if unit is None:
                 continue  # numerator or rupee denominator not stated: never guess a ratio
             unit_src = None
+            first = next((parse_number(c.text, locale) for c in values if parse_number(c.text, locale) is not None), None)
+            # BRSR labels every intensity row "per rupee of turnover", whatever the company divided by. A real
+            # per-rupee figure is tiny (Scope 1 + 2 of the most intensive company is about 0.00003 t per rupee),
+            # so a value of 0.01 or more under that wording is per lakh or per crore, and which is not stated.
+            if denominator_from == "label" and unit.label.endswith("per rupee") and first is not None and first >= 0.01:
+                continue
         for text in ([] if intensity else [" ".join(c.text for c in units), label_text, below]):
             if text and (u := match_unit(text, family)):
                 unit, unit_src = u, text
                 break
         if unit is None:
+            # A caption above the table ("Energy consumption (GJ)"). Only text over this table counts: on a page laid
+            # out in columns, a sentence in the next column that mentions "MWh" says nothing about this table's unit.
+            lo = (labels[0].x0 if labels else values[0].x0) - 12
+            hi = values[-1].x1 + 25
             start = header_idx - 3 if header_idx is not None else i - 8
             for k in range(i - 1, max(-1, start), -1):
-                if (u := match_unit(rows[k].text, family)):
-                    unit, unit_src = u, rows[k].text
+                caption = " ".join(c.text for c in rows[k].cells if c.x1 >= lo and c.x0 <= hi)
+                if caption and (u := match_unit(caption, family)):
+                    unit, unit_src = u, caption
                     break
         if unit is None and carried and not intensity and (u := match_unit(prev.caption, family)):
             unit, unit_src = u, prev.caption
@@ -424,8 +494,17 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 conf -= 0.25
         # "in lakh kilolitres", "'000 GJ": a scale word next to the unit multiplies every value in the row.
         scale, scale_name = scale_label(unit_src) if unit_src and unit.label not in SCALED_LABELS else (1.0, None)
-        if scale_name:
+        if not scale_name and not intensity and unit.label not in SCALED_LABELS:
+            section = _section_scale(rows, parts, has_values, i, header_idx, family, locale)
+            if section:
+                scale, scale_name, caption = section
+                notes.append(f"The row says {unit.label}, but its parts are listed under \"{caption[:60]}\" and add up to it, "
+                             f"so the {scale_name} scale applies.")
+                conf -= 0.05
+        if scale_name and not any("add up to it" in n for n in notes):
             notes.append(f"Values are stated in {scale_name} {unit.label}; multiplied by {scale:,.0f}.")
+        if intensity and not _intensity_plausible(family, (first or 0) * unit.factor):
+            continue
 
         numeric_vals = [c for c in values if not c.text.strip().endswith("%") or family == "pct"]
         if not numeric_vals:
@@ -463,9 +542,16 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
             raw = c.text.strip()
             num = parse_number(raw, locale)
             value = None if num is None else num * unit.factor * scale
-            if value is not None and (value < 0 or not plausible(value, unit.canonical)):
-                continue
+            c_notes = []
             c_conf = conf + (0.05 if h.explicit else -0.05)
+            if value is not None and unit.label == "Mt (megatonnes)" and not plausible_for(metric, value) and plausible_for(metric, num * scale):
+                # "MtCO2e" in Indian filings often means metric tonnes. Read as megatonnes the figure would exceed any
+                # company's emissions, so it is read as tonnes, said so, and left to review.
+                value = num * scale
+                c_notes.append("'Mt' read as metric tonnes: as megatonnes this would exceed any company's emissions.")
+                c_conf -= 0.15
+            if value is not None and (value < 0 or not plausible(value, unit.canonical) or not plausible_for(metric, value)):
+                continue
             out.append(
                 Candidate(
                     metric=metric,
@@ -480,7 +566,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                     boundary=boundary,
                     unit_ambiguous=unit.ambiguous,
                     confidence=round(max(0.2, min(0.95, c_conf)), 2),
-                    notes=list(notes),
+                    notes=list(notes) + c_notes,
                 )
             )
     return out

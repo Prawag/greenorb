@@ -24,7 +24,7 @@
   --ink: #f1f5ee;
   --text: #c9d2c9;
   --muted: #8f9b91;
-  --faint: #67736a;
+  --faint: #838f85; /* 4.9:1 on cards, 5.4:1 on panels: secondary text and table heads stay readable (WCAG AA) */
 
   --lime: #c6f36b;
   --lime-hover: #d4f78a;
@@ -79,6 +79,9 @@ p { max-width: 72ch; }
 .nowrap { white-space: nowrap; }
 .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .strong { color: var(--ink); font-weight: 600; }
+.skip-link { position: fixed; left: 12px; top: -60px; z-index: 100; padding: 10px 16px; border-radius: 999px; background: var(--lime); color: var(--lime-ink); font-weight: 700; transition: top .15s var(--ease); }
+.skip-link:focus { top: 12px; text-decoration: none; }
+.main:focus { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .logo { display: block; color: var(--ink); }
 
@@ -595,3 +598,33 @@ p { max-width: 72ch; }
   .evidence-split { grid-template-columns: 1fr; }
   .evidence-split .evidence-print { position: static; }
 }
+
+/* Directory: column chooser and peer position */
+.col-menu { position: relative; }
+.col-menu > summary { list-style: none; cursor: pointer; }
+.col-menu > summary::-webkit-details-marker { display: none; }
+.col-menu-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 190px; padding: 10px 12px; display: grid; gap: 6px; background: var(--glass-strong); border: 1px solid var(--line-2); border-radius: var(--r-sm); box-shadow: var(--shadow); font-size: 13px; }
+.col-menu-list label { display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; }
+.peer { display: inline-grid; gap: 3px; min-width: 120px; }
+.peer-track { position: relative; height: 4px; border-radius: 2px; background: var(--line-2); }
+.peer-track i { position: absolute; top: -3px; width: 2px; height: 10px; margin-left: -1px; background: var(--lime); border-radius: 1px; }
+
+/* Overview: the map's places as a table, in place of the two charts */
+.home-bottom.home-table { grid-template-columns: minmax(0, 1fr); }
+.home-bottom.home-table > :first-child { display: block; }
+.place-table-scroll { max-height: 260px; overflow-y: auto; }
+.place-table thead th { position: sticky; top: 0; background: var(--glass-strong); z-index: 1; }
+.table tr.selected td { background: var(--lime-tint); }
+.row-btn { all: unset; cursor: pointer; color: var(--ink); font-weight: 600; }
+.row-btn:hover { color: var(--lime); }
+.row-btn:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; border-radius: 3px; }
+
+/* Overview: facts and coverage as tight tables instead of tiles */
+.table.glance th[scope="row"] { text-align: left; font-weight: 500; font-size: 13px; color: var(--text); padding: 7px 10px 7px 20px; border-bottom: 1px solid rgba(255, 255, 255, .05); white-space: normal; }
+.table.glance th[scope="row"] a { color: inherit; }
+.table.glance th[scope="row"] a:hover { color: var(--lime); text-decoration: none; }
+.table.glance td { font-size: 13px; }
+.table.glance td.strong { color: var(--ink); font-weight: 600; font-size: 15px; }
+.table.glance tbody tr:last-child th { border-bottom: 0; }
+.table.glance + .table.glance { border-top: 1px solid var(--line); }
+.table.glance .bar-cell { width: 26%; padding-right: 20px; }

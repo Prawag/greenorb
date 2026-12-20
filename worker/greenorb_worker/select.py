@@ -53,8 +53,8 @@ def merge(table: list[Candidate], llm: list[Candidate]) -> tuple[list[Candidate]
         for k in keys:
             for i, t in enumerate(by_key[k]):
                 if _close(t.value, l.value):
-                    upgraded = replace(t, method="table+llm", confidence=round(min(0.98, max(t.confidence, l.confidence) + 0.1), 2),
-                                       notes=t.notes + [n for n in l.notes if n.startswith("Read by")] + ["Table parser and LLM agree."])
+                    upgraded = replace(t, method="table+llm" if t.method == "table" else t.method, confidence=round(min(0.98, max(t.confidence, l.confidence) + 0.1), 2),
+                                       notes=t.notes + [n for n in l.notes if n.startswith("Read by")] + ["Table parser and LLM agree." if t.method == "table" else "The LLM read the same value."])
                     final[final.index(t)] = upgraded
                     by_key[k][i] = upgraded
                     matched = True

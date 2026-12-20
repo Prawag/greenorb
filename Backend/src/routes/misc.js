@@ -3,12 +3,14 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { HttpError, isAdmin, notFound, parse, requireAdmin } from '../http.js';
 import { answerQuestion } from '../services/ask.js';
+import { MAX_COMPANIES, compareCompanies } from '../services/askCompare.js';
+import { sectorKey } from '../services/benchmarks.js';
 import { findCompany } from './companies.js';
 
 export function statsRouter({ db }) {
   const r = Router();
   r.get('/', async (_req, res) => {
-    const [totals, sectors, recentFlags, recentReports, flagCodes] = await Promise.all([
+    const [totals, sectors, recentFlags, recentReports, flagCodes, coverage, movers] = await Promise.all([
       db.one(`SELECT
           (SELECT count(*) FROM esg.companies) AS companies,
           (SELECT count(DISTINCT company_id) FROM esg.metrics WHERE status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL) AS companies_with_data,
@@ -36,8 +38,34 @@ export function statsRouter({ db }) {
                  WHERE r.status <> 'legacy'
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
       db.query(`SELECT code, count(*)::int AS n FROM esg.flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
+      // What the companies with figures disclose in their latest year.
+      db.one(`SELECT count(*)::int AS companies,
+                     count(scope1)::int AS scope1, count(scope2)::int AS scope2, count(scope3)::int AS scope3,
+                     count(energy_mwh)::int AS energy, count(water_m3)::int AS water, count(waste_t)::int AS waste,
+                     count(*) FILTER (WHERE assurance_level IN ('limited', 'reasonable'))::int AS assured,
+                     (percentile_cont(0.5) WITHIN GROUP (ORDER BY disclosure_score))::int AS median_disclosure
+                FROM esg.company_summary WHERE latest_year IS NOT NULL`),
+      // Largest changes in Scope 1 between a company's two latest consecutive years. Left out: a change of
+      // boundary between the years, a base under 1,000 t, and jumps of five times or more, which are far
+      // more often a reading or unit problem (flagged for review) than a real change.
+      db.query(`WITH s AS (
+                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary
+                    FROM esg.public_metrics WHERE metric = 'ghg_scope1'
+                   ORDER BY company_id, fiscal_year, is_primary DESC, (status = 'verified') DESC, confidence DESC, id DESC
+                ), pair AS (
+                  SELECT a.company_id, a.fiscal_year, a.value AS now, b.value AS prev, round(((a.value - b.value) / b.value * 100)::numeric, 1)::float AS pct
+                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1
+                   WHERE a.fiscal_year = (SELECT max(x.fiscal_year) FROM s x WHERE x.company_id = a.company_id)
+                     AND b.value >= 1000 AND a.value > 0 AND a.value < 5 * b.value AND b.value < 5 * a.value
+                     AND NOT (a.boundary IS NOT NULL AND b.boundary IS NOT NULL AND lower(a.boundary) <> lower(b.boundary))
+                ), ranked AS (
+                  SELECT p.*, row_number() OVER (ORDER BY p.pct) AS down, row_number() OVER (ORDER BY p.pct DESC) AS up FROM pair p WHERE abs(p.pct) >= 0.5
+                )
+                SELECT c.slug, c.name, c.sector, r.fiscal_year, r.now, r.prev, r.pct
+                  FROM ranked r JOIN esg.companies c ON c.id = r.company_id
+                 WHERE r.down <= 4 OR r.up <= 4 ORDER BY r.pct`),
     ]);
-    res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes });
+    res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes, coverage, movers });
   });
   return r;
 }
@@ -46,7 +74,7 @@ export function statsRouter({ db }) {
 export function pipelineRouter({ db, config }) {
   const r = Router();
   r.get('/', requireAdmin(config), async (_req, res) => {
-    const [queue, failures, zero, llm, recent] = await Promise.all([
+    const [queue, failures, zero, llm, recent, workers, timings] = await Promise.all([
       db.one(`SELECT count(*) FILTER (WHERE status = 'queued')::int AS queued,
                      count(*) FILTER (WHERE status = 'running')::int AS running,
                      count(*) FILTER (WHERE status = 'failed')::int AS failed,
@@ -64,9 +92,21 @@ export function pipelineRouter({ db, config }) {
       db.query(`SELECT r.id, r.error_code, r.error, r.updated_at, c.name AS company_name, c.slug AS company_slug
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.status = 'failed' ORDER BY r.updated_at DESC LIMIT 15`),
+      // Heartbeats (migration 014). A worker silent for two minutes is not counted as alive.
+      db.query(`SELECT id, version, state, mode, llm, jobs_done, started_at, last_seen,
+                       (state <> 'stopped' AND last_seen > now() - interval '2 minutes') AS alive
+                  FROM esg.workers WHERE last_seen > now() - interval '7 days' ORDER BY last_seen DESC LIMIT 12`).catch(() => []),
+      // Median and slowest seconds per stage over the last 100 reports read.
+      db.query(`SELECT t.key AS stage, count(*)::int AS reports,
+                       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY t.value::numeric))::numeric, 2)::float AS median_s,
+                       round(max(t.value::numeric), 2)::float AS max_s
+                  FROM (SELECT stats FROM esg.reports WHERE status = 'processed' AND stats ? 'timings' ORDER BY processed_at DESC LIMIT 100) r,
+                       jsonb_each_text(r.stats->'timings') t
+                 GROUP BY t.key ORDER BY median_s DESC`),
     ]);
     res.json({
       queue, failures_by_code: failures, empty_reports_by_reason: zero, llm_status: llm, recent_failures: recent,
+      workers, workers_alive: workers.filter((w) => w.alive).length, stage_timings: timings,
       empty_reports: zero.reduce((a, x) => a + x.n, 0),
     });
   });
@@ -102,6 +142,36 @@ export function askRouter({ db, config, llm, features }) {
       throw err;
     }
   });
+  // The same question put to several companies: named ones (2 to 8), or the companies of a sector with the most figures.
+  r.post('/compare', limiter, async (req, res) => {
+    const b = parse(
+      z.object({
+        question: z.string().trim().min(3).max(500),
+        companies: z.array(z.string().trim().min(1).max(120)).min(2).max(MAX_COMPANIES).optional(),
+        sector: z.string().trim().min(2).max(120).optional(),
+      }).refine((x) => x.companies || x.sector, { message: 'Give two to eight companies, or a sector.' }),
+      req.body,
+    );
+    let companies;
+    if (b.companies) {
+      const found = await Promise.all([...new Set(b.companies)].map((c) => findCompany(db, c)));
+      if (found.some((c) => !c)) throw notFound('Company');
+      companies = found;
+    } else {
+      const all = await db.query(
+        `SELECT c.id, c.slug, c.name, c.sector, (SELECT count(*) FROM esg.public_metrics m WHERE m.company_id = c.id) AS figures
+           FROM esg.companies c WHERE c.sector IS NOT NULL`,
+      );
+      companies = all.filter((c) => sectorKey(c.sector) === sectorKey(b.sector) && Number(c.figures) > 0).sort((x, y) => y.figures - x.figures || x.name.localeCompare(y.name)).slice(0, MAX_COMPANIES);
+    }
+    if (companies.length < 2) throw new HttpError(404, 'Fewer than two companies with figures match.');
+    try {
+      res.json(await compareCompanies({ db, llm, useVector: features.vector }, { companies, question: b.question }));
+    } catch (err) {
+      if (/LLM provider/.test(err.message)) throw new HttpError(503, 'The answer service is temporarily unavailable. Try again shortly.');
+      throw err;
+    }
+  });
   return r;
 }
 
@@ -125,8 +195,11 @@ export function healthRouter({ db, config, llm, features }) {
       worker = await db
         .one(`SELECT max(coalesce(locked_at, finished_at)) FILTER (WHERE attempts > 0) AS last_seen,
                      count(*) FILTER (WHERE status = 'queued') AS queued,
+                     -- Files from a local folder: only the laptop worker can read them, the scheduled one never takes them.
+                     count(*) FILTER (WHERE status = 'queued' AND payload ? 'local_path') AS queued_local,
                      count(*) FILTER (WHERE status = 'running') AS running,
-                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now()))::int AS oldest_queued_s
+                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now()))::int AS oldest_queued_s,
+                     extract(epoch FROM now() - min(created_at) FILTER (WHERE status = 'queued' AND run_after <= now() AND NOT (payload ? 'local_path')))::int AS oldest_cloud_s
                 FROM esg.jobs`)
         .catch(() => null);
     }
@@ -145,8 +218,12 @@ export function healthRouter({ db, config, llm, features }) {
       },
       worker: worker && {
         ...worker,
-        // Jobs have waited > 2 minutes with nothing running: the worker is probably not started.
-        stalled: Boolean(worker.queued > 0 && worker.running === 0 && worker.oldest_queued_s > 120),
+        queued: Number(worker.queued),
+        queued_local: Number(worker.queued_local),
+        // The scheduled worker runs every few hours (GitHub delays its 30-minute schedule), so it is only
+        // "not responding" when a job it can take has waited over three hours. Local-folder jobs wait for the
+        // laptop by design and never count.
+        stalled: Boolean(worker.running === 0 && worker.oldest_cloud_s > 3 * 3600),
       },
     });
   });

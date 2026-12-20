@@ -63,6 +63,7 @@ export function timeAgo(iso) {
 }
 export const METHOD_LABELS = {
   table: 'Table parser',
+  prose: 'Sentence reader',
   llm: 'LLM (grounded)',
   'table+llm': 'Table + LLM agree',
   manual: 'Manual',

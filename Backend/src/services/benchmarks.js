@@ -1,6 +1,11 @@
 /**
  * Peer statistics for one metric within one sector. Pure functions: no database.
  * A benchmark is only stated for five or more companies; below that the answer is "insufficient peers".
+ *
+ * Decision (20 Dec 2026): benchmarks and summaries are computed live from esg.public_metrics on every
+ * request, with no materialized view. Public reads are cached at the CDN for two minutes (app.js,
+ * cachePolicy), which covers the cost; a stored copy would keep showing a figure or flag after a
+ * reviewer changed it, and would take database space the page text and snapshots need.
  */
 export const MIN_PEERS = 5;
 

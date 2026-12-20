@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, FileCheck2, Building2, Link2, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, X } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Empty, ErrorNotice, Skel } from '../components/ui.jsx';
@@ -23,18 +23,35 @@ const initials = (name = '') => name.replace(/\b(ltd|limited|inc|plc|corp|co)\b\
 const tco2 = (v) => `${fmtCompact(v)} t`;
 const short = (v) => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: v >= 1e9 ? 1 : 0 }).format(v);
 
+// What the emissions layer measures. Emissions add up across a place; intensity is a ratio, so a place shows its median.
+export const MEASURES = {
+  s12: { label: 'Scope 1 + 2', unit: 't', of: (p) => (p.scope1 == null && p.scope2 == null ? null : (p.scope1 || 0) + (p.scope2 || 0)), sum: true },
+  s3: { label: 'Scope 3', unit: 't', of: (p) => p.scope3 ?? null, sum: true },
+  intensity: { label: 'Intensity', unit: 't per ₹ crore', of: (p) => p.intensity_ghg ?? null, sum: false },
+};
+
+/** The measure of a place: the sum of its companies' figures, or their median for a ratio. Null when none has one. */
+export function measureOf(companies, key) {
+  const m = MEASURES[key] || MEASURES.s12;
+  const vals = companies.map(m.of).filter((v) => v != null).sort((a, b) => a - b);
+  if (!vals.length) return null;
+  if (m.sum) return vals.reduce((a, v) => a + v, 0);
+  const mid = Math.floor(vals.length / 2);
+  return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+}
+
 /**
  * One marker per place. Companies placed at a city (from the address in their filing) share that city's
  * marker; companies known only by country share the country's, so nothing is drawn where it isn't.
  */
-export function buildPlaces(points) {
+export function buildPlaces(points, measure = 's12') {
   const map = new Map();
   for (const p of points) {
     const byCountry = p.location_precision === 'country';
     const byCity = !byCountry && p.hq_city;
     const key = byCountry ? `k:${p.country}` : byCity ? `t:${p.country}|${p.hq_state || ''}|${p.hq_city}` : `c:${p.slug}`;
     const g = map.get(key) || {
-      key, exact: !byCountry, city: byCity ? p.hq_city : null, state: byCity ? p.hq_state : null,
+      key, measureKey: measure, exact: !byCountry, city: byCity ? p.hq_city : null, state: byCity ? p.hq_state : null,
       label: byCountry ? p.country : byCity ? p.hq_city : p.name, country: p.country, lat: p.lat, lng: p.lng, companies: [],
     };
     g.companies.push(p);
@@ -53,6 +70,9 @@ function summarise(g) {
     companies: cs,
     count: cs.length,
     total: cs.reduce((a, c) => a + s12(c), 0),
+    measure: measureOf(cs, g.measureKey),
+    measureUnit: (MEASURES[g.measureKey] || MEASURES.s12).unit,
+    withMeasure: cs.filter((c) => (MEASURES[g.measureKey] || MEASURES.s12).of(c) != null).length,
     open: cs.reduce((a, c) => a + (c.open_flags || 0), 0),
     material: cs.reduce((a, c) => a + (c.open_material_flags || 0), 0),
     withMaterial: cs.filter((c) => c.open_material_flags > 0).length,
@@ -89,7 +109,7 @@ export function clusterPlaces(places, cell) {
     const big = [...members].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))[0];
     const n = members.reduce((a, m) => a + m.count, 0);
     out.push(summarise({
-      key, exact: true, cluster: true, city: null, state: null, country: big.country,
+      key, measureKey: big.measureKey, exact: true, cluster: true, city: null, state: null, country: big.country,
       label: `${big.label} +${members.length - 1}`,
       cities: members.map((m) => m.label),
       lat: members.reduce((a, m) => a + m.lat * m.count, 0) / n,
@@ -104,7 +124,7 @@ const LEGENDS = {
   flags: [[C.red, 'Medium or high flags'], [C.amber, 'Low flags only'], [C.lime, 'No open flags']],
   disclosure: [[C.lime, '70 and above'], [C.amber, '40 to 69'], [C.red, 'Below 40']],
   assurance: [[C.lime, 'Half or more assured'], [C.amber, 'Some assured'], [C.red, 'None assured']],
-  emissions: [[C.white, 'Marker size shows Scope 1 + 2']],
+  emissions: [[C.white, 'Marker size shows the measure chosen']],
 };
 
 /** Sectors on the map with how many companies each has, largest first. */
@@ -184,85 +204,87 @@ function PlaceCard({ place, layer, sector, onClose }) {
   );
 }
 
-/* ── Overview cards ────────────────────────────────────────────────── */
-function Gauge({ pct }) {
-  const ticks = 32;
-  const on = Math.round((pct / 100) * ticks);
-  const r = 58;
-  return (
-    <svg className="gauge" width="150" height="86" viewBox="0 0 150 86" aria-hidden>
-      {Array.from({ length: ticks + 1 }, (_, i) => {
-        const a = Math.PI - (i / ticks) * Math.PI;
-        const x1 = 75 + Math.cos(a) * (r + 8);
-        const y1 = 78 - Math.sin(a) * (r + 8);
-        const x2 = 75 + Math.cos(a) * (r + 13);
-        const y2 = 78 - Math.sin(a) * (r + 13);
-        return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke={i <= on ? C.lime : 'rgba(255,255,255,.18)'} strokeWidth="1.6" strokeLinecap="round" />;
-      })}
-      <path d={`M ${75 - r} 78 A ${r} ${r} 0 0 1 ${75 + r} 78`} fill="none" stroke="rgba(255,255,255,.08)" strokeWidth="9" strokeLinecap="round" />
-      <path d={`M ${75 - r} 78 A ${r} ${r} 0 0 1 ${75 + r} 78`} fill="none" stroke={C.lime} strokeWidth="9" strokeLinecap="round" pathLength="100" strokeDasharray={`${pct} 100`} />
-    </svg>
-  );
+/* ── At a glance ───────────────────────────────────────────────────── */
+/** Rows of the coverage table: how many of the companies with figures disclose each item in their latest year. */
+export function coverageRows(c) {
+  if (!c?.companies) return [];
+  const row = (label, n) => ({ label, n, pct: Math.round((n / c.companies) * 100) });
+  return [row('Scope 1', c.scope1), row('Scope 2', c.scope2), row('Scope 3', c.scope3), row('Energy', c.energy), row('Water', c.water), row('Waste', c.waste), row('Assured data', c.assured)];
 }
 
-function Overview({ stats, points, delay }) {
+function Overview({ stats, delay }) {
   const t = stats?.totals;
-  const scored = points.filter((p) => p.disclosure_score != null);
-  const avg = scored.length ? Math.round(scored.reduce((a, p) => a + p.disclosure_score, 0) / scored.length) : null;
-  const buckets = Array.from({ length: 10 }, (_, i) => scored.filter((p) => Math.min(9, Math.floor(p.disclosure_score / 10)) === i).length);
-  const maxB = Math.max(1, ...buckets);
-  const clean = points.length ? Math.round((points.filter((p) => !p.open_material_flags).length / points.length) * 100) : 0;
-  const coverage = t && t.companies ? t.companies_with_data / t.companies : 0;
-  const dotsOn = t?.companies_with_data ? Math.max(1, Math.round(coverage * 40)) : 0;
-  const matched = t?.metrics_extracted ? Math.round((t.metrics_grounded / t.metrics_extracted) * 100) : null;
-
+  const cov = stats?.coverage;
+  const traced = t?.metrics_extracted ? Math.round((t.metrics_grounded / t.metrics_extracted) * 100) : null;
+  const facts = t ? [
+    ['Companies with figures', fmtCompact(t.companies_with_data), `of ${fmtCompact(t.companies)} tracked`, '/companies'],
+    ['Reports read', fmtCompact(t.reports_processed), Number(t.reports_pending) ? `${t.reports_pending} waiting` : 'none waiting', null],
+    ['Figures traced to a page', fmtCompact(t.metrics_grounded), traced != null ? `${traced}% of all figures` : '', null],
+    ['Checked by a reviewer', fmtCompact(t.metrics_verified), Number(t.open_flags) ? `${t.open_flags} flags open` : 'no flags open', '/review'],
+    ['Median disclosure score', cov?.median_disclosure ?? '–', 'out of 100, latest year', '/companies?sort=disclosure'],
+  ] : [];
   return (
     <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
       <div className="panel-head">
-        <div><h2>Portfolio overview</h2><div className="hint">Latest reported year for each company</div></div>
+        <div><h2>At a glance</h2><div className="hint">Latest reported year for each company</div></div>
         <Link to="/companies" className="btn btn-sm icon-btn" aria-label="All companies"><ArrowUpRight /></Link>
       </div>
-      <div className="panel-body">
-        {!t ? (
-          <div className="overview-grid">{[0, 1, 2, 3].map((i) => <div className="card" key={i}><Skel w="60%" /><Skel h={28} w="45%" style={{ marginTop: 10 }} /><Skel h={40} style={{ marginTop: 12 }} /></div>)}</div>
-        ) : (
-          <div className="overview-grid">
-            <div className="card">
-              <div className="card-head">Avg. disclosure <FileCheck2 aria-hidden /></div>
-              <div className="card-value">
-                {avg ?? '–'}<small>/100</small>
-                {avg != null && <span className={`tag ${avg >= 70 ? 'tag-ok' : avg >= 40 ? 'tag-medium' : 'tag-high'}`}>{avg >= 70 ? 'Good' : avg >= 40 ? 'Partial' : 'Thin'}</span>}
-              </div>
-              <div className="lollipops" title="How many companies score in each band of 10">
-                {buckets.map((n, i) => (
-                  <span key={i} className={`lolli${avg != null && Math.min(9, Math.floor(avg / 10)) === i ? ' on' : ''}`} style={{ height: `${n ? 8 + (n / maxB) * 36 : 2}px`, opacity: n ? 1 : 0.35 }} />
+      {!t ? <div className="panel-body"><Skel h={150} /></div> : (
+        <>
+          <table className="table dense glance">
+            <tbody>
+              {facts.map(([label, value, note, to]) => (
+                <tr key={label}>
+                  <th scope="row">{to ? <Link to={to}>{label}</Link> : label}</th>
+                  <td className="num strong">{value}</td>
+                  <td className="muted">{note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {cov?.companies > 0 && (
+            <table className="table dense glance" aria-label="What companies disclose">
+              <thead><tr><th>Disclosed in the latest year</th><th className="num">Companies</th><th className="num">Share</th><th aria-hidden /></tr></thead>
+              <tbody>
+                {coverageRows(cov).map((r) => (
+                  <tr key={r.label}>
+                    <th scope="row">{r.label}</th>
+                    <td className="num">{r.n.toLocaleString()}</td>
+                    <td className="num">{r.pct}%</td>
+                    <td className="bar-cell"><div className="score-bar"><span style={{ width: `${r.pct}%` }} /></div></td>
+                  </tr>
                 ))}
-              </div>
-            </div>
-            <div className="card">
-              <div className="card-head">Companies with figures <Building2 aria-hidden /></div>
-              <div className="card-value">{fmtCompact(t.companies_with_data)}<small>of {fmtCompact(t.companies)}</small></div>
-              <div className="dots" title={`${(coverage * 100).toFixed(1)}% of tracked companies`}>
-                {Array.from({ length: 40 }, (_, i) => <i key={i} className={i < dotsOn ? 'on' : ''} />)}
-              </div>
-            </div>
-            <div className="card">
-              <div className="card-head">Traced to a page <Link2 aria-hidden /></div>
-              <div className="card-value">
-                {fmtCompact(t.metrics_grounded)}
-                {matched != null && <span className="tag tag-ok">{matched}% matched</span>}
-              </div>
-              <div className="card-note">Figures found word-for-word on their cited page. {t.metrics_verified ? `${fmtCompact(t.metrics_verified)} checked by a reviewer.` : 'None checked by a reviewer yet.'}</div>
-            </div>
-            <div className="card">
-              <div className="card-head">No material flags <ShieldCheck aria-hidden /></div>
-              <Gauge pct={clean} />
-              <div className="gauge-value">{clean}%</div>
-              <div className="gauge-note">of companies on the map</div>
-            </div>
-          </div>
-        )}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Largest falls and rises in Scope 1 on the previous year. */
+function Movers({ stats, delay }) {
+  const rows = stats?.movers || [];
+  if (stats && !rows.length) return null;
+  return (
+    <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
+      <div className="panel-head">
+        <div><h2>Largest changes in Scope 1</h2><div className="hint">On the previous year, same boundary. Jumps of five times or more are left to review.</div></div>
       </div>
+      {!stats ? <div className="panel-body"><Skel h={120} /></div> : (
+        <table className="table dense glance">
+          <tbody>
+            {rows.map((m) => (
+              <tr key={m.slug}>
+                <th scope="row"><Link to={`/companies/${m.slug}`}>{m.name}</Link><div className="sub">{m.sector || 'Sector not set'}</div></th>
+                <td className="num muted" title={`FY${m.fiscal_year - 1}: ${fmtCompact(m.prev)} t, FY${m.fiscal_year}: ${fmtCompact(m.now)} t`}>FY{m.fiscal_year}</td>
+                <td className={`num ${m.pct < 0 ? 'delta-down' : 'delta-up'}`}>{m.pct > 0 ? '+' : '−'}{Math.abs(m.pct).toFixed(Math.abs(m.pct) < 10 ? 1 : 0)}%</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </section>
   );
 }
@@ -440,13 +462,63 @@ function SectorChart({ points, delay }) {
   );
 }
 
+/* ── Places as a table ─────────────────────────────────────────────── */
+const PLACE_SORTS = {
+  place: (p) => p.label, companies: (p) => p.count, measure: (p) => p.measure ?? -1, flags: (p) => p.open, disclosure: (p) => p.score ?? -1, assured: (p) => p.assuredPct ?? -1,
+};
+
+/** Places in the order a column asks for; text ascending, numbers descending, ties by name. */
+export function sortPlaces(places, key = 'measure') {
+  const get = PLACE_SORTS[key] || PLACE_SORTS.measure;
+  return [...places].sort((a, b) => (key === 'place' ? String(get(a)).localeCompare(String(get(b))) : get(b) - get(a)) || a.label.localeCompare(b.label));
+}
+
+/** The map's places as rows: the same figures the markers carry, sortable, each row selecting its place on the globe. */
+function PlaceTable({ places, measure, fy, selectedKey, onSelect }) {
+  const [sort, setSort] = useState('measure');
+  const m = MEASURES[measure];
+  const rows = useMemo(() => sortPlaces(places, sort), [places, sort]);
+  const head = (key, label, num) => (
+    <th className={num ? 'num' : ''} aria-sort={sort === key ? (key === 'place' ? 'ascending' : 'descending') : 'none'}>
+      <button className={sort === key ? 'sorted' : ''} onClick={() => setSort(key)}>{label}</button>
+    </th>
+  );
+  return (
+    <section className="panel place-table" aria-label="Places on the map">
+      <div className="panel-head">
+        <div><h2>Places</h2><div className="hint">{rows.length} places, {fy ? `FY${fy}` : 'latest year per company'}. {m.sum ? 'Emissions are summed' : 'Intensity is the median'} across each place's companies.</div></div>
+      </div>
+      <div className="table-wrap place-table-scroll">
+        <table className="table dense">
+          <thead><tr>{head('place', 'Place')}{head('companies', 'Companies', true)}{head('measure', `${m.label} (${m.unit})`, true)}{head('flags', 'Open flags', true)}{head('disclosure', 'Disclosure', true)}{head('assured', 'Assured', true)}</tr></thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={p.key} className={p.key === selectedKey ? 'selected' : ''}>
+                <td>
+                  <button type="button" className="row-btn" onClick={() => onSelect(p.key)} aria-pressed={p.key === selectedKey}>{p.label}</button>
+                  <div className="sub">{p.city ? [p.state, p.country].filter(Boolean).join(', ') : p.exact ? p.country : 'placed at the country'}</div>
+                </td>
+                <td className="num">{p.count}</td>
+                <td className="num" title={p.withMeasure < p.count ? `${p.withMeasure} of ${p.count} companies have this figure` : undefined}>{p.measure == null ? <span className="faint">–</span> : fmtCompact(p.measure)}</td>
+                <td className="num">{p.open ? <span style={{ color: p.material ? 'var(--red)' : undefined }}>{p.open}</span> : <span className="faint">–</span>}</td>
+                <td className="num">{p.score ?? <span className="faint">–</span>}</td>
+                <td className="num">{p.assuredPct == null ? <span className="faint">–</span> : `${p.assuredPct}%`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 /* ── Page ──────────────────────────────────────────────────────────── */
 export default function Home() {
   useCrumbs([{ label: 'Overview' }]);
-  const globe = useApi('/globe', { cache: true });
   const stats = useApi('/stats', { poll: 60000, cache: true });
-  // The map's state lives in the address (?layer=&sector=&place=), so a view can be shared or reopened.
+  // The map's state lives in the address (?layer=&measure=&fy=&sector=&place=&view=), so a view can be shared or reopened.
   const [params, setParams] = useSearchParams();
+  const globe = useApi(`/globe${/^\d{4}$/.test(params.get('fy') || '') ? `?fy=${params.get('fy')}` : ''}`, { cache: true });
   const layer = LAYERS.some((l) => l.id === params.get('layer')) ? params.get('layer') : 'flags';
   const sector = params.get('sector') || '';
   const selKey = params.get('place');
@@ -455,6 +527,9 @@ export default function Home() {
     Object.entries(patch).forEach(([k, v]) => (v ? next.set(k, v) : next.delete(k)));
     return next;
   }, { replace: true }), [setParams]);
+  const measure = MEASURES[params.get('measure')] ? params.get('measure') : 's12';
+  const fy = /^\d{4}$/.test(params.get('fy') || '') ? params.get('fy') : '';
+  const showTable = params.get('view') === 'table';
   const setLayer = (id) => setParam({ layer: id === 'flags' ? '' : id });
   const setSelKey = (k) => setParam({ place: k });
   const all = globe.data?.points || [];
@@ -464,7 +539,8 @@ export default function Home() {
   // Zoomed out, nearby cities share one marker; zooming in separates them.
   const [cell, setCell] = useState(4);
   const onAltitude = useCallback((alt) => setCell(cellFor(alt)), []);
-  const places = useMemo(() => clusterPlaces(buildPlaces(points), cell), [points, cell]);
+  const cities = useMemo(() => buildPlaces(points, measure), [points, measure]);
+  const places = useMemo(() => clusterPlaces(cities, cell), [cities, cell]);
   const selected = places.find((p) => p.key === selKey) || null;
   const onSelect = useCallback((k) => setParam({ place: k }), [setParam]);
   const empty = stats.data && !Number(stats.data.totals.companies_with_data);
@@ -483,6 +559,18 @@ export default function Home() {
         {LAYERS.map((l) => (
           <button key={l.id} className={`layer-btn${layer === l.id ? ' on' : ''}`} onClick={() => setLayer(l.id)} aria-pressed={layer === l.id}>{l.label}</button>
         ))}
+        {layer === 'emissions' && (
+          <select className="select layer-select" value={measure} onChange={(e) => setParam({ measure: e.target.value === 's12' ? '' : e.target.value })} aria-label="Measure shown by marker size">
+            {Object.entries(MEASURES).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
+          </select>
+        )}
+        {(globe.data?.years?.length || 0) > 1 && (
+          <select className="select layer-select" value={fy} onChange={(e) => setParam({ fy: e.target.value, place: '' })} aria-label="Fiscal year shown">
+            <option value="">Latest year per company</option>
+            {globe.data.years.map((y) => <option key={y} value={y}>FY{y}</option>)}
+          </select>
+        )}
+        <button className={`layer-btn${showTable ? ' on' : ''}`} onClick={() => setParam({ view: showTable ? '' : 'table' })} aria-pressed={showTable}>Table</button>
         {sectors.length > 1 && (
           <select className="select layer-select" value={sector} onChange={(e) => setParam({ sector: e.target.value, place: '' })} aria-label="Show one sector on the map">
             <option value="">All sectors ({all.length})</option>
@@ -506,19 +594,24 @@ export default function Home() {
           </section>
         ) : (
           <>
-            <Overview stats={stats.data} points={points} delay={120} />
+            <Overview stats={stats.data} delay={120} />
+            <Movers stats={stats.data} delay={160} />
             <ReviewCard delay={200} />
             <Activity stats={stats.data} delay={280} />
           </>
         )}
       </aside>
 
-      {!empty && (
+      {!empty && (showTable ? (
+        <div className="home-bottom home-table">
+          <PlaceTable places={cities} measure={measure} fy={fy} selectedKey={selKey} onSelect={onSelect} />
+        </div>
+      ) : (
         <div className="home-bottom">
           <ScopeMix points={points} delay={340} />
           <SectorChart points={points} delay={400} />
         </div>
-      )}
+      ))}
     </div>
   );
 }

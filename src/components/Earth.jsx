@@ -9,7 +9,8 @@ export default function Earth({ places, layer, selected, onSelect, onAltitude })
   const globe = useRef(null);
   const [size, setSize] = useState(null);
   const [ready, setReady] = useState(false);
-  const maxTotal = Math.max(0, ...places.map((p) => p.total));
+  const sizeOf = (p) => (p.measure === undefined ? p.total : p.measure) || 0;
+  const maxTotal = Math.max(0, ...places.map(sizeOf));
   // Slightly muted, green-leaning earth so the glass panels and markers read on top of it.
   const material = useMemo(() => new MeshPhongMaterial({ color: '#8da386', shininess: 4 }), []);
 
@@ -52,7 +53,7 @@ export default function Earth({ places, layer, selected, onSelect, onAltitude })
     () =>
       places.map((p) => {
         const st = placeStyle(p, layer, maxTotal);
-        return { ...p, st, on: selected?.key === p.key, small: p.count < 2 && p.total < maxTotal * 0.02 };
+        return { ...p, st, on: selected?.key === p.key, small: p.count < 2 && sizeOf(p) < maxTotal * 0.02 };
       }),
     [places, layer, selected, maxTotal],
   );
