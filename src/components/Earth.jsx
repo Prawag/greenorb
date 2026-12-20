@@ -4,7 +4,7 @@ import { MeshPhongMaterial } from 'three';
 import { C, placeStyle } from './places.js';
 
 /* ── Globe ─────────────────────────────────────────────────────────── */
-export default function Earth({ places, layer, selected, onSelect }) {
+export default function Earth({ places, layer, selected, onSelect, onAltitude }) {
   const wrap = useRef(null);
   const globe = useRef(null);
   const [size, setSize] = useState(null);
@@ -112,6 +112,7 @@ export default function Earth({ places, layer, selected, onSelect }) {
           ringPropagationSpeed={2.2}
           ringRepeatPeriod={1100}
           onGlobeClick={() => onSelect(null)}
+          onZoom={(pov) => onAltitude?.(pov.altitude)}
         />
       )}
     </div>

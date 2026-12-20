@@ -356,13 +356,16 @@ export function benchmarksRouter({ db }) {
 
 export function globeRouter({ db }) {
   const r = Router();
-  r.get('/', async (_req, res) => {
-    const rows = await db.query(
+  // ?sector= narrows the map to one sector (spellings grouped as in the benchmarks); ?country= to one country.
+  r.get('/', async (req, res) => {
+    const q = parse(z.object({ sector: z.string().trim().max(120).optional(), country: z.string().trim().max(120).optional() }), req.query);
+    const all = await db.query(
       `SELECT c.slug, c.name, c.sector, c.country, c.hq_city, c.hq_state, c.lat, c.lng, c.location_precision,
-              s.latest_year, s.scope1, s.scope2, s.scope3, s.open_flags, s.open_material_flags, s.disclosure_score
+              s.latest_year, s.scope1, s.scope2, s.scope3, s.open_flags, s.open_material_flags, s.disclosure_score, s.assurance_level
          FROM esg.companies c JOIN esg.company_summary s ON s.company_id = c.id
         WHERE s.latest_year IS NOT NULL`,
     );
+    const rows = all.filter((x) => (!q.sector || sectorKey(x.sector) === sectorKey(q.sector)) && (!q.country || x.country === q.country));
     const points = [];
     for (const row of rows) {
       let { lat, lng } = row;

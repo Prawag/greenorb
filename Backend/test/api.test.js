@@ -575,6 +575,12 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
                     VALUES ($1, $2, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id]);
     const globe = await request(app).get('/api/globe');
     expect(globe.body.points.find((p) => p.slug === 'city-co')).toMatchObject({ hq_city: 'Jamshedpur', hq_state: 'Jharkhand', location_precision: 'city', lat: 22.8 });
+    await db.query(`UPDATE esg.companies SET sector = 'Metals & Mining' WHERE slug = 'city-co'`);
+    const metals = await request(app).get('/api/globe?sector=metals%20and%20mining');
+    expect(metals.body.points.map((p) => p.slug)).toContain('city-co');
+    expect(metals.body.points.every((p) => /metals/i.test(p.sector))).toBe(true);
+    expect((await request(app).get('/api/globe?sector=No%20Such%20Sector')).body.points).toEqual([]);
+    expect(metals.body.points[0]).toHaveProperty('assurance_level');
     const list = await request(app).get('/api/companies?city=Jamshedpur');
     expect(list.body.data.map((x) => x.slug)).toEqual(['city-co']);
     expect((await request(app).get('/api/companies/city-co')).body.company.hq_source.page).toBe(3);

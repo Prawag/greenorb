@@ -11,6 +11,10 @@ export function placeStyle(p, layer, maxTotal) {
     const c = p.score == null ? C.white : p.score >= 70 ? C.lime : p.score >= 40 ? C.amber : C.red;
     return { color: c, value: p.score == null ? 'no score' : `${p.score}/100` };
   }
+  if (layer === 'assurance') {
+    const c = p.assuredPct == null ? C.white : p.assuredPct >= 50 ? C.lime : p.assuredPct > 0 ? C.amber : C.red;
+    return { color: c, value: `${p.assured || 0} of ${p.count} assured` };
+  }
   const rel = maxTotal ? Math.log10(1 + p.total) / Math.log10(1 + maxTotal) : 0;
   return { color: C.white, value: `${fmtCompact(p.total)} t`, size: 8 + rel * 10 };
 }
