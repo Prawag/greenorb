@@ -52,6 +52,8 @@ def judge(flag: dict, figures: dict[tuple[str, int], dict], pages: dict[int, str
         earlier = ev.get("previous_value")
         if not value or not earlier:
             return READER, note
+        if flag.get("previous_id") and (flag.get("previous_fy") or 0, flag["previous_id"]) > (flag.get("report_fy") or 9999, flag.get("report_id") or 0):
+            return READER, {"code": "RESTATED_LATER", "severity": "info"}      # the later report carries this restatement
         ok = restatement_ok(float(value), float(earlier), both_tables=flag.get("method") == "table")
         return (KEEP, {}) if ok else (READER, note)
 

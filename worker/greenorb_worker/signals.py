@@ -138,7 +138,24 @@ _NOT_OWN = re.compile(
     r"\bcarbon\s+peak\w*|\bpeak\s+(?:co2|carbon)\b|"
     r"\b(?:carbon|climate)[\s-]?neutral\s+(?:economy|society|continent|world|future|europe|country|nation)\b|"
     r"\bnet[\s-]?zero\s+(?:economy|world|future|transition\b|emissions?\s+(?:economy|scenario)|scenario|by\s+2050\s+scenario)|"
-    r"\b(?:IEA|NGFS|IPCC|NZE)\b|\b(?:economy|society|continent)\b", re.I)
+    r"\b(?:IEA|NGFS|IPCC|NZE)\b|\b(?:economy|society|continent)\b|"
+    r"\bglobal(?:ly)?\b|\bworld(?:wide)?\b|\bplanet\b|"
+    # helping someone else reach their goal: "support Canada in achieving its net-zero target"
+    r"\b(?:support|help|enabl|assist|contribut|align)\w*\s+(?:[\w’'-]+\s+){0,6}?(?:in|to|towards?|with)\s+(?:achiev|meet|reach|deliver|realis|realiz)|"
+    r"\b(?:canada|america|united\s+states|u\.s\.|mexico|saudi|uae|emirates|qatar|egypt|south\s+africa|nigeria|kenya|turkey|russia|italy|"
+    r"spain|netherlands|sweden|norway|denmark|finland|switzerland|ireland|new\s+zealand|philippines|chile|colombia|argentina|peru|"
+    r"bangladesh|pakistan|sri\s+lanka|hong\s+kong|scotland|wales|england|california|ontario|alberta|quebec)\b", re.I)
+# A pledge, not a mention: words that commit the company to the year.
+_COMMIT = re.compile(
+    r"\b(?:commit\w*|pledg\w*|target\w*|aim\w*|aspir\w*|ambition\w*|goal\w*|plans?|planning|strive|striving|roadmap|intend\w*|"
+    r"become|becoming|achieve|achieving|reach|reaching|attain|attaining)\b", re.I)
+# Neutrality the company says it has: reached, kept or certified, not aimed at.
+_CLAIMED = re.compile(
+    r"\b(?:(?:has|have)\s+(?:been|become|remained|achieved|attained|maintained)|is|are|was|were|became|remain(?:s|ed)?|"
+    r"achieved|attained|maintained|maintains|retained|reached|certified(?:\s+as)?)\s+"
+    r"(?:(?:fully|a|an|now|again|officially|certified|100\s?%|completely)\s+){0,2}(?:carbon|climate)[\s-]?neutral(?:ity)?\b|"
+    r"\b(?:carbon|climate)[\s-]?neutral(?:ity)?\s+(?:status|certification|since\s+(?:19|20)\d\d|for\s+the\s+\w+\s+(?:consecutive\s+)?year)", re.I)
+_MODAL_BEFORE = re.compile(r"\b(?:will|would|shall|could|may|might|to)\s+$", re.I)
 _INTERIM = re.compile(
     r"(?:reduc\w*|cut|lower\w*|decreas\w*|halv\w*)\s[^.]{0,100}?\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-3]\d)\b|"
     r"\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-3]\d)\b[^.]{0,100}?(?:reduc\w*|cut|lower\w*|decreas\w*|halv\w*)|"
@@ -215,25 +232,27 @@ def detect_claims(doc: Document, company_name: str | None = None) -> Claims:
         for m in _NET_ZERO.finditer(t):
             a, b = _sentence(t, m.start(), m.end())
             sentence = t[a:b]
-            if _is_own(sentence, name_re):
+            if _is_own(sentence, name_re) and _COMMIT.search(sentence):
                 own_years += [(y, p.number, _snippet(t, a, b, 0)) for y in _net_zero_years(sentence)]
         if not c.carbon_neutral_claim:
-            for m in _NEUTRAL.finditer(t):
+            for m in _CLAIMED.finditer(t):
+                if _MODAL_BEFORE.search(t[max(0, m.start() - 12):m.start()]):
+                    continue                                    # "will be carbon neutral", "to remain carbon neutral"
                 a, b = _sentence(t, m.start(), m.end())
                 sentence = t[a:b]
                 if not _is_own(sentence, name_re):
                     continue
-                if _FUTURE.search(sentence) and not _ACHIEVED.search(sentence):
-                    continue                                    # a goal for a later year is a target, not a claim
-                near = t[max(0, m.start() - 300): m.end() + 300]
-                off = _OFFSETS.search(near)
+                if re.search(r"\bby\s+(?:FY\s?|the\s+end\s+of\s+)?20(?:2[7-9]|[3-9]\d)\b", t[m.end():m.end() + 60], re.I):
+                    continue                                    # "is carbon neutral by 2040" is a target
+                pa, _ = _sentence(t, max(0, a - 2), max(0, a - 1)) if a > 2 else (a, a)
+                _, nb = _sentence(t, min(len(t), b + 1), min(len(t), b + 2)) if b + 2 < len(t) else (b, b)
+                off = _OFFSETS.search(t, pa, nb)               # the sentence itself, the one before or the one after
                 if not off:
                     continue
                 c.carbon_neutral_claim, c.offsets_mentioned = True, True
                 c.neutral_page = c.offsets_page = p.number
-                lo = max(0, m.start() - 300) + off.start()
-                a2, b2 = _sentence(t, lo, lo + len(off.group(0)))      # the quote runs through the sentence naming the offsets
-                c.neutral_quote = _snippet(t, max(min(a, a2), m.start() - 400), min(max(b, b2), m.end() + 400), 0)
+                oa, ob = _sentence(t, off.start(), off.end())   # through the end of the sentence naming the offsets
+                c.neutral_quote = _snippet(t, min(a, oa), max(b, ob), 0)
                 break
     if own_years:
         c.net_zero_year, c.net_zero_page, c.net_zero_quote = min(own_years)[0], *min(own_years)[1:]

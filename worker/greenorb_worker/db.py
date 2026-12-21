@@ -168,10 +168,14 @@ def load_file(conn: psycopg.Connection, report_id: int) -> bytes | None:
 
 
 def history(conn: psycopg.Connection, company_id: int, exclude_report_id: int) -> dict[tuple[str, int], dict]:
+    """Figures from this company's EARLIER reports (by report year, then id). A restatement belongs to the later
+    report: comparing both ways flagged the same difference twice, once on each report."""
     rows = conn.execute(
-        """SELECT metric, fiscal_year, value, report_id, page, method FROM esg.metrics
-            WHERE company_id = %s AND report_id <> %s AND is_primary AND status <> 'rejected' AND method <> 'legacy'""",
-        (company_id, exclude_report_id),
+        """SELECT m.metric, m.fiscal_year, m.value, m.report_id, m.page, m.method FROM esg.metrics m
+             JOIN esg.reports r ON r.id = m.report_id
+            WHERE m.company_id = %s AND m.report_id <> %s AND m.is_primary AND m.status <> 'rejected' AND m.method <> 'legacy'
+              AND (coalesce(r.fiscal_year, 0), r.id) < (SELECT coalesce(fiscal_year, 9999), id FROM esg.reports WHERE id = %s)""",
+        (company_id, exclude_report_id, exclude_report_id),
     ).fetchall()
     return {(r["metric"], r["fiscal_year"]): r for r in rows}
 
@@ -731,10 +735,13 @@ def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
         return []
     return conn.execute(
         """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company,
-                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method
+                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method,
+                  r.fiscal_year AS report_fy, pr.fiscal_year AS previous_fy, pr.id AS previous_id
              FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
              LEFT JOIN esg.reports r ON r.id = f.report_id
              LEFT JOIN esg.metrics m ON m.id = f.metric_id
+             LEFT JOIN esg.reports pr ON pr.id = CASE WHEN f.evidence->>'previous_report_id' ~ '^[0-9]+$'
+                                                      THEN (f.evidence->>'previous_report_id')::bigint END
             WHERE f.status = 'open' AND f.rules_version < %s AND f.code = ANY(%s)
             ORDER BY f.id""",
         (version, sorted(SIGNALS)),

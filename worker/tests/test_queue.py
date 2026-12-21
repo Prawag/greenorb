@@ -426,3 +426,13 @@ def test_figures_that_disagree_with_the_companys_other_years_leave_public_pages(
     res = db.audit_company(conn, c)
     assert res["released"] == 2 and {ids[2023], total} <= public()
     assert db.audit_company(conn, c)["changes"] == []
+
+
+def test_history_holds_only_earlier_reports(conn):
+    c, early = _report(conn, "History Co", status="processed", fiscal_year=2024)
+    late = conn.execute("""INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year)
+                           VALUES (%s, 'url', 'https://e.com/b.pdf', 'processed', 2025) RETURNING id""", (c,)).fetchone()["id"]
+    _metric(conn, c, early, "waste_generated", 2024, 13_000)
+    _metric(conn, c, late, "waste_generated", 2025, 9_000)
+    assert db.history(conn, c, late)[("waste_generated", 2024)]["value"] == 13_000      # the later report sees the earlier
+    assert db.history(conn, c, early) == {}                                             # and not the other way round
