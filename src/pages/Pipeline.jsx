@@ -4,7 +4,7 @@ import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { useReviewer } from '../components/Reviewer.jsx';
 import { Empty, ErrorNotice, Notice, PageHead, Panel, Skel } from '../components/ui.jsx';
-import { timeAgo } from '../format.js';
+import { FLAG_LABELS, timeAgo } from '../format.js';
 
 // Plain words for the stored reason codes (Backend/migrations/007 and worker pipeline.zero_reason).
 export const FAILURES = {
@@ -42,11 +42,20 @@ export function shares(rows, key) {
   return rows.map((r) => ({ key: r[key], n: r.n, pct: total ? Math.round((r.n / total) * 100) : 0 }));
 }
 
-function Counts({ rows, labels, name }) {
+/** The two accuracy counts in words: figures held back, and stored signals not yet re-checked. */
+export function accuracyLine(data) {
+  const h = data.held_figures || { figures: 0, companies: 0 };
+  return {
+    held: h.figures ? `${h.figures.toLocaleString()} in ${h.companies.toLocaleString()} compan${h.companies === 1 ? 'y' : 'ies'}` : 'None',
+    waiting: data.signals_awaiting_recheck ? data.signals_awaiting_recheck.toLocaleString() : 'None',
+  };
+}
+
+function Counts({ rows, labels, name, unit = 'Reports' }) {
   if (!rows.length) return <Empty>Nothing to show.</Empty>;
   return (
     <table className="table dense">
-      <thead><tr><th>{name}</th><th className="num">Reports</th><th className="num">Share</th><th aria-hidden /></tr></thead>
+      <thead><tr><th>{name}</th><th className="num">{unit}</th><th className="num">Share</th><th aria-hidden /></tr></thead>
       <tbody>
         {rows.map((r) => (
           <tr key={r.key}>
@@ -115,6 +124,22 @@ export default function Pipeline() {
                   </tbody>
                 </table>
               ) : <Empty>No timings yet. They are recorded for reports read from this version on.</Empty>}
+            </Panel>
+          </div>
+          <div className="grid grid-2 mt-20">
+            <Panel title="Accuracy checks" hint="Run at the start of every queue run and after every report" flush>
+              <table className="table dense">
+                <tbody>
+                  <tr><td><div className="metric">Figures held back</div><div className="sub">They disagree with the same company’s other years or with their own parts. Hidden from public pages until read again or verified.</div></td>
+                    <td className="num strong">{accuracyLine(data).held}</td></tr>
+                  <tr><td><div className="metric">Signals waiting for a re-check</div><div className="sub">Raised under older rules. Hidden until the worker has checked them against the current ones.</div></td>
+                    <td className="num strong">{accuracyLine(data).waiting}</td></tr>
+                </tbody>
+              </table>
+            </Panel>
+            <Panel title="Reader notes" hint="Problems in our own reading and facts about coverage. Never shown as flags against a company." flush
+              action={<Link className="btn btn-sm btn-ghost" to="/review?show=notes">Open the list</Link>}>
+              <Counts rows={shares((data.reader_notes || []).map((n) => ({ code: n.code, n: n.n })), 'code')} labels={FLAG_LABELS} name="Note" unit="Notes" />
             </Panel>
           </div>
           <div className="grid grid-2 mt-20">

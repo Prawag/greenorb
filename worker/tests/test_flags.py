@@ -258,3 +258,12 @@ def test_a_total_far_from_its_parts_is_held_and_the_parts_stand():
             {"id": 2, "metric": "ghg_scope2", "fiscal_year": 2024, "value": 5_493_000},
             {"id": 3, "metric": "ghg_scope12_total", "fiscal_year": 2024, "value": 245_000_000}]              # AGC, live
     assert list(company_holds(rows)) == [3]
+
+
+def test_a_bank_does_not_emit_megatonnes_from_its_own_offices():
+    rows = [{"id": 1, "metric": "ghg_scope1", "fiscal_year": 2023, "value": 17_751_187},           # Alpha Bank, live
+            {"id": 2, "metric": "ghg_scope1", "fiscal_year": 2024, "value": 39_226_816},
+            {"id": 3, "metric": "ghg_scope2", "fiscal_year": 2024, "value": 41_000}]
+    held = company_holds(rows, "Banking")
+    assert sorted(held) == [1, 2] and "Banking" in held[1]
+    assert company_holds(rows, "Oil & Gas Operations") == {} and company_holds(rows, None) == {}

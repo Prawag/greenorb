@@ -14,9 +14,13 @@ Two checks, both on public figures only:
                  be showing the wrong one.
   total_vs_parts A Scope 1 + 2 total more than 1.5 times away from the sum of that year's Scope 1 and
                  Scope 2 is held; the sum of the parts is shown in its place.
+  sector         Own-operations emissions no bank, insurer or software firm has: the largest banks in the
+                 world report well under 0.2 Mt of Scope 1. A figure above the ceiling is financed emissions,
+                 kilograms, or another company's number.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from statistics import median
 
@@ -33,6 +37,11 @@ SERIES_METRICS = {
     "employees_total": "both", "ghg_scope2": "high", "ghg_scope2_market": "high",
 }
 SCOPE2 = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
+
+# Sectors that run offices and data centres, not furnaces, and the most their own operations emit (tCO2e).
+OFFICE_SECTORS = re.compile(r"bank|financ|insur|asset\s+manag|capital\s+markets|software|it\s+services|information\s+technology", re.I)
+OFFICE_CEILING = {"ghg_scope1": 1_000_000, "ghg_scope2": 3_000_000, "ghg_scope2_location": 3_000_000,
+                  "ghg_scope2_market": 3_000_000, "ghg_scope12_total": 4_000_000}
 
 
 @dataclass(frozen=True)
@@ -102,7 +111,15 @@ def total_holds(totals: list[Point], scope1: dict[int, float], scope2: dict[int,
     return out
 
 
-def company_holds(rows: list[dict]) -> dict[int, str]:
+def sector_holds(points: list[Point], metric: str, sector: str | None) -> dict[int, str]:
+    ceiling = OFFICE_CEILING.get(metric)
+    if not ceiling or not sector or not OFFICE_SECTORS.search(sector):
+        return {}
+    return {p.id: f"{p.value:,.0f} t is more than any company in {sector} emits from its own operations; probably financed "
+                  "emissions or another unit." for p in points if not p.verified and p.value > ceiling}
+
+
+def company_holds(rows: list[dict], sector: str | None = None) -> dict[int, str]:
     """Holds for one company from its public figures: dicts with id, metric, fiscal_year, value, verified, rank."""
     by_metric: dict[str, list[Point]] = {}
     for r in rows:
@@ -111,8 +128,11 @@ def company_holds(rows: list[dict]) -> dict[int, str]:
         by_metric.setdefault(r["metric"], []).append(
             Point(r["id"], r["fiscal_year"], float(r["value"]), bool(r.get("verified")), tuple(r.get("rank") or ())))
     holds: dict[int, str] = {}
+    for metric in OFFICE_CEILING:
+        holds.update(sector_holds(by_metric.get(metric, []), metric, sector))
     for metric, mode in SERIES_METRICS.items():
-        holds.update(series_holds(by_metric.get(metric, []), mode))
+        # A figure already ruled out by its sector must not set the level the other years are judged against.
+        holds.update(series_holds([p for p in by_metric.get(metric, []) if p.id not in holds], mode))
 
     def best(metric: str) -> dict[int, float]:
         out: dict[int, Point] = {}

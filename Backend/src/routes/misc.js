@@ -21,13 +21,15 @@ export function statsRouter({ db }) {
           (SELECT count(*) FROM esg.metrics WHERE method <> 'legacy' AND grounded AND status <> 'rejected') AS metrics_grounded,
           (SELECT count(*) FROM esg.metrics WHERE status = 'verified') AS metrics_verified,
           (SELECT count(*) FROM esg.metrics WHERE method = 'legacy') AS metrics_legacy,
-          (SELECT count(*) FROM esg.flags WHERE status = 'open') AS open_flags,
-          (SELECT count(*) FROM esg.flags WHERE status = 'open' AND severity IN ('high','medium')) AS open_material_flags`),
+          (SELECT count(*) FROM esg.metrics WHERE held_reason IS NOT NULL AND status = 'extracted') AS metrics_held,
+          (SELECT count(*) FROM esg.public_flags WHERE status = 'open') AS open_flags,
+          (SELECT count(*) FROM esg.public_flags WHERE status = 'open' AND severity IN ('high','medium')) AS open_material_flags,
+          (SELECT count(DISTINCT company_id) FROM esg.public_flags WHERE status = 'open') AS companies_flagged`),
       db.query(`SELECT coalesce(c.sector, 'Unclassified') AS sector, count(*)::int AS companies
                   FROM esg.companies c WHERE EXISTS (SELECT 1 FROM esg.metrics m WHERE m.company_id = c.id AND m.method <> 'legacy')
                  GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 12`),
       db.query(`SELECT f.id, f.code, f.severity, f.title, f.created_at, f.report_id, c.slug AS company_slug, c.name AS company_name
-                  FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
+                  FROM esg.public_flags f JOIN esg.companies c ON c.id = f.company_id
                  WHERE f.status = 'open'
                  ORDER BY CASE f.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END, f.created_at DESC
                  LIMIT 8`),
@@ -37,7 +39,7 @@ export function statsRouter({ db }) {
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.status <> 'legacy'
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
-      db.query(`SELECT code, count(*)::int AS n FROM esg.flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
+      db.query(`SELECT code, count(*)::int AS n FROM esg.public_flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
       // What the companies with figures disclose in their latest year.
       db.one(`SELECT count(*)::int AS companies,
                      count(scope1)::int AS scope1, count(scope2)::int AS scope2, count(scope3)::int AS scope3,
@@ -74,7 +76,7 @@ export function statsRouter({ db }) {
 export function pipelineRouter({ db, config }) {
   const r = Router();
   r.get('/', requireAdmin(config), async (_req, res) => {
-    const [queue, failures, zero, llm, recent, workers, timings] = await Promise.all([
+    const [queue, failures, zero, llm, recent, workers, timings, notes, held, unchecked] = await Promise.all([
       db.one(`SELECT count(*) FILTER (WHERE status = 'queued')::int AS queued,
                      count(*) FILTER (WHERE status = 'running')::int AS running,
                      count(*) FILTER (WHERE status = 'failed')::int AS failed,
@@ -103,8 +105,18 @@ export function pipelineRouter({ db, config }) {
                   FROM (SELECT stats FROM esg.reports WHERE status = 'processed' AND stats ? 'timings' ORDER BY processed_at DESC LIMIT 100) r,
                        jsonb_each_text(r.stats->'timings') t
                  GROUP BY t.key ORDER BY median_s DESC`),
+      // Notes on GreenOrb's own reading and disclosure facts: never shown as flags against a company.
+      db.query(`SELECT code, esg.flag_audience(code) AS audience, count(*)::int AS n FROM esg.flags
+                 WHERE status = 'open' AND esg.flag_audience(code) <> 'signal' GROUP BY code ORDER BY n DESC`),
+      // Figures held back because they disagree with the same company's other figures (worker `audit`).
+      db.one(`SELECT count(*)::int AS figures, count(DISTINCT company_id)::int AS companies, count(DISTINCT report_id)::int AS reports
+                FROM esg.metrics WHERE held_reason IS NOT NULL AND status = 'extracted'`),
+      // Signals raised under older rules, hidden until the worker's `reflag` has checked them.
+      db.one(`SELECT count(*)::int AS n FROM esg.flags
+               WHERE status = 'open' AND esg.flag_audience(code) = 'signal' AND id NOT IN (SELECT id FROM esg.public_flags)`),
     ]);
     res.json({
+      reader_notes: notes, held_figures: held, signals_awaiting_recheck: unchecked.n,
       queue, failures_by_code: failures, empty_reports_by_reason: zero, llm_status: llm, recent_failures: recent,
       workers, workers_alive: workers.filter((w) => w.alive).length, stage_timings: timings,
       empty_reports: zero.reduce((a, x) => a + x.n, 0),

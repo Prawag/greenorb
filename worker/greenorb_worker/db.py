@@ -787,8 +787,8 @@ def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[
         return []
     return conn.execute(
         """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
-                  ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank
-             FROM esg.metrics m
+                  ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector
+             FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id
             WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
               AND (%s::bigint IS NULL OR m.company_id = %s)
@@ -809,7 +809,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
     for r in rows:
         by_company.setdefault(r["company_id"], []).append(r)
     for cid, rs in by_company.items():
-        holds = company_holds(rs)
+        holds = company_holds(rs, rs[0].get("sector"))
         out["held"] += len(holds)
         out["companies"] += bool(holds)
         for r in rs:

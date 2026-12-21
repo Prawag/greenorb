@@ -434,14 +434,73 @@ describe.skipIf(!url)('API (Postgres)', () => {
   it('reviews flags', async () => {
     const c = await db.one(`SELECT id FROM esg.companies WHERE slug = $1`, [companySlug]);
     const f = await db.one(
-      `INSERT INTO esg.flags (company_id, report_id, code, severity, title) VALUES ($1,$2,'NO_ASSURANCE','medium','x') RETURNING id`,
+      `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,'YOY_SWING','medium','x',2) RETURNING id`,
       [c.id, reportId],
     );
     const open = await request(app).get('/api/flags');
     expect(open.body.total).toBe(1);
-    const r = await request(app).post(`/api/flags/${f.id}/review`).set(auth).send({ status: 'dismissed', note: 'assurance on p.40' });
+    const r = await request(app).post(`/api/flags/${f.id}/review`).set(auth).send({ status: 'dismissed', note: 'boundary change, note on p.40' });
     expect(r.status).toBe(200);
     expect((await request(app).get('/api/flags')).body.total).toBe(0);
+  });
+
+  it('shows as flags only checked signals about the company', async () => {
+    const c = await db.one(`SELECT id FROM esg.companies WHERE slug = $1`, [companySlug]);
+    const add = (code, severity, version) => db.one(
+      `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,$3,$4,$3,$5) RETURNING id`,
+      [c.id, reportId, code, severity, version]);
+    const signal = await add('RESTATEMENT', 'low', 2);
+    await add('NEUTRALITY_VIA_OFFSETS', 'low', 1);       // raised under the old rules: hidden until re-checked
+    await add('NO_GHG_DATA', 'medium', 2);               // a note on our own reading
+    await add('ASSURANCE_NOT_FOUND', 'low', 2);
+    await add('SCOPE3_NOT_REPORTED', 'low', 2);          // a disclosure fact
+    const open = await request(app).get('/api/flags');
+    expect(open.body.data.map((x) => x.id)).toEqual([signal.id]);
+    expect(open.body.open_by_code).toEqual([{ code: 'RESTATEMENT', n: 1 }]);
+    const stats = (await request(app).get('/api/stats')).body;
+    expect(Number(stats.totals.open_flags)).toBe(1);
+    expect(Number(stats.totals.companies_flagged)).toBe(1);
+    expect(stats.open_flags_by_code).toEqual([{ code: 'RESTATEMENT', n: 1 }]);
+    expect(stats.recent_flags.map((x) => x.code)).toEqual(['RESTATEMENT']);
+    const company = (await request(app).get(`/api/companies/${companySlug}`)).body;
+    expect(company.flags.filter((x) => x.status === 'open').map((x) => x.code)).toEqual(['RESTATEMENT']);
+    expect(Number(company.summary.open_flags)).toBe(1);
+    expect(company.disclosure.map((x) => x.code)).toEqual(['SCOPE3_NOT_REPORTED']);
+    const listed = (await request(app).get('/api/companies?q=atul')).body.data[0];
+    expect(Number(listed.open_flags)).toBe(1);
+    // Reader notes are for reviewers.
+    expect((await request(app).get('/api/flags?audience=reader')).status).toBe(401);
+    const notes = await request(app).get('/api/flags?audience=reader').set(auth);
+    expect(notes.body.data.map((x) => x.code).sort()).toEqual(['ASSURANCE_NOT_FOUND', 'NO_GHG_DATA']);
+    const report = (await request(app).get(`/api/reports/${reportId}`)).body;
+    expect(report.flags.filter((x) => x.status === 'open').map((x) => x.code)).toEqual(['RESTATEMENT']);
+    const reviewed = (await request(app).get(`/api/reports/${reportId}`).set(auth)).body;
+    expect(reviewed.flags.find((x) => x.code === 'NO_GHG_DATA').audience).toBe('reader');
+    const pipeline = (await request(app).get('/api/pipeline').set(auth)).body;
+    expect(pipeline.signals_awaiting_recheck).toBe(1);
+    expect(pipeline.reader_notes.find((x) => x.code === 'NO_GHG_DATA')).toMatchObject({ audience: 'reader', n: 1 });
+    await db.query(`DELETE FROM esg.flags WHERE company_id = $1 AND status = 'open'`, [c.id]);
+  });
+
+  it('keeps held figures out of public figures and counts them', async () => {
+    const c = await db.one(`SELECT id FROM esg.companies WHERE slug = $1`, [companySlug]);
+    const before = (await request(app).get(`/api/companies/${companySlug}`)).body;
+    const s1 = before.metrics.find((m) => m.key === 'ghg_scope1');
+    expect(before.held_figures).toBe(0);
+    const row = await db.one(
+      `UPDATE esg.metrics SET held_reason = 'about 1,000 times below this company''s other years'
+        WHERE id = (SELECT id FROM esg.metrics WHERE company_id = $1 AND metric = 'ghg_scope1' AND status = 'extracted' ORDER BY id LIMIT 1) RETURNING id, report_id`,
+      [c.id]);
+    const after = (await request(app).get(`/api/companies/${companySlug}`)).body;
+    expect(after.held_figures).toBe(1);
+    const points = (after.metrics.find((m) => m.key === 'ghg_scope1')?.points || []).map((p) => p.id);
+    expect(points).not.toContain(row.id);
+    expect(points.length).toBeLessThan(s1.points.length + 1);
+    const report = (await request(app).get(`/api/reports/${row.report_id}`)).body;
+    expect(report.metrics.find((m) => m.id === row.id).held_reason).toMatch(/other years/);
+    expect(Number((await request(app).get('/api/stats')).body.totals.metrics_held)).toBe(1);
+    expect((await request(app).get('/api/pipeline').set(auth)).body.held_figures).toMatchObject({ figures: 1, companies: 1 });
+    await db.query(`UPDATE esg.metrics SET held_reason = NULL WHERE id = $1`, [row.id]);
   });
 
   it('answers narrative questions with cited, verified passages', async () => {

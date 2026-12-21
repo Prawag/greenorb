@@ -71,6 +71,7 @@ function FigureRow({ m, reportId, reviewer, onChange }) {
         </div>
         {!m.is_primary && m.status !== 'rejected' && m.value != null && <div className="sub">Alternative reading, not used</div>}
         {m.status === 'rejected' && <div className="sub" style={{ color: 'var(--red)' }}>Rejected</div>}
+        {m.held_reason && m.status === 'extracted' && <div className="sub" style={{ color: 'var(--amber)' }}>Held back from public figures: {m.held_reason}</div>}
       </td>
       <td className="num">
         {edit ? (
@@ -130,7 +131,10 @@ export default function Report() {
   const visible = metrics
     .filter((m) => showRejected || m.status !== 'rejected')
     .sort((a, b) => ORDER.indexOf(a.metric) - ORDER.indexOf(b.metric) || b.fiscal_year - a.fiscal_year || (b.is_primary - a.is_primary));
-  const openFlags = flags.filter((f) => f.status === 'open').length;
+  // A reviewer also receives notes on our own reading; they are listed apart and never counted as flags.
+  const signals = flags.filter((f) => !f.audience || f.audience === 'signal');
+  const notes = flags.filter((f) => f.audience && f.audience !== 'signal');
+  const openFlags = signals.filter((f) => f.status === 'open').length;
 
   const reprocess = async () => {
     setActionErr(null);
@@ -202,9 +206,16 @@ export default function Report() {
       </Panel>
 
       <div className="grid grid-2 mt-20">
-        <Panel title="Flags" hint={openFlags ? `${openFlags} open` : 'Nothing open'} flush>
-          {flags.length ? flags.map((f) => <FlagItem key={f.id} flag={{ ...f, report_id: r.id }} onChange={() => reload(true)} />) : <Empty>No flags for this report.</Empty>}
-        </Panel>
+        <div style={{ display: 'grid', gap: 20, alignContent: 'start' }}>
+          <Panel title="Flags" hint={openFlags ? `${openFlags} open` : 'Nothing open'} flush>
+            {signals.length ? signals.map((f) => <FlagItem key={f.id} flag={{ ...f, report_id: r.id }} onChange={() => reload(true)} />) : <Empty>No flags for this report.</Empty>}
+          </Panel>
+          {notes.length > 0 && (
+            <Panel title="Reader notes" hint="On our own reading and on what the report covers. Reviewers only; not shown as flags." flush>
+              {notes.map((f) => <FlagItem key={f.id} flag={{ ...f, report_id: r.id }} onChange={() => reload(true)} />)}
+            </Panel>
+          )}
+        </div>
         <div style={{ display: 'grid', gap: 20, alignContent: 'start' }}>
           {r.status === 'processed' && <Panel title="Ask about this report"><AskPanel company={r.company.slug} reportId={r.id} /></Panel>}
           {Object.keys(s).length > 0 && (

@@ -166,20 +166,20 @@ export function companiesRouter({ db, config }) {
   r.get('/:slug', async (req, res) => {
     const company = await findCompany(db, req.params.slug);
     if (!company) throw notFound('Company');
-    const [summary, reports, flags, series, products, lca] = await Promise.all([
+    const [summary, reports, flags, series, products, lca, disclosure, held] = await Promise.all([
       db.one(`SELECT * FROM esg.company_summary WHERE company_id = $1`, [company.id]),
       db.query(
         `SELECT id, title, file_name, fiscal_year, period_label, source_type, source_url, status, assurance_level,
                 assurance_provider, page_count, frameworks, processed_at, created_at, error,
                 (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count,
-                (SELECT count(*) FROM esg.flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags
+                (SELECT count(*) FROM esg.public_flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags
            FROM esg.reports r WHERE company_id = $1
           ORDER BY fiscal_year DESC NULLS LAST, created_at DESC`,
         [company.id],
       ),
       db.query(
         `SELECT id, report_id, metric_id, code, severity, title, detail, evidence, status, review_note, reviewed_at, created_at
-           FROM esg.flags WHERE company_id = $1
+           FROM esg.public_flags WHERE company_id = $1
           ORDER BY (status = 'open') DESC,
                    CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END, created_at DESC`,
         [company.id],
@@ -199,12 +199,26 @@ export function companiesRouter({ db, config }) {
           WHERE company_id = $1 AND lca IS NOT NULL ORDER BY fiscal_year DESC NULLS LAST, id DESC LIMIT 1`,
         [company.id],
       ),
+      // What the latest report does not cover, as facts about the disclosure (never counted as flags).
+      db.query(
+        `SELECT f.code, f.title, f.detail, f.evidence, f.report_id FROM esg.flags f
+          WHERE f.company_id = $1 AND f.status = 'open' AND esg.flag_audience(f.code) = 'disclosure'
+            AND f.report_id = (SELECT id FROM esg.reports WHERE company_id = $1 AND status = 'processed'
+                                ORDER BY fiscal_year DESC NULLS LAST, processed_at DESC NULLS LAST, id DESC LIMIT 1)
+          ORDER BY f.code`,
+        [company.id],
+      ),
+      // Figures held back because they disagree with this company's other figures: counted, not shown.
+      db.one(`SELECT count(*)::int AS n FROM esg.metrics WHERE company_id = $1 AND held_reason IS NOT NULL AND status = 'extracted'`, [company.id]),
     ]);
     const metrics = {};
     for (const row of series) {
       (metrics[row.metric] ||= { key: row.metric, ...METRICS[row.metric], points: [] }).points.push(row);
     }
-    res.json({ company, summary, reports, flags, metrics: Object.values(metrics), products, lca: lca ? { report_id: lca.report_id, fiscal_year: lca.fiscal_year, ...lca.lca } : null });
+    res.json({
+      company, summary, reports, flags, disclosure, held_figures: held?.n || 0, metrics: Object.values(metrics), products,
+      lca: lca ? { report_id: lca.report_id, fiscal_year: lca.fiscal_year, ...lca.lca } : null,
+    });
   });
 
   // Multi-year series per metric with year-on-year change and compound growth, ready to draw.
