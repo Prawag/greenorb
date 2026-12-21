@@ -628,3 +628,73 @@ p { max-width: 72ch; }
 .table.glance tbody tr:last-child th { border-bottom: 0; }
 .table.glance + .table.glance { border-top: 1px solid var(--line); }
 .table.glance .bar-cell { width: 26%; padding-right: 20px; }
+
+/* ── Phones (22 Dec pass): every screen checked at 390 px ─────────────── */
+/* Sector chart as bars across */
+.hbars { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.hbar { all: unset; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; width: 100%; padding: 8px 2px; cursor: pointer; border-radius: 8px; }
+.hbar:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+.hbar-label { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbar-value { font-size: 13px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.hbar-track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .06); overflow: hidden; }
+.hbar-fill { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--lime), rgba(198, 243, 107, .45)); }
+
+/* The globe shows a soft disc while its textures load, instead of an empty half screen */
+.home-globe { opacity: 1; }
+.home-globe > * { opacity: 0; transition: opacity 1.2s ease; }
+.home-globe.ready > * { opacity: 1; }
+.home-globe:not(.ready)::before, .home-globe.placeholder::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(circle closest-side at 50% 50%, rgba(141, 163, 134, .22) 0 62%, rgba(168, 224, 124, .10) 66%, transparent 74%);
+  animation: globe-wait 1.8s ease-in-out infinite alternate;
+}
+@keyframes globe-wait { from { opacity: .55; } to { opacity: 1; } }
+
+@media (max-width: 900px) {
+  /* A solid bar under the logo and search, so content no longer scrolls through them */
+  .topbar::before, .app.home .topbar::before {
+    inset: 0; background: rgba(10, 16, 12, .9); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+    border-bottom: 1px solid var(--line);
+  }
+  .home-globe { overflow: hidden; }
+  /* Filters never run past the panel */
+  .toolbar .select, .toolbar .input, .toolbar > * { max-width: 100%; min-width: 0; }
+  .toolbar .select { text-overflow: ellipsis; }
+  .layer-select { max-width: 100%; }
+}
+
+@media (max-width: 640px) {
+  /* Wide tables keep their first column in view while the figures scroll beside it */
+  .table-wrap { position: relative; -webkit-overflow-scrolling: touch; }
+  .table-wrap > .table:not(.stack-table) th:first-child,
+  .table-wrap > .table:not(.stack-table) td:first-child {
+    position: sticky; left: 0; z-index: 1; background: #111913; min-width: 124px; max-width: 150px; white-space: normal;
+    box-shadow: 1px 0 0 var(--line);
+  }
+  .table-wrap > .table:not(.stack-table) tr.group td:first-child { max-width: none; }
+  /* Key figures: trend, growth and source columns give way to the years (each figure links to its page) */
+  .table.statement th:nth-last-child(-n+3), .table.statement td:nth-last-child(-n+3) { display: none; }
+  .table.statement td .metric { font-size: 13px; }
+  /* Report figures as cards */
+  .figures-table td { font-size: 13px; }
+  .figures-table td:nth-child(2) { text-align: left; }
+  .figures-table td:nth-child(4) { grid-column: 1 / -1; }
+  .stack-table tr.link { cursor: pointer; }
+  .stack-table td.num { text-align: left; }
+  /* Globe labels a little smaller on a phone */
+  .marker-label { height: 22px; padding: 0 8px; font-size: 11px; line-height: 20px; }
+}
+@media (max-width: 640px) {
+  /* A stacked cell that is only a number says what it counts */
+  .stack-table td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-weight: 400; font-size: 12px; margin-right: 4px; }
+  /* Report figures: one column, so the quoted source never sits on top of the figure */
+  .figures-table tr { grid-template-columns: minmax(0, 1fr); }
+  .figures-table td { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  /* The column chooser opens from its button's left edge (it ran off the left of the screen) */
+  .col-menu-list { left: 0; right: auto; max-width: calc(100vw - 48px); }
+  /* Search suggestions use the whole width, not just the search box's */
+  .topbar-search .menu { position: fixed; left: 12px; right: 12px; top: calc(var(--top) - 2px); }
+  .place-table { scroll-margin-top: calc(var(--top) + 8px); }
+}

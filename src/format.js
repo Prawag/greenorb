@@ -31,6 +31,7 @@ export const FLAG_LABELS = {
   SCOPE1_MISSING: 'Scope 1 not read',
   READING_CHECK: 'Readings to check',
   CLAIM_UNCONFIRMED: 'Claim not confirmed',
+  RESTATED_LATER: 'Restated in a later report',
   FIGURES_IN_CHART: 'Figures in charts',
   UNIT_AMBIGUOUS: 'Ambiguous unit',
   UNIT_SCALE_SUSPECT: 'Unit or scale to check',
@@ -40,7 +41,7 @@ export const FLAG_LABELS = {
 
 /** The flag types that say something about a company; everything else is a coverage fact or a reader note. */
 export const SIGNAL_CODES = ['YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT', 'MARKET_SCOPE2_ZERO', 'SCOPE1_NIL', 'NET_ZERO_NO_INTERIM', 'NEUTRALITY_VIA_OFFSETS'];
-export const READER_CODES = ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'SCOPE1_NOT_FOUND', 'READING_CHECK', 'CLAIM_UNCONFIRMED', 'FIGURES_IN_CHART', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT', 'EXTRACTION_CONFLICT'];
+export const READER_CODES = ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'SCOPE1_NOT_FOUND', 'READING_CHECK', 'CLAIM_UNCONFIRMED', 'RESTATED_LATER', 'FIGURES_IN_CHART', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT', 'EXTRACTION_CONFLICT'];
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
 const full = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -81,4 +82,5 @@ export const METHOD_LABELS = {
   'table+llm': 'Table + LLM agree',
   manual: 'Manual',
   legacy: 'Legacy import',
+  xbrl: 'Filed data (XBRL)',
 };

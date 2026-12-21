@@ -1,9 +1,9 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { Building2, ChevronRight, ClipboardCheck, FileUp, Globe2, Newspaper, Package, Search } from 'lucide-react';
 import { Logo } from './Logo.jsx';
 import { useApi } from '../hooks/useApi.js';
-import { ReviewerButton } from './Reviewer.jsx';
+import { ReviewerButton, useReviewer } from './Reviewer.jsx';
 import { timeAgo } from '../format.js';
 import { setPageMeta } from '../site.js';
 
@@ -116,9 +116,19 @@ export function statusText(w) {
 export function Frame({ children }) {
   const [crumbs, setCrumbs] = useState([]);
   const { pathname } = useLocation();
+  const navType = useNavigationType();
   const isHome = pathname === '/';
-  const flags = useApi('/flags?limit=1', { poll: 60000 }).data;
-  const open = flags?.total || 0;
+  const reviewer = useReviewer();
+  // The open-flag count is a reviewer's worklist; to a visitor a red "99+" on every page read as an alarm.
+  const flags = useApi(reviewer.isReviewer ? '/flags?limit=1' : null, { poll: 60000 }).data;
+  const open = reviewer.isReviewer ? flags?.total || 0 : 0;
+  // A new page opens at its top; Back and Forward keep the browser's own scroll position, and a change of
+  // filters on the same page (the map's layer, a directory sort) leaves the reader where they are.
+  const lastPath = useRef(pathname);
+  useEffect(() => {
+    if (lastPath.current !== pathname && navType !== 'POP') window.scrollTo(0, 0);
+    lastPath.current = pathname;
+  }, [pathname, navType]);
   const nav = [
     { to: '/', label: 'Overview', short: 'Map', icon: Globe2, end: true },
     { to: '/companies', label: 'Companies', short: 'Companies', icon: Building2 },

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Cut down from NSE archive BRSR_21528_WebXMLFile_20261005_160924157.xml (Cyient DLM, FY2025-26): only the facts GreenOrb reads. -->
+<xbrli:xbrl xmlns:in-capmkt="https://www.sebi.gov.in/xbrl/2026-02-28/in-capmkt" xmlns:in-capmkt-types="https://www.sebi.gov.in/xbrl/2026-02-28/in-capmkt-types" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:Non-SI="http://www.xbrl.org/dtr/type/non-numeric">
+  <xbrli:context id="DCYMain"><xbrli:entity><xbrli:identifier scheme="https://www.sebi.gov.in/in-capmkt/ISIN">INE055S01018</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+  <xbrli:context id="DPYMain"><xbrli:entity><xbrli:identifier scheme="https://www.sebi.gov.in/in-capmkt/ISIN">INE055S01018</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2024-04-01</xbrli:startDate><xbrli:endDate>2025-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+  <xbrli:context id="ICYMain"><xbrli:entity><xbrli:identifier scheme="https://www.sebi.gov.in/in-capmkt/ISIN">INE055S01018</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period></xbrli:context>
+  <xbrli:context id="D_Gender_PermanentEmployees_TableA"><xbrli:entity><xbrli:identifier scheme="https://www.sebi.gov.in/in-capmkt/ISIN">INE055S01018</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:GenderAxis">in-capmkt:GenderMember</xbrldi:explicitMember><xbrldi:explicitMember dimension="in-capmkt:DetailsOfEmployeesAndWorkersIncludingDifferentlyAbledAxis">in-capmkt:PermanentEmployeesMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+  <xbrli:context id="D_Gender_Employees_TableA"><xbrli:entity><xbrli:identifier scheme="https://www.sebi.gov.in/in-capmkt/ISIN">INE055S01018</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:GenderAxis">in-capmkt:GenderMember</xbrldi:explicitMember><xbrldi:explicitMember dimension="in-capmkt:DetailsOfEmployeesAndWorkersIncludingDifferentlyAbledAxis">in-capmkt:EmployeesMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+  <xbrli:context id="D_Gender_Workers_TableA"><xbrli:entity><xbrli:identifier scheme="https://www.sebi.gov.in/in-capmkt/ISIN">INE055S01018</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:GenderAxis">in-capmkt:GenderMember</xbrldi:explicitMember><xbrldi:explicitMember dimension="in-capmkt:DetailsOfEmployeesAndWorkersIncludingDifferentlyAbledAxis">in-capmkt:WorkersMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+  <xbrli:unit id="INR"><xbrli:measure>iso4217:INR</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="pure"><xbrli:measure>xbrli:pure</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="Gigajoule"><xbrli:measure>Non-SI:GJ</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="Tonne"><xbrli:measure>Non-SI:t</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="tCO2e"><xbrli:measure>Non-SI:tCO2e</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="MtCO2e"><xbrli:measure>Non-SI:MtCO2e</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="Kiloliters"><xbrli:measure>in-capmkt-types:kl</xbrli:measure></xbrli:unit>
+  <in-capmkt:CorporateIdentityNumber contextRef="DCYMain">L31909TG1993PLC141346</in-capmkt:CorporateIdentityNumber>
+  <in-capmkt:NameOfTheCompany contextRef="ICYMain">Cyient DLM Limited</in-capmkt:NameOfTheCompany>
+  <in-capmkt:AddressOfCorporateOfficeOfCompany contextRef="DCYMain">Cyient DLM Limited, Plot no.347, D1 &amp; 2, KIADB, Electronics City, Hebbal Industrial Area, Mysuru, Karnataka, India - 570016</in-capmkt:AddressOfCorporateOfficeOfCompany>
+  <in-capmkt:DateOfStartOfFinancialYear contextRef="DCYMain">2025-04-01</in-capmkt:DateOfStartOfFinancialYear>
+  <in-capmkt:DateOfEndOfFinancialYear contextRef="DCYMain">2026-03-31</in-capmkt:DateOfEndOfFinancialYear>
+  <in-capmkt:ReportingBoundary contextRef="DCYMain">Standalone basis</in-capmkt:ReportingBoundary>
+  <in-capmkt:NumberOfEmployeesOrWorkersIncludingDifferentlyAbled contextRef="D_Gender_PermanentEmployees_TableA" unitRef="pure" decimals="0">913</in-capmkt:NumberOfEmployeesOrWorkersIncludingDifferentlyAbled>
+  <in-capmkt:NumberOfEmployeesOrWorkersIncludingDifferentlyAbled contextRef="D_Gender_Employees_TableA" unitRef="pure" decimals="0">914</in-capmkt:NumberOfEmployeesOrWorkersIncludingDifferentlyAbled>
+  <in-capmkt:NumberOfEmployeesOrWorkersIncludingDifferentlyAbled contextRef="D_Gender_Workers_TableA" unitRef="pure" decimals="0">763</in-capmkt:NumberOfEmployeesOrWorkersIncludingDifferentlyAbled>
+  <in-capmkt:Turnover contextRef="DCYMain" unitRef="INR" decimals="0">9426520000</in-capmkt:Turnover>
+  <in-capmkt:RevenueFromOperations contextRef="DCYMain" unitRef="INR" decimals="0">9426520000</in-capmkt:RevenueFromOperations>
+  <in-capmkt:RevenueFromOperations contextRef="DPYMain" unitRef="INR" decimals="0">13449590587</in-capmkt:RevenueFromOperations>
+  <in-capmkt:TotalEnergyConsumedFromRenewableSources contextRef="DCYMain" unitRef="Gigajoule" decimals="INF">8218</in-capmkt:TotalEnergyConsumedFromRenewableSources>
+  <in-capmkt:TotalEnergyConsumedFromRenewableSources contextRef="DPYMain" unitRef="Gigajoule" decimals="INF">6632</in-capmkt:TotalEnergyConsumedFromRenewableSources>
+  <in-capmkt:TotalEnergyConsumedFromRenewableAndNonRenewableSources contextRef="DCYMain" unitRef="Gigajoule" decimals="INF">21965</in-capmkt:TotalEnergyConsumedFromRenewableAndNonRenewableSources>
+  <in-capmkt:TotalEnergyConsumedFromRenewableAndNonRenewableSources contextRef="DPYMain" unitRef="Gigajoule" decimals="INF">22378</in-capmkt:TotalEnergyConsumedFromRenewableAndNonRenewableSources>
+  <in-capmkt:TotalVolumeOfWaterWithdrawal contextRef="DCYMain" unitRef="Kiloliters" decimals="INF">35889</in-capmkt:TotalVolumeOfWaterWithdrawal>
+  <in-capmkt:TotalVolumeOfWaterWithdrawal contextRef="DPYMain" unitRef="Kiloliters" decimals="INF">32514</in-capmkt:TotalVolumeOfWaterWithdrawal>
+  <in-capmkt:TotalVolumeOfWaterConsumption contextRef="DCYMain" unitRef="Kiloliters" decimals="INF">34392</in-capmkt:TotalVolumeOfWaterConsumption>
+  <in-capmkt:TotalVolumeOfWaterConsumption contextRef="DPYMain" unitRef="Kiloliters" decimals="INF">31228</in-capmkt:TotalVolumeOfWaterConsumption>
+  <in-capmkt:TotalScope1Emissions contextRef="DCYMain" unitRef="MtCO2e" decimals="INF">114</in-capmkt:TotalScope1Emissions>
+  <in-capmkt:TotalScope1Emissions contextRef="DPYMain" unitRef="MtCO2e" decimals="INF">118</in-capmkt:TotalScope1Emissions>
+  <in-capmkt:TotalScope2Emissions contextRef="DCYMain" unitRef="MtCO2e" decimals="INF">3747</in-capmkt:TotalScope2Emissions>
+  <in-capmkt:TotalScope2Emissions contextRef="DPYMain" unitRef="MtCO2e" decimals="INF">2972</in-capmkt:TotalScope2Emissions>
+  <in-capmkt:TotalScope1AndScope2EmissionsIntensityInTermOfPhysicalOutput contextRef="DCYMain" unitRef="MtCO2e" decimals="INF">0.0005</in-capmkt:TotalScope1AndScope2EmissionsIntensityInTermOfPhysicalOutput>
+  <in-capmkt:TotalWasteGenerated contextRef="DCYMain" unitRef="Tonne" decimals="INF">133.436</in-capmkt:TotalWasteGenerated>
+  <in-capmkt:TotalWasteGenerated contextRef="DPYMain" unitRef="Tonne" decimals="INF">148.694</in-capmkt:TotalWasteGenerated>
+  <in-capmkt:TotalScope3Emissions contextRef="DCYMain" unitRef="tCO2e" decimals="INF">0</in-capmkt:TotalScope3Emissions>
+  <in-capmkt:TotalScope3Emissions contextRef="DPYMain" unitRef="tCO2e" decimals="INF">0</in-capmkt:TotalScope3Emissions>
+</xbrli:xbrl>

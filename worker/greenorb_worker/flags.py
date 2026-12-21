@@ -26,7 +26,7 @@ SCOPE2_KEYS = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 
 # Raise this when a signal's rule changes: stored signals from an older version stay hidden until `reflag`
 # has checked them against the current rule (see esg.public_flags, migration 017).
-RULES_VERSION = 2
+RULES_VERSION = 3   # 3: claims need the company's own stated status or pledge; restatements only on the later report
 
 SIGNALS = frozenset({"YOY_SWING", "SCOPE_SUM_MISMATCH", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL",
                      "NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"})

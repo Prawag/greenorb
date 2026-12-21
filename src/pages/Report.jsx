@@ -160,7 +160,7 @@ export default function Report() {
     <div className="content">
       <div className="page-head">
         <div>
-          <h1>{r.company.name}: {title}</h1>
+          <h1>{title.toLowerCase().startsWith(r.company.name.toLowerCase()) ? title : `${r.company.name}: ${title}`}</h1>
           <div className="facts">
             <StatusTag status={r.status} />
             {r.status === 'processed' && <Assurance level={r.assurance_level} provider={r.assurance_provider} />}
@@ -197,7 +197,7 @@ export default function Report() {
       >
         {visible.length ? (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table stack-table figures-table">
               <thead><tr><th>Metric</th><th className="num">Value</th><th>Source</th><th>How it was read</th>{reviewer.isReviewer && <th>Review</th>}</tr></thead>
               <tbody>{visible.map((m) => <FigureRow key={m.id} m={m} reportId={r.id} reviewer={reviewer.isReviewer} onChange={() => reload(true)} />)}</tbody>
             </table>

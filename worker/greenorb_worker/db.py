@@ -168,10 +168,14 @@ def load_file(conn: psycopg.Connection, report_id: int) -> bytes | None:
 
 
 def history(conn: psycopg.Connection, company_id: int, exclude_report_id: int) -> dict[tuple[str, int], dict]:
+    """Figures from this company's EARLIER reports (by report year, then id). A restatement belongs to the later
+    report: comparing both ways flagged the same difference twice, once on each report."""
     rows = conn.execute(
-        """SELECT metric, fiscal_year, value, report_id, page, method FROM esg.metrics
-            WHERE company_id = %s AND report_id <> %s AND is_primary AND status <> 'rejected' AND method <> 'legacy'""",
-        (company_id, exclude_report_id),
+        """SELECT m.metric, m.fiscal_year, m.value, m.report_id, m.page, m.method FROM esg.metrics m
+             JOIN esg.reports r ON r.id = m.report_id
+            WHERE m.company_id = %s AND m.report_id <> %s AND m.is_primary AND m.status <> 'rejected' AND m.method <> 'legacy'
+              AND (coalesce(r.fiscal_year, 0), r.id) < (SELECT coalesce(fiscal_year, 9999), id FROM esg.reports WHERE id = %s)""",
+        (company_id, exclude_report_id, exclude_report_id),
     ).fetchall()
     return {(r["metric"], r["fiscal_year"]): r for r in rows}
 
@@ -484,11 +488,31 @@ def compact(conn: psycopg.Connection, step: dict) -> None:
 _RELEVANT = r"(scope\s*[123]|emission|greenhouse|ghg|tco2|energy|electricity|fuel|renewable|water|effluent|waste|recycl|assur|target|net[ -]?zero|kilolit|\mgj\M|\mmwh\M)"
 
 
+# Every page a public screen links to: figures, flags, the assurance statement, the products table and the LCA
+# answer. A trim never deletes their text (the first trim, on 21 Dec, kept only figure and flag pages, so the
+# "Assurance statement, p. 172" link on a report page opened an empty page).
+_LINKED_PAGES_SQL = """
+    SELECT DISTINCT report_id, page FROM esg.metrics WHERE page IS NOT NULL
+    UNION SELECT DISTINCT report_id, (evidence->>'page')::int FROM esg.flags
+           WHERE report_id IS NOT NULL AND evidence->>'page' ~ '^[0-9]+$'
+    UNION SELECT id, assurance_page FROM esg.reports WHERE assurance_page IS NOT NULL
+    UNION SELECT DISTINCT report_id, page FROM esg.products WHERE page IS NOT NULL
+    UNION SELECT id, (lca->>'page')::int FROM esg.reports WHERE lca->>'page' ~ '^[0-9]+$'
+"""
+
+
+def linked_pages(conn: psycopg.Connection, report_id: int) -> set[int]:
+    """The pages of one report that a public screen links to (see _LINKED_PAGES_SQL)."""
+    rows = conn.execute(f"SELECT page FROM ({_LINKED_PAGES_SQL}) x WHERE report_id = %s", (report_id,)).fetchall()
+    return {r["page"] for r in rows if r["page"] is not None}
+
+
 def trim_plan(conn: psycopg.Connection, *, text_chars: int, snapshot_bytes: int) -> dict:
     """What `trim` would delete: page text beyond `text_chars` a report (pages a figure or flag cites are always
     kept; then the pages densest in ESG terms), and snapshots beyond `snapshot_bytes` a report (the page with
     the most figures is always kept). Read only."""
-    conn.execute("DROP TABLE IF EXISTS pg_temp.trim_chunks, pg_temp.trim_images")
+    conn.execute("DROP TABLE IF EXISTS pg_temp.trim_chunks, pg_temp.trim_images, pg_temp.linked_pages")
+    conn.execute(f"CREATE TEMP TABLE linked_pages AS {_LINKED_PAGES_SQL}")
     conn.execute(
         f"""CREATE TEMP TABLE trim_chunks AS
             WITH page AS (
@@ -496,9 +520,7 @@ def trim_plan(conn: psycopg.Connection, *, text_chars: int, snapshot_bytes: int)
                      sum(length(content) - length(regexp_replace(content, '{_RELEVANT}', '', 'gi')))::float / greatest(sum(length(content)), 1) AS density
                 FROM esg.chunks GROUP BY report_id, page
             ), cited AS (
-              SELECT DISTINCT report_id, page FROM esg.metrics WHERE page IS NOT NULL
-              UNION SELECT DISTINCT report_id, (evidence->>'page')::int FROM esg.flags
-                     WHERE report_id IS NOT NULL AND evidence->>'page' ~ '^[0-9]+$'
+              SELECT report_id, page FROM pg_temp.linked_pages
             ), ranked AS (
               SELECT p.report_id, p.page, p.chars, c.page IS NOT NULL AS cited,
                      sum(p.chars) OVER (PARTITION BY p.report_id ORDER BY (c.page IS NOT NULL) DESC, p.density DESC, p.page
@@ -731,10 +753,13 @@ def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
         return []
     return conn.execute(
         """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company,
-                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method
+                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method,
+                  r.fiscal_year AS report_fy, pr.fiscal_year AS previous_fy, pr.id AS previous_id
              FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
              LEFT JOIN esg.reports r ON r.id = f.report_id
              LEFT JOIN esg.metrics m ON m.id = f.metric_id
+             LEFT JOIN esg.reports pr ON pr.id = CASE WHEN f.evidence->>'previous_report_id' ~ '^[0-9]+$'
+                                                      THEN (f.evidence->>'previous_report_id')::bigint END
             WHERE f.status = 'open' AND f.rules_version < %s AND f.code = ANY(%s)
             ORDER BY f.id""",
         (version, sorted(SIGNALS)),
@@ -826,6 +851,52 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
             for _, mid, reason in out["changes"]:
                 conn.execute("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", (reason, mid))
     return out
+
+
+def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:
+    """Store the figures of a filing's XBRL data file (xbrl.parse) as their own report and make them the company's
+    primary figures (migration 020 ranks them above PDF readings). Read again, a filing replaces its own figures;
+    a reviewer's verified figures stay. Returns {"company_id", "report_id", "figures", "created"}."""
+    if not has_constraint_value(conn, "metrics_method_check", "xbrl"):
+        raise RuntimeError("The API has not applied migration 020 yet; filed data cannot be stored.")
+    company = None
+    if filing.isin:
+        company = conn.execute("SELECT * FROM esg.companies WHERE isin = %s ORDER BY id LIMIT 1", (filing.isin,)).fetchone()
+    company = company or resolve_company(conn, filing.company)
+    if filing.isin and not company.get("isin"):
+        conn.execute("UPDATE esg.companies SET isin = %s WHERE id = %s", (filing.isin, company["id"]))
+    known = {r["key"] for r in conn.execute("SELECT key FROM esg.metric_defs").fetchall()}
+    with conn.transaction():
+        report = conn.execute("SELECT id FROM esg.reports WHERE source_type = 'filing' AND source_url = %s", (source,)).fetchone()
+        created = report is None
+        if created:
+            report = conn.execute(
+                """INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year, title, processed_at)
+                   VALUES (%s, 'filing', %s, 'processed', %s, %s, now()) RETURNING id""",
+                (company["id"], source, filing.fiscal_year, f"BRSR filing FY{filing.fiscal_year} (filed data)")).fetchone()
+        else:
+            conn.execute("UPDATE esg.reports SET company_id = %s, fiscal_year = %s, processed_at = now() WHERE id = %s",
+                         (company["id"], filing.fiscal_year, report["id"]))
+        conn.execute("DELETE FROM esg.metrics WHERE report_id = %s AND method = 'xbrl' AND status <> 'verified'", (report["id"],))
+        n = 0
+        for c in filing.candidates:
+            if c.metric not in known:
+                continue
+            conn.execute(
+                """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, raw_unit, boundary,
+                                            page, quote, method, confidence, grounded, status, notes)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,'xbrl',%s,true,'extracted',%s)""",
+                (company["id"], report["id"], c.metric, c.fiscal_year, c.value, c.unit, c.raw_value, c.raw_unit, c.boundary,
+                 c.quote, c.confidence, " ".join(c.notes) or None))
+            n += 1
+        conn.execute("SELECT esg.recompute_primary(%s)", (company["id"],))
+    audit_company(conn, company["id"])
+    return {"company_id": company["id"], "report_id": report["id"], "figures": n, "created": created}
+
+
+def has_constraint_value(conn: psycopg.Connection, name: str, value: str) -> bool:
+    row = conn.execute("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = %s", (name,)).fetchone()
+    return bool(row and f"'{value}'" in row["d"])
 
 
 def requeue_report(conn: psycopg.Connection, report_id: int, company_id: int, reason: str) -> bool:

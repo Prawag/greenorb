@@ -189,6 +189,9 @@ def analyse(
         cited.update(p for p in [ev.get("page"), *(ev.get("pages") or [])] if isinstance(p, int))
     if assurance and isinstance(getattr(assurance, "page", None), int):
         cited.add(assurance.page)
+    cited |= {p.page for p in products if p.page}                 # the products table and the LCA answer are linked from
+    if lca and getattr(lca, "page", None):                         # the company and report pages: keep their text too
+        cited.add(lca.page)
     chunks = select_chunks(chunk_document(doc), cited, settings.passage_limit, settings.passage_char_budget)
     embeddings = None
     if llm.embeddings_provider != "none" and chunks:

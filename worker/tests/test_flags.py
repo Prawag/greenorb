@@ -110,7 +110,7 @@ def test_goals_and_other_peoples_neutrality_are_not_claims(text):
 
 
 @pytest.mark.parametrize("text", [
-    "We remain committed to the principles of our 2020 carbon neutrality target, retiring credits on a ton-for-ton basis.",
+    "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis.",
     "Our operations have been certified carbon neutral since 2019. Residual emissions were compensated through carbon credits.",
 ])
 def test_neutrality_resting_on_offsets_in_the_same_passage_is_a_signal(text):
@@ -208,7 +208,7 @@ def test_stored_numeric_signals_are_kept_or_filed_by_the_same_rules():
 def test_stored_claim_signals_are_judged_on_the_stored_page():
     live = stored("NEUTRALITY_VIA_OFFSETS", evidence={"page": 7, "quote": "…Europe sets the goal of becoming the first carbon-neutral continent by 2050…"})
     assert judge(live, {}, {}) == (READER, {"code": "CLAIM_UNCONFIRMED", "severity": "info"})
-    page = "We remain committed to the principles of our 2020 carbon neutrality target, retiring credits on a ton-for-ton basis."
+    page = "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis."
     assert judge(live, {}, {7: page})[0] == KEEP
     pledge = "We have committed to achieve net zero carbon emissions across our operations by 2050. " + FILLER
     nz = stored("NET_ZERO_NO_INTERIM", evidence={"page": 1}, page_count=30)
@@ -267,3 +267,49 @@ def test_a_bank_does_not_emit_megatonnes_from_its_own_offices():
     held = company_holds(rows, "Banking")
     assert sorted(held) == [1, 2] and "Banking" in held[1]
     assert company_holds(rows, "Oil & Gas Operations") == {} and company_holds(rows, None) == {}
+
+
+# ── Rules v3: claims the company states about itself; restatements on the later report ──
+
+@pytest.mark.parametrize("text", [
+    # Each was a public flag after the full-text re-check of 21 Dec.
+    "Our roadmap comprises five drivers that will serve as springboards for achieving carbon neutrality by 2050. Offsets are a last resort.",
+    "BCML endeavours to generate carbon credits, which can be certified to enhance the Company’s carbon-neutral goals.",
+    "We use carbon footprint product, carbon reduction product, and carbon neutral product labels. Credits are purchased.",
+    "We review pay based on performance, experience, job level, and other Climate neutral factors. We buy offsets.",
+    "We will remain carbon neutral through the purchase of offset units.",
+    "We are carbon neutral by 2040 through offsets.",
+])
+def test_a_goal_a_label_or_a_garbled_line_is_not_a_neutrality_claim(text):
+    assert not detect_claims(doc(text)).carbon_neutral_claim
+
+
+@pytest.mark.parametrize("text,name", [
+    ("Achieved carbon neutrality in our operations for the eighth consecutive year. Paper neutrality came via PrintReleaf, a certified offset program.", None),
+    ("In addition to purchasing offset units to maintain carbon neutral status under the Climate Active standard, we offset business travel.", None),
+    ("Since 2019 the Amadeus Data Center is a carbon neutral facility thanks to the use of Guarantees of Origin of renewable energy.", "Amadeus IT Group"),
+])
+def test_a_status_the_company_states_with_offsets_beside_it_is_a_claim(text, name):
+    c = detect_claims(doc(text), name)
+    assert c.carbon_neutral_claim and c.offsets_mentioned
+
+
+@pytest.mark.parametrize("text", [
+    "Our activities aim to support Canada in achieving its GHG emissions reduction targets to achieve net-zero emissions by 2050.",
+    "Approximately $4.5 trillion is needed annually to achieve net zero globally by 2050, and our clients prioritise net-zero targets.",
+    "Our report describes net zero by 2050 in the appendix on page 40.",
+])
+def test_net_zero_needs_the_companys_own_commitment(text):
+    assert detect_claims(doc(text)).net_zero_year is None
+
+
+def test_a_net_zero_pledge_is_still_found():
+    assert detect_claims(doc("We are committed to achieving Net-Zero Scope 1 and Scope 2 emissions by 2040.")).net_zero_year == 2040
+    assert detect_claims(doc("The Company aspires to be Net-Zero carbon emitter by 2047.")).net_zero_year == 2047
+
+
+def test_a_stored_restatement_on_the_earlier_report_is_filed_as_a_duplicate():
+    restated = stored("RESTATEMENT", metric="waste_generated", fiscal_year=2024, value=11_000.0, method="table",
+                      evidence={"previous_value": 13_000, "previous_report_id": 9}, report_id=5, report_fy=2024, previous_fy=2025, previous_id=9)
+    assert judge(restated, {}, {}) == (READER, {"code": "RESTATED_LATER", "severity": "info"})
+    assert judge({**restated, "report_fy": 2026}, {}, {})[0] == KEEP
