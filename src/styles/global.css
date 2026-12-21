@@ -684,3 +684,17 @@ p { max-width: 72ch; }
   /* Globe labels a little smaller on a phone */
   .marker-label { height: 22px; padding: 0 8px; font-size: 11px; line-height: 20px; }
 }
+@media (max-width: 640px) {
+  /* A stacked cell that is only a number says what it counts */
+  .stack-table td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-weight: 400; font-size: 12px; margin-right: 4px; }
+  /* Report figures: one column, so the quoted source never sits on top of the figure */
+  .figures-table tr { grid-template-columns: minmax(0, 1fr); }
+  .figures-table td { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  /* The column chooser opens from its button's left edge (it ran off the left of the screen) */
+  .col-menu-list { left: 0; right: auto; max-width: calc(100vw - 48px); }
+  /* Search suggestions use the whole width, not just the search box's */
+  .topbar-search .menu { position: fixed; left: 12px; right: 12px; top: calc(var(--top) - 2px); }
+  .place-table { scroll-margin-top: calc(var(--top) + 8px); }
+}

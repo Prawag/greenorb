@@ -160,9 +160,9 @@ export default function Company() {
                   <td className="nowrap">{r.fiscal_year ? `FY${r.fiscal_year}` : '–'}</td>
                   <td><StatusTag status={r.status} /></td>
                   <td>{r.status === 'processed' ? <Assurance level={r.assurance_level} provider={r.assurance_provider} /> : <span className="faint">–</span>}</td>
-                  <td className="num">{r.metric_count}</td>
-                  <td className="num">{r.open_flags || <span className="faint">–</span>}</td>
-                  <td className="nowrap muted">{fmtDate(r.created_at)}</td>
+                  <td className="num" data-label="Figures">{r.metric_count}</td>
+                  <td className="num" data-label="Open flags">{r.open_flags || <span className="faint">–</span>}</td>
+                  <td className="nowrap muted" data-label="Added">{fmtDate(r.created_at)}</td>
                 </tr>
               ))}
             </tbody>

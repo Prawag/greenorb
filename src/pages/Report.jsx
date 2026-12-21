@@ -160,7 +160,7 @@ export default function Report() {
     <div className="content">
       <div className="page-head">
         <div>
-          <h1>{r.company.name}: {title}</h1>
+          <h1>{title.toLowerCase().startsWith(r.company.name.toLowerCase()) ? title : `${r.company.name}: ${title}`}</h1>
           <div className="facts">
             <StatusTag status={r.status} />
             {r.status === 'processed' && <Assurance level={r.assurance_level} provider={r.assurance_provider} />}

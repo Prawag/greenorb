@@ -122,9 +122,12 @@ export function Frame({ children }) {
   // The open-flag count is a reviewer's worklist; to a visitor a red "99+" on every page read as an alarm.
   const flags = useApi(reviewer.isReviewer ? '/flags?limit=1' : null, { poll: 60000 }).data;
   const open = reviewer.isReviewer ? flags?.total || 0 : 0;
-  // A new page opens at its top; Back and Forward keep the browser's own scroll position.
+  // A new page opens at its top; Back and Forward keep the browser's own scroll position, and a change of
+  // filters on the same page (the map's layer, a directory sort) leaves the reader where they are.
+  const lastPath = useRef(pathname);
   useEffect(() => {
-    if (navType !== 'POP') window.scrollTo(0, 0);
+    if (lastPath.current !== pathname && navType !== 'POP') window.scrollTo(0, 0);
+    lastPath.current = pathname;
   }, [pathname, navType]);
   const nav = [
     { to: '/', label: 'Overview', short: 'Map', icon: Globe2, end: true },

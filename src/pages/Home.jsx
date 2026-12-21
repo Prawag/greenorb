@@ -9,7 +9,7 @@ import { C, placeStyle } from '../components/places.js';
 
 
 // three.js and the globe are ~2 MB of JavaScript: load them after the overview has painted.
-import { useNarrow } from '../hooks/useNarrow.js';
+import { isNarrow, useNarrow } from '../hooks/useNarrow.js';
 
 const Earth = lazy(() => import('../components/Earth.jsx'));
 
@@ -550,6 +550,14 @@ export default function Home() {
   const measure = MEASURES[params.get('measure')] ? params.get('measure') : 's12';
   const fy = /^\d{4}$/.test(params.get('fy') || '') ? params.get('fy') : '';
   const showTable = params.get('view') === 'table';
+  // On a phone the table opens far below the globe: once it is drawn, take the reader to it.
+  const jumpToTable = useRef(false);
+  useEffect(() => {
+    if (showTable && jumpToTable.current) {
+      jumpToTable.current = false;
+      document.querySelector('.place-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [showTable]);
   const setLayer = (id) => setParam({ layer: id === DEFAULT_LAYER ? '' : id });
   const setSelKey = (k) => setParam({ place: k });
   const all = globe.data?.points || [];
@@ -590,7 +598,14 @@ export default function Home() {
             {globe.data.years.map((y) => <option key={y} value={y}>FY{y}</option>)}
           </select>
         )}
-        <button className={`layer-btn${showTable ? ' on' : ''}`} onClick={() => setParam({ view: showTable ? '' : 'table' })} aria-pressed={showTable}>Table</button>
+        <button
+          className={`layer-btn${showTable ? ' on' : ''}`}
+          onClick={() => {
+            jumpToTable.current = !showTable && isNarrow();
+            setParam({ view: showTable ? '' : 'table' });
+          }}
+          aria-pressed={showTable}
+        >Table</button>
         {sectors.length > 1 && (
           <select className="select layer-select" value={sector} onChange={(e) => setParam({ sector: e.target.value, place: '' })} aria-label="Show one sector on the map">
             <option value="">All sectors ({all.length})</option>
