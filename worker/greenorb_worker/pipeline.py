@@ -112,6 +112,7 @@ def analyse(
     year_hint: int | None = None,
     history: dict | None = None,
     country_hint: str | None = None,
+    company_name: str | None = None,
     progress: Callable[[str, str, int], None] = lambda *_: None,
 ) -> dict:
     """Pure analysis (no database): returns candidates, flags, chunks and report metadata."""
@@ -174,7 +175,7 @@ def analyse(
 
     progress("validate", "Checking assurance, targets and consistency", 72)
     assurance = detect_assurance(doc)
-    claims = detect_claims(doc)
+    claims = detect_claims(doc, company_name)
     frameworks = detect_frameworks(doc)
     chart_pages = [p.number for p in doc.pages if p.chart]
     flags = evaluate(candidates, report_year=year, assurance=assurance, claims=claims, conflicts=conflicts, history=history or {},
@@ -291,7 +292,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         fetch_s = round(time.time() - t_fetch, 2)
         result = analyse(
             data, settings=settings, llm=llm, year_hint=report.get("fiscal_year"),
-            history=db.history(conn, report["company_id"], report_id), country_hint=report.get("company_country"), progress=progress,
+            history=db.history(conn, report["company_id"], report_id), company_name=report.get("company_name"), country_hint=report.get("company_country"), progress=progress,
         )
         result["final_url"] = final_url if final_url and final_url != report.get("source_url") else None
         result["provenance"] = prov.build(
@@ -315,6 +316,10 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         result["stats"]["timings"]["snapshots"] = round(time.time() - t_snap, 2)
         progress("store", f"Saving metrics, flags, passages and {len(result['snapshots'])} page snapshot(s)", 92)
         counts = db.save_results(conn, report=report, result=result, store_file=store_file)
+        try:   # hold figures that now disagree with this company's other years, and lift holds that no longer apply
+            db.audit_company(conn, report["company_id"])
+        except Exception as exc:  # a cross-check must never fail a report that was read and saved
+            log.warning("Cross-check of company #%s failed: %s", report["company_id"], str(exc).splitlines()[0])
         kept = result["stats"]["metrics_kept"]
         db.job_succeeded(conn, job_id, f"Done: {kept} metrics, {counts['flags']} flags, {counts['chunks']} passages in {result['stats']['seconds']}s.")
         return "succeeded"

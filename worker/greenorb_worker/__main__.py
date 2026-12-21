@@ -174,6 +174,99 @@ def cmd_suspects(settings: Settings, requeue: bool) -> int:
     return 0
 
 
+def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
+    """Re-check stored signals against the current rules. A dry run by default.
+
+    Signals raised under older rules are hidden from public pages until this has judged them: each is kept
+    (public again) or filed as a reader note. With a folder of PDFs, the two claim signals (net zero without
+    an interim target; carbon neutral through offsets) are also recomputed from each report's full text.
+    No LLM is used and no figure changes."""
+    from collections import Counter
+
+    from .flags import RULES_VERSION
+    from .reflag import KEEP, claim_flags, judge
+    from .signals import detect_claims
+
+    conn = _connect(settings)
+    if not db.has_column(conn, "flags", "rules_version"):
+        print("The API has not applied migration 017 yet; nothing to re-check.")
+        return 0
+    rows = db.stored_signals(conn, RULES_VERSION)
+    kept, filed = Counter(), Counter()
+    figures: dict[int, dict] = {}
+    pages: dict[int, dict] = {}
+    for f in rows:
+        rid = f["report_id"]
+        if rid is not None and rid not in figures:
+            figures[rid] = db.report_figures(conn, rid)
+        if rid is not None and rid not in pages and f["code"] in ("NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"):
+            pages[rid] = db.report_pages(conn, rid)
+        verdict, change = judge(f, figures.get(rid, {}), pages.get(rid, {}))
+        (kept if verdict == KEEP else filed)[f["code"]] += 1
+        if apply:
+            db.settle_flag(conn, f["id"], RULES_VERSION, **change)
+    print(f"Stored signals checked against rules v{RULES_VERSION}: {len(rows)}")
+    for code in sorted(set(kept) | set(filed)):
+        print(f"  {code:24} still a signal: {kept[code]:>5}    filed as a reader note: {filed[code]:>5}")
+    if folder:
+        todo = conn.execute(
+            """SELECT r.id, r.company_id, r.file_sha256, r.file_size, c.name AS company FROM esg.reports r
+                 JOIN esg.companies c ON c.id = r.company_id WHERE r.status = 'processed' AND r.file_sha256 IS NOT NULL""").fetchall()
+        by_size: dict[int, list[dict]] = {}
+        for r in todo:
+            by_size.setdefault(int(r["file_size"] or 0), []).append(r)
+        seen = found = 0
+        from .pdf import open_document
+        for path in sorted(Path(folder).rglob("*.pdf")):
+            if _stop:
+                break
+            try:
+                cands = by_size.get(path.stat().st_size)
+            except OSError:
+                continue
+            if not cands:
+                continue
+            sha = _file_sha256(path)
+            for r in [r for r in cands if r["file_sha256"] == sha]:
+                try:
+                    flags = claim_flags(detect_claims(open_document(path.read_bytes(), ocr_pages=0), r["company"]))
+                except Exception as exc:  # one unreadable file must not stop the run
+                    log.warning("report #%s: %s", r["id"], exc)
+                    continue
+                seen += 1
+                found += len(flags)
+                if apply:
+                    db.replace_claim_flags(conn, r, flags)
+                if seen % 100 == 0:
+                    log.info("Claims: %d reports read in full, %d claim signals.", seen, found)
+        print(f"Claims recomputed from the full text of {seen} report(s) in {folder}: {found} signal(s).")
+    if not apply:
+        print("\nNothing was changed. Add --apply to save these decisions.")
+    conn.close()
+    return 0
+
+
+def cmd_audit(settings: Settings, apply: bool) -> int:
+    """Cross-check every company's figures against its own other years and hold the ones that disagree
+    (see audit.py). A dry run by default; holds are lifted again when the figures agree."""
+    conn = _connect(settings)
+    if not db.has_column(conn, "metrics", "held_reason"):
+        print("The API has not applied migration 018 yet; nothing to cross-check.")
+        return 0
+    res = db.audit_company(conn, None, apply=apply)
+    print(f"Cross-checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
+          f"({res['new']:,} newly held, {res['released']:,} released).")
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] else {}
+    for cid, mid, reason in res["changes"][:40]:
+        print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} {'HOLD: ' + reason if reason else 'released'}")
+    if len(res["changes"]) > 40:
+        print(f"  ... and {len(res['changes']) - 40} more.")
+    if not apply:
+        print("\nNothing was changed. Add --apply to hold these figures back from public pages.")
+    conn.close()
+    return 0
+
+
 def cmd_geocode(settings: Settings, apply: bool) -> int:
     """Place companies that sit at their country using the office address in page text already stored.
     A dry run by default; no PDF, no LLM and no network are needed."""
@@ -201,7 +294,6 @@ def cmd_geocode(settings: Settings, apply: bool) -> int:
     return 0
 
 
-PENDING_INDEXES = Path(__file__).resolve().parents[1] / "storage-pending-indexes.sql"
 COMPACT_MARGIN_MB = 16          # kept free throughout: catalog growth, writes from the site and the queue, estimate error
 
 
@@ -238,12 +330,12 @@ def cmd_storage(settings: Settings, apply: bool, text_chars: int, snapshot_bytes
         for ix in db.table_indexes(conn, table) if conn.execute("SELECT to_regclass(%s) AS t", (table,)).fetchone()["t"] else []:
             if ix["bytes"] >= 5 * 1048576:
                 print(f"      {ix['name'].removeprefix('esg.'):26} {ix['method']:6} {ix['bytes'] / 1048576:8.1f} MB")
-    pending = db.pending_index_defs(PENDING_INDEXES)
+    pending = db.pending_index_defs(conn)
     if pending:
         print(f"\nAn earlier compaction stopped before rebuilding {', '.join(n for n, _ in pending)}."
               f" {'Rebuilding now.' if apply else 'Run with --apply to rebuild them (search is slower until then).'}")
-        if apply and not db.restore_indexes(conn, pending):
-            PENDING_INDEXES.unlink(missing_ok=True)
+        if apply:
+            db.restore_indexes(conn, pending)
     plan = db.trim_plan(conn, text_chars=text_chars, snapshot_bytes=snapshot_bytes)
     print(f"\nTrim to {text_chars:,} characters of page text and {snapshot_bytes:,} bytes of snapshots a report:")
     print(f"  page text: {plan['text_pages']:,} pages in {plan['text_reports']:,} reports, {plan['text_chars'] / 1e6:,.1f} M characters")
@@ -267,15 +359,15 @@ def cmd_storage(settings: Settings, apply: bool, text_chars: int, snapshot_bytes
     for st in steps:                    # deleting rows does not shrink the files, so the room the plan counted on is unchanged
         started = time.monotonic()
         try:
-            db.compact(conn, st, PENDING_INDEXES)
+            db.compact(conn, st)
         except Exception as exc:
             log.warning("%s: %s failed (%s); vacuuming it instead.", st["table"], st["action"], str(exc).splitlines()[0])
             db.compact(conn, {**st, "action": "vacuum"})
         print(f"  {st['table'].removeprefix('esg.')}: done in {time.monotonic() - started:,.0f} s; database now {db.database_mb(conn):,.0f} MB")
     conn.execute("ANALYZE esg.chunks")
-    left = db.pending_index_defs(PENDING_INDEXES)
+    left = db.pending_index_defs(conn)
     if left:
-        print(f"\nCould not rebuild {', '.join(n for n, _ in left)}; run `storage --apply` again to retry. Their statements are in {PENDING_INDEXES}.")
+        print(f"\nCould not rebuild {', '.join(n for n, _ in left)}; run `storage --apply` again to retry (they are recorded in esg.storage_pending).")
     print(f"\nDatabase: {before:,.0f} MB -> {db.database_mb(conn):,.0f} MB")
     conn.close()
     return 1 if left else 0
@@ -871,6 +963,11 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--snapshot-bytes", type=int, default=None, help="snapshots to keep per report (default: SNAPSHOT_BYTES)")
     gc = sub.add_parser("geocode", help="place companies at the city their filing states, from stored page text (dry run)")
     gc.add_argument("--apply", action="store_true", help="save the places found")
+    rf = sub.add_parser("reflag", help="re-check stored signals against the current rules (dry run; no LLM)")
+    rf.add_argument("folder", nargs="?", default=None, help="folder of PDFs: also recompute claim signals from each report's full text")
+    rf.add_argument("--apply", action="store_true", help="save the decisions")
+    au = sub.add_parser("audit", help="hold figures that disagree with the same company's other years (dry run)")
+    au.add_argument("--apply", action="store_true", help="hold them back from public pages")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
@@ -913,6 +1010,10 @@ def main(argv: list[str] | None = None) -> int:
                            args.snapshot_bytes if args.snapshot_bytes is not None else settings.snapshot_bytes)
     if args.cmd == "geocode":
         return cmd_geocode(settings, args.apply)
+    if args.cmd == "reflag":
+        return cmd_reflag(settings, args.folder, args.apply)
+    if args.cmd == "audit":
+        return cmd_audit(settings, args.apply)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":

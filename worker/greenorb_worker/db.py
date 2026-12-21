@@ -169,7 +169,7 @@ def load_file(conn: psycopg.Connection, report_id: int) -> bytes | None:
 
 def history(conn: psycopg.Connection, company_id: int, exclude_report_id: int) -> dict[tuple[str, int], dict]:
     rows = conn.execute(
-        """SELECT metric, fiscal_year, value, report_id, page FROM esg.metrics
+        """SELECT metric, fiscal_year, value, report_id, page, method FROM esg.metrics
             WHERE company_id = %s AND report_id <> %s AND is_primary AND status <> 'rejected' AND method <> 'legacy'""",
         (company_id, exclude_report_id),
     ).fetchall()
@@ -223,11 +223,7 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
             key = (f.code, f.metric[0] if f.metric else None, f.metric[1] if f.metric else None)
             if key in reviewed:
                 continue  # a reviewer already decided on this signal
-            conn.execute(
-                """INSERT INTO esg.flags (company_id, report_id, metric_id, code, severity, title, detail, evidence)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (company_id, report_id, metric_ids.get(f.metric) if f.metric else None, f.code, f.severity, f.title, f.detail, Jsonb(f.evidence)),
-            )
+            insert_flag(conn, company_id, report_id, metric_ids.get(f.metric) if f.metric else None, f)
 
         embeddings = result.get("embeddings") if has_vector(conn) else None
         with conn.cursor() as cur:
@@ -438,18 +434,28 @@ def restore_indexes(conn: psycopg.Connection, defs: list[tuple[str, str]]) -> li
     """Recreate any of these indexes that is missing. Returns the names it could not recreate."""
     failed = []
     for name, sql in defs:
-        if conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (name,)).fetchone()["ok"]:
-            continue
-        try:
-            conn.execute(sql)
-        except Exception as exc:
-            log.error("Could not recreate %s: %s", name, str(exc).splitlines()[0])
-            failed.append(name)
+        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (name,)).fetchone()["ok"]:
+            try:
+                conn.execute(sql)
+            except Exception as exc:
+                log.error("Could not recreate %s: %s", name, str(exc).splitlines()[0])
+                failed.append(name)
+                continue
+        if conn.execute("SELECT to_regclass('esg.storage_pending') IS NOT NULL AS ok").fetchone()["ok"]:
+            conn.execute("DELETE FROM esg.storage_pending WHERE name = %s", (name,))
     return failed
 
 
-def compact(conn: psycopg.Connection, step: dict, pending=None) -> None:
-    """Carry out one plan_compaction step. Dropped indexes are written to `pending` (a Path) first and are
+def pending_index_defs(conn: psycopg.Connection) -> list[tuple[str, str]]:
+    """Indexes an interrupted compaction dropped and did not rebuild. They are recorded in the database itself,
+    so a later run on any machine (the laptop or the scheduled cloud run) can finish the job."""
+    if not conn.execute("SELECT to_regclass('esg.storage_pending') IS NOT NULL AS ok").fetchone()["ok"]:
+        return []
+    return [(r["name"], r["def"]) for r in conn.execute("SELECT name, def FROM esg.storage_pending ORDER BY name").fetchall()]
+
+
+def compact(conn: psycopg.Connection, step: dict) -> None:
+    """Carry out one plan_compaction step. Indexes it drops are recorded in esg.storage_pending first and are
     rebuilt whatever happens to the rewrite, so a failed or interrupted step never leaves search without them."""
     table = step["table"]
     conn.execute("SET lock_timeout = '60s'")
@@ -460,8 +466,9 @@ def compact(conn: psycopg.Connection, step: dict, pending=None) -> None:
         conn.execute(f"VACUUM FULL {table}")
         return
     defs = [(i["name"], i["def"]) for i in step["drop"]]
-    if pending is not None:
-        pending.write_text("".join(f"-- {n}\n{d};\n" for n, d in defs), encoding="utf-8")
+    conn.execute("CREATE TABLE IF NOT EXISTS esg.storage_pending (name TEXT PRIMARY KEY, def TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now())")
+    for name, sql in defs:
+        conn.execute("INSERT INTO esg.storage_pending (name, def) VALUES (%s, %s) ON CONFLICT (name) DO UPDATE SET def = excluded.def", (name, sql))
     try:
         for name, _ in defs:
             conn.execute(f"DROP INDEX IF EXISTS {name}")
@@ -471,22 +478,7 @@ def compact(conn: psycopg.Connection, step: dict, pending=None) -> None:
             conn.execute("SET maintenance_work_mem = '128MB'")
         except Exception:
             pass
-        if not restore_indexes(conn, defs) and pending is not None:
-            pending.unlink(missing_ok=True)
-
-
-def pending_index_defs(pending) -> list[tuple[str, str]]:
-    """Indexes an interrupted compaction dropped and did not rebuild, from its pending file."""
-    if pending is None or not pending.exists():
-        return []
-    out, name = [], None
-    for line in pending.read_text(encoding="utf-8").splitlines():
-        if line.startswith("-- "):
-            name = line[3:].strip()
-        elif line.strip() and name:
-            out.append((name, line.strip().rstrip(";")))
-            name = None
-    return out
+        restore_indexes(conn, defs)
 
 
 _RELEVANT = r"(scope\s*[123]|emission|greenhouse|ghg|tco2|energy|electricity|fuel|renewable|water|effluent|waste|recycl|assur|target|net[ -]?zero|kilolit|\mgj\M|\mmwh\M)"
@@ -708,8 +700,132 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
                         AND e.value >= 50 AND m.value < e.value)))
             ORDER BY c.name, m.fiscal_year DESC"""
     ).fetchall()
+    # Figures the cross-check holds because they disagree with the company's other years (migration 018).
+    if has_column(conn, "metrics", "held_reason"):
+        out += conn.execute(
+            """SELECT m.id, m.metric, m.fiscal_year, m.value, m.unit, m.raw_value, m.raw_unit, m.page, m.report_id, m.company_id,
+                      c.name AS company, r.source_type, r.file_name, r.status AS report_status,
+                      (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id)) AS refetchable
+                 FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+                WHERE m.held_reason IS NOT NULL AND m.status = 'extracted'
+                ORDER BY c.name, m.fiscal_year DESC"""
+        ).fetchall()
     seen: set[int] = set()
     return [r for r in out if not (r["id"] in seen or seen.add(r["id"]))]
+
+
+def insert_flag(conn: psycopg.Connection, company_id: int, report_id: int | None, metric_id: int | None, f) -> None:
+    """Store a flag, stamped with the rules it was raised under once migration 017 has added the column."""
+    from .flags import RULES_VERSION
+    cols, vals = "company_id, report_id, metric_id, code, severity, title, detail, evidence", [
+        company_id, report_id, metric_id, f.code, f.severity, f.title, f.detail, Jsonb(f.evidence)]
+    if has_column(conn, "flags", "rules_version"):
+        cols, vals = cols + ", rules_version", [*vals, RULES_VERSION]
+    conn.execute(f"INSERT INTO esg.flags ({cols}) VALUES ({', '.join(['%s'] * len(vals))})", vals)
+
+
+def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
+    """Open signals raised under older rules, with the figure each one is about."""
+    from .flags import SIGNALS
+    if not has_column(conn, "flags", "rules_version"):
+        return []
+    return conn.execute(
+        """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company,
+                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method
+             FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
+             LEFT JOIN esg.reports r ON r.id = f.report_id
+             LEFT JOIN esg.metrics m ON m.id = f.metric_id
+            WHERE f.status = 'open' AND f.rules_version < %s AND f.code = ANY(%s)
+            ORDER BY f.id""",
+        (version, sorted(SIGNALS)),
+    ).fetchall()
+
+
+def report_figures(conn: psycopg.Connection, report_id: int) -> dict[tuple[str, int], dict]:
+    """A report's primary figures by (metric, year)."""
+    rows = conn.execute(
+        """SELECT DISTINCT ON (metric, fiscal_year) metric, fiscal_year, value, page, method FROM esg.metrics
+            WHERE report_id = %s AND status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL
+            ORDER BY metric, fiscal_year, is_primary DESC, confidence DESC, id DESC""",
+        (report_id,),
+    ).fetchall()
+    return {(r["metric"], r["fiscal_year"]): r for r in rows}
+
+
+def report_pages(conn: psycopg.Connection, report_id: int) -> dict[int, str]:
+    """The stored text of a report's pages (only the pages kept for Ask and evidence)."""
+    rows = conn.execute("SELECT page, string_agg(content, E'\n' ORDER BY ord) AS text FROM esg.chunks WHERE report_id = %s GROUP BY page",
+                        (report_id,)).fetchall()
+    return {r["page"]: r["text"] for r in rows}
+
+
+def settle_flag(conn: psycopg.Connection, flag_id: int, version: int, *, code: str | None = None, severity: str | None = None,
+                title: str | None = None) -> None:
+    """Record that a stored flag was checked under `version`, optionally filing it under another code."""
+    conn.execute(
+        """UPDATE esg.flags SET rules_version = %s, code = coalesce(%s, code), severity = coalesce(%s, severity),
+                  title = coalesce(%s, title) WHERE id = %s AND status = 'open'""",
+        (version, code, severity, title, flag_id))
+
+
+def replace_claim_flags(conn: psycopg.Connection, report: dict, flags: list) -> int:
+    """Replace a report's open claim flags with the ones the full document supports. Reviewed flags are kept."""
+    codes = ["NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS", "CLAIM_UNCONFIRMED"]
+    with conn.transaction():
+        reviewed = {r["code"] for r in conn.execute(
+            "SELECT code FROM esg.flags WHERE report_id = %s AND status <> 'open' AND code = ANY(%s)", (report["id"], codes)).fetchall()}
+        conn.execute("DELETE FROM esg.flags WHERE report_id = %s AND status = 'open' AND code = ANY(%s)", (report["id"], codes))
+        kept = [f for f in flags if f.code not in reviewed]
+        for f in kept:
+            insert_flag(conn, report["company_id"], report["id"], None, f)
+    return len(kept)
+
+
+def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[dict]:
+    """Every figure the cross-check looks at: what is public now plus what is already held."""
+    if not has_column(conn, "metrics", "held_reason"):
+        return []
+    return conn.execute(
+        """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
+                  ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank
+             FROM esg.metrics m
+            WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
+              AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
+              AND (%s::bigint IS NULL OR m.company_id = %s)
+            ORDER BY m.company_id, m.metric, m.fiscal_year, m.id""",
+        (company_id, company_id),
+    ).fetchall()
+
+
+def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, apply: bool = True) -> dict:
+    """Cross-check figures against the same company's other figures and hold the ones that disagree.
+
+    Returns {"checked", "held", "new", "released", "companies", "changes": [(company_id, id, reason | None)]}.
+    A no-op until the API has applied migration 018."""
+    from .audit import company_holds
+    rows = audit_rows(conn, company_id)
+    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "changes": []}
+    by_company: dict[int, list[dict]] = {}
+    for r in rows:
+        by_company.setdefault(r["company_id"], []).append(r)
+    for cid, rs in by_company.items():
+        holds = company_holds(rs)
+        out["held"] += len(holds)
+        out["companies"] += bool(holds)
+        for r in rs:
+            want = holds.get(r["id"])
+            if want == r["held_reason"]:
+                continue
+            if want and not r["held_reason"]:
+                out["new"] += 1
+            elif not want:
+                out["released"] += 1
+            out["changes"].append((cid, r["id"], want))
+    if apply and out["changes"]:
+        with conn.transaction():
+            for _, mid, reason in out["changes"]:
+                conn.execute("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", (reason, mid))
+    return out
 
 
 def requeue_report(conn: psycopg.Connection, report_id: int, company_id: int, reason: str) -> bool:

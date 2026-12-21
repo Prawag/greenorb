@@ -101,48 +101,140 @@ def detect_frameworks(doc: Document) -> list[str]:
 
 @dataclass
 class Claims:
-    net_zero_year: int | None = None
+    """Climate claims the company makes about itself, each with the words that carry it.
+
+    A flag raised from these says something about a company, so a claim counts only when the sentence is the
+    company speaking of itself ("we", "our", "the Group", its name) and is not about a country's, a region's
+    or a scenario's goal ("India's 2070 net-zero goal", "a carbon-neutral economy", "the IEA net-zero scenario").
+    """
+    net_zero_year: int | None = None        # the company's earliest own net-zero year
     net_zero_page: int | None = None
     net_zero_quote: str | None = None
-    has_interim_target: bool = False
+    has_interim_target: bool = False        # any nearer milestone anywhere in the document
     interim_quote: str | None = None
-    carbon_neutral_claim: bool = False
+    carbon_neutral_claim: bool = False      # neutrality claimed as reached or under way, not a future goal
     neutral_page: int | None = None
     neutral_quote: str | None = None
-    offsets_mentioned: bool = False
+    offsets_mentioned: bool = False         # offsets, credits or certificates within a few lines of that claim
     offsets_page: int | None = None
     pages_scanned: int = 0
+    pages_with_text: int = 0
     notes: list[str] = field(default_factory=list)
 
 
-_NET_ZERO = re.compile(r"\bnet[\s-]?zero\b[^.]{0,120}?\b(20[3-9]\d|2100)\b|\b(20[3-9]\d|2100)\b[^.]{0,60}?\bnet[\s-]?zero\b", re.I)
+_NET_ZERO = re.compile(r"\bnet[\s-]?zero\b", re.I)
+_NEUTRAL = re.compile(r"\b(?:carbon|climate)[\s-]?neutral(?:ity)?\b", re.I)
+_TARGET_YEAR = re.compile(r"\b(?:by|in|before|until|till|year|FY)\s*(?:the\s+)?(?:end\s+of\s+)?(?:year\s+|FY\s?)?(20[2-9]\d|2100)\b", re.I)
+_YEAR_LABEL = re.compile(r"\b(20[2-9]\d|2100)\s+net[\s-]?zero\b", re.I)
+# The sentence is the company speaking of itself.
+_OWN = re.compile(
+    r"\b(?:we|our|ours|us)\b|\bthe\s+(?:company|group|bank|firm|organi[sz]ation|corporation|business)\b|"
+    r"\b(?:company|group|bank|corporation)(?:'s|’s)", re.I)
+# The goal belongs to someone else: a country, a region, the economy, a treaty or a published scenario.
+_NOT_OWN = re.compile(
+    r"\b(?:india|china|japan|korea|indonesia|brazil|taiwan|thailand|vietnam|malaysia|singapore|australia|canada|germany|france|"
+    r"europe|eu|uk|us|country|nation|government|state|city|sector|industry)(?:'s|’s)|"
+    r"\bnational(?:ly)?\b|\bgovernment\s+of\b|\bstate\s+council\b|\bparis\s+agreement\b|\bcop\s?\d\d\b|\bdual[\s-]carbon\b|"
+    r"\bcarbon\s+peak\w*|\bpeak\s+(?:co2|carbon)\b|"
+    r"\b(?:carbon|climate)[\s-]?neutral\s+(?:economy|society|continent|world|future|europe|country|nation)\b|"
+    r"\bnet[\s-]?zero\s+(?:economy|world|future|transition\b|emissions?\s+(?:economy|scenario)|scenario|by\s+2050\s+scenario)|"
+    r"\b(?:IEA|NGFS|IPCC|NZE)\b|\b(?:economy|society|continent)\b", re.I)
 _INTERIM = re.compile(
-    r"(?:reduc\w*|cut|lower)\s[^.]{0,80}?\d{1,3}\s?%[^.]{0,80}?\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-4]\d)\b|"
-    r"\b(?:by|until|till)\s+(?:FY\s?)?(20[2-4]\d)\b[^.]{0,80}?(?:reduc\w*|cut)\s[^.]{0,40}?\d{1,3}\s?%|"
-    r"science[- ]based\s+targets?|\bSBTi\b|validated\s+by\s+(?:the\s+)?SBTi",
+    r"(?:reduc\w*|cut|lower\w*|decreas\w*|halv\w*)\s[^.]{0,100}?\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-3]\d)\b|"
+    r"\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-3]\d)\b[^.]{0,100}?(?:reduc\w*|cut|lower\w*|decreas\w*|halv\w*)|"
+    r"\d{1,3}\s?%[^.]{0,80}?\b(?:by|until|till|before)\s+(?:FY\s?)?20[2-3]\d\b|"
+    r"\b(?:interim|near[\s-]term|short[\s-]term|medium[\s-]term|mid[\s-]term|intermediate)\s+(?:[\w-]+\s+){0,3}?(?:target|goal|milestone|ambition)s?\b|"
+    r"\b20[2-3]\d\s+(?:\w+\s+){0,2}?(?:target|goal|milestone|ambition|commitment)s?\b|"
+    r"\b(?:carbon|climate)[\s-]?neutral(?:ity)?\b[^.]{0,60}?\bby\s+(?:FY\s?)?20[2-3]\d\b|"
+    r"science[\s-]based\s+targets?|\bSBTi\b|\b1\.5\s?°?\s?C[\s-]aligned\b",
     re.I,
 )
-_NEUTRAL = re.compile(r"\b(?:carbon|climate)[\s-]?neutral(?:ity)?\b", re.I)
-_OFFSETS = re.compile(r"\boffset(?:s|ting)?\b|carbon\s+credits?|\bRECs?\b|renewable\s+energy\s+certificates?|\bI-?RECs?\b|green\s+credits?", re.I)
+_OFFSETS = re.compile(
+    r"\boffset(?:s|ting)?\b|carbon\s+credits?|\bcredits?\s+(?:were|was|are|is)?\s*(?:retired|purchased|bought)|retir(?:e|ed|ing)\s+[^.]{0,30}?credits?|"
+    r"\bRECs?\b|renewable\s+energy\s+certificates?|\bI-?RECs?\b|green\s+credits?|guarantees?\s+of\s+origin|"
+    r"compensat(?:e|ed|es|ing|ion)\b", re.I)
+# Neutrality as something reached or kept, as against something aimed at.
+_ACHIEVED = re.compile(
+    r"\b(?:is|are|was|were|been|became|remain(?:s|ed)?|achiev(?:ed|ing)|attain(?:ed|ing)|maintain(?:s|ed|ing)?|certified|accredited)\b[^.]{0,40}?"
+    r"\b(?:carbon|climate)[\s-]?neutral|\b(?:carbon|climate)[\s-]?neutral(?:ity)?\b[^.]{0,30}?\b(?:since|certifi\w+|status|accredit\w+|achieved|maintained)\b", re.I)
+_FUTURE = re.compile(
+    r"\bby\s+(?:FY\s?|the\s+year\s+|the\s+end\s+of\s+)?20(?:2[7-9]|[3-9]\d)\b|\b20(?:2[7-9]|[3-9]\d)[\s:–-]{1,3}(?:carbon|climate)[\s-]?neutral|"
+    r"\b(?:will|aims?|aiming|aspir\w+|plans?\s+to|planning\s+to|intends?\s+to|seeks?\s+to|striv\w+|to\s+becom\w+|to\s+be|to\s+achieve|to\s+reach|"
+    r"goal\s+of|target\s+of|ambition|roadmap|journey\s+to|towards?)\b", re.I)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"“(])|\n\s*\n|[•▪■●]")
 
 
-def detect_claims(doc: Document) -> Claims:
+def _sentence(text: str, start: int, end: int, cap: int = 320) -> tuple[int, int]:
+    """The sentence around text[start:end], at most `cap` characters either side."""
+    a = max(0, start - cap)
+    for m in _SENTENCE_END.finditer(text, a, start):
+        a = m.end()
+    m = _SENTENCE_END.search(text, end, min(len(text), end + cap))
+    return a, (m.start() if m else min(len(text), end + cap))
+
+
+def _is_own(sentence: str, name_re: re.Pattern | None) -> bool:
+    return bool(not _NOT_OWN.search(sentence) and (_OWN.search(sentence) or (name_re and name_re.search(sentence))))
+
+
+def _name_pattern(company_name: str | None) -> re.Pattern | None:
+    """The company's distinctive first word ("Capgemini", "Mahindra"), so "Mahindra is carbon neutral" counts as its own."""
+    generic = {"the", "bank", "group", "india", "indian", "china", "limited", "ltd", "corporation", "company", "international", "national", "global", "first", "new", "united"}
+    for word in re.findall(r"[A-Za-z][A-Za-z&]{3,}", company_name or ""):
+        if word.lower() not in generic:
+            return re.compile(r"\b" + re.escape(word) + r"\b", re.I)
+    return None
+
+
+def _net_zero_years(sentence: str) -> list[int]:
+    """Target years tied to a net-zero mention: "net zero ... by 2050" or "our 2050 net-zero target"."""
+    years = [int(m.group(1)) for m in _YEAR_LABEL.finditer(sentence)]
+    for nz in _NET_ZERO.finditer(sentence):
+        after = _TARGET_YEAR.search(sentence, nz.end(), min(len(sentence), nz.end() + 120))
+        if after:
+            years.append(int(after.group(1)))
+            continue
+        before = [m for m in _TARGET_YEAR.finditer(sentence, max(0, nz.start() - 60), nz.start())]
+        if before and "%" not in sentence[before[-1].end():nz.start()]:
+            years.append(int(before[-1].group(1)))
+    return years
+
+
+def detect_claims(doc: Document, company_name: str | None = None) -> Claims:
     c = Claims()
+    name_re = _name_pattern(company_name)
+    own_years: list[tuple[int, int, str]] = []
     for p in doc.pages:
         t = p.text
         c.pages_scanned += 1
-        if c.net_zero_year is None and (m := _NET_ZERO.search(t)):
-            c.net_zero_year = int(m.group(1) or m.group(2))
-            c.net_zero_page = p.number
-            c.net_zero_quote = _snippet(t, m.start(), m.end(), 80)
+        if len(t.strip()) >= 200:
+            c.pages_with_text += 1
         if not c.has_interim_target and (m := _INTERIM.search(t)):
             c.has_interim_target = True
             c.interim_quote = _snippet(t, m.start(), m.end(), 60)
-        if not c.carbon_neutral_claim and (m := _NEUTRAL.search(t)):
-            c.carbon_neutral_claim = True
-            c.neutral_page = p.number
-            c.neutral_quote = _snippet(t, m.start(), m.end(), 100)
-        if not c.offsets_mentioned and _OFFSETS.search(t):
-            c.offsets_mentioned = True
-            c.offsets_page = p.number
+        for m in _NET_ZERO.finditer(t):
+            a, b = _sentence(t, m.start(), m.end())
+            sentence = t[a:b]
+            if _is_own(sentence, name_re):
+                own_years += [(y, p.number, _snippet(t, a, b, 0)) for y in _net_zero_years(sentence)]
+        if not c.carbon_neutral_claim:
+            for m in _NEUTRAL.finditer(t):
+                a, b = _sentence(t, m.start(), m.end())
+                sentence = t[a:b]
+                if not _is_own(sentence, name_re):
+                    continue
+                if _FUTURE.search(sentence) and not _ACHIEVED.search(sentence):
+                    continue                                    # a goal for a later year is a target, not a claim
+                near = t[max(0, m.start() - 300): m.end() + 300]
+                off = _OFFSETS.search(near)
+                if not off:
+                    continue
+                c.carbon_neutral_claim, c.offsets_mentioned = True, True
+                c.neutral_page = c.offsets_page = p.number
+                lo = max(0, m.start() - 300) + off.start()
+                a2, b2 = _sentence(t, lo, lo + len(off.group(0)))      # the quote runs through the sentence naming the offsets
+                c.neutral_quote = _snippet(t, max(min(a, a2), m.start() - 400), min(max(b, b2), m.end() + 400), 0)
+                break
+    if own_years:
+        c.net_zero_year, c.net_zero_page, c.net_zero_quote = min(own_years)[0], *min(own_years)[1:]
     return c
