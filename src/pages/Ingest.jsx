@@ -166,7 +166,7 @@ export default function Ingest() {
               <li><div><b>Read.</b> Pages are rebuilt into rows and columns so each number stays with its year heading.</div></li>
               <li><div><b>Extract.</b> Scope 1, 2 and 3, energy, water and waste are read from the tables.{health?.features?.llm?.length ? ' An AI model reads the key pages too.' : ''}</div></li>
               <li><div><b>Check.</b> Every AI reading must appear word-for-word on its page, or it’s rejected. Units are converted by fixed rules.</div></li>
-              <li><div><b>Flag.</b> Missing assurance, totals that don’t add up and large swings are raised for review.</div></li>
+              <li><div><b>Flag.</b> A jump over the last year, a total that does not add up, a restated figure or a climate claim that rests on offsets is raised with its page. Figures we could not read are notes for reviewers, not flags.</div></li>
             </ol>
           </Panel>
           <Panel title="Recent activity" flush>
