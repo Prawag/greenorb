@@ -51,12 +51,13 @@ export function statsRouter({ db }) {
       // boundary between the years, a base under 1,000 t, and jumps of five times or more, which are far
       // more often a reading or unit problem (flagged for review) than a real change.
       db.query(`WITH s AS (
-                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary
+                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary, report_id
                     FROM esg.public_metrics WHERE metric = 'ghg_scope1'
                    ORDER BY company_id, fiscal_year, is_primary DESC, (status = 'verified') DESC, confidence DESC, id DESC
                 ), pair AS (
                   SELECT a.company_id, a.fiscal_year, a.value AS now, b.value AS prev, round(((a.value - b.value) / b.value * 100)::numeric, 1)::float AS pct
-                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1
+                    -- both years as one report prints them, so the boundary and the method are the same
+                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1 AND b.report_id = a.report_id
                    WHERE a.fiscal_year = (SELECT max(x.fiscal_year) FROM s x WHERE x.company_id = a.company_id)
                      AND b.value >= 1000 AND a.value > 0 AND a.value < 5 * b.value AND b.value < 5 * a.value
                      AND NOT (a.boundary IS NOT NULL AND b.boundary IS NOT NULL AND lower(a.boundary) <> lower(b.boundary))

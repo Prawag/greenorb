@@ -340,7 +340,8 @@ def cmd_storage(settings: Settings, apply: bool, text_chars: int, snapshot_bytes
     print(f"\nTrim to {text_chars:,} characters of page text and {snapshot_bytes:,} bytes of snapshots a report:")
     print(f"  page text: {plan['text_pages']:,} pages in {plan['text_reports']:,} reports, {plan['text_chars'] / 1e6:,.1f} M characters")
     print(f"  snapshots: {plan['image_pages']:,} pages in {plan['image_reports']:,} reports, {plan['image_bytes'] / 1048576:,.1f} MB")
-    print("  Pages a figure or flag cites, and each report's most-cited snapshot, are always kept. No figure changes.")
+    print("  Pages a figure, flag, assurance statement, products table or LCA answer links to, and each report's")
+    print("  most-cited snapshot, are always kept. No figure changes.")
     free = (limit - server - COMPACT_MARGIN_MB) * 1048576
     steps = db.plan_compaction(db.measure_tables(conn, trimmed=True), free)
     saved = sum(st["before"] - st["after"] for st in steps)
@@ -829,7 +830,7 @@ def fill_pages(conn, report: dict, data: bytes, settings: Settings) -> int:
     from .pdf import open_document
 
     stored = {r["page"] for r in conn.execute("SELECT DISTINCT page FROM esg.chunks WHERE report_id = %s", (report["id"],)).fetchall()}
-    cited = {r["page"] for r in conn.execute("SELECT DISTINCT page FROM esg.metrics WHERE report_id = %s AND page IS NOT NULL", (report["id"],)).fetchall()}
+    cited = db.linked_pages(conn, report["id"])
     doc = open_document(data, max_pages=settings.max_pages, ocr_pages=0)
     keep = select_chunks(chunk_document(doc), stored | cited, settings.passage_limit, settings.passage_char_budget)
     new = [c for c in keep if c.page not in stored]

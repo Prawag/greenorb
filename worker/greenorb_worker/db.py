@@ -488,11 +488,31 @@ def compact(conn: psycopg.Connection, step: dict) -> None:
 _RELEVANT = r"(scope\s*[123]|emission|greenhouse|ghg|tco2|energy|electricity|fuel|renewable|water|effluent|waste|recycl|assur|target|net[ -]?zero|kilolit|\mgj\M|\mmwh\M)"
 
 
+# Every page a public screen links to: figures, flags, the assurance statement, the products table and the LCA
+# answer. A trim never deletes their text (the first trim, on 21 Dec, kept only figure and flag pages, so the
+# "Assurance statement, p. 172" link on a report page opened an empty page).
+_LINKED_PAGES_SQL = """
+    SELECT DISTINCT report_id, page FROM esg.metrics WHERE page IS NOT NULL
+    UNION SELECT DISTINCT report_id, (evidence->>'page')::int FROM esg.flags
+           WHERE report_id IS NOT NULL AND evidence->>'page' ~ '^[0-9]+$'
+    UNION SELECT id, assurance_page FROM esg.reports WHERE assurance_page IS NOT NULL
+    UNION SELECT DISTINCT report_id, page FROM esg.products WHERE page IS NOT NULL
+    UNION SELECT id, (lca->>'page')::int FROM esg.reports WHERE lca->>'page' ~ '^[0-9]+$'
+"""
+
+
+def linked_pages(conn: psycopg.Connection, report_id: int) -> set[int]:
+    """The pages of one report that a public screen links to (see _LINKED_PAGES_SQL)."""
+    rows = conn.execute(f"SELECT page FROM ({_LINKED_PAGES_SQL}) x WHERE report_id = %s", (report_id,)).fetchall()
+    return {r["page"] for r in rows if r["page"] is not None}
+
+
 def trim_plan(conn: psycopg.Connection, *, text_chars: int, snapshot_bytes: int) -> dict:
     """What `trim` would delete: page text beyond `text_chars` a report (pages a figure or flag cites are always
     kept; then the pages densest in ESG terms), and snapshots beyond `snapshot_bytes` a report (the page with
     the most figures is always kept). Read only."""
-    conn.execute("DROP TABLE IF EXISTS pg_temp.trim_chunks, pg_temp.trim_images")
+    conn.execute("DROP TABLE IF EXISTS pg_temp.trim_chunks, pg_temp.trim_images, pg_temp.linked_pages")
+    conn.execute(f"CREATE TEMP TABLE linked_pages AS {_LINKED_PAGES_SQL}")
     conn.execute(
         f"""CREATE TEMP TABLE trim_chunks AS
             WITH page AS (
@@ -500,9 +520,7 @@ def trim_plan(conn: psycopg.Connection, *, text_chars: int, snapshot_bytes: int)
                      sum(length(content) - length(regexp_replace(content, '{_RELEVANT}', '', 'gi')))::float / greatest(sum(length(content)), 1) AS density
                 FROM esg.chunks GROUP BY report_id, page
             ), cited AS (
-              SELECT DISTINCT report_id, page FROM esg.metrics WHERE page IS NOT NULL
-              UNION SELECT DISTINCT report_id, (evidence->>'page')::int FROM esg.flags
-                     WHERE report_id IS NOT NULL AND evidence->>'page' ~ '^[0-9]+$'
+              SELECT report_id, page FROM pg_temp.linked_pages
             ), ranked AS (
               SELECT p.report_id, p.page, p.chars, c.page IS NOT NULL AS cited,
                      sum(p.chars) OVER (PARTITION BY p.report_id ORDER BY (c.page IS NOT NULL) DESC, p.density DESC, p.page

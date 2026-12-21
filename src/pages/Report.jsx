@@ -197,7 +197,7 @@ export default function Report() {
       >
         {visible.length ? (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table stack-table figures-table">
               <thead><tr><th>Metric</th><th className="num">Value</th><th>Source</th><th>How it was read</th>{reviewer.isReviewer && <th>Review</th>}</tr></thead>
               <tbody>{visible.map((m) => <FigureRow key={m.id} m={m} reportId={r.id} reviewer={reviewer.isReviewer} onChange={() => reload(true)} />)}</tbody>
             </table>

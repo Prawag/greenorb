@@ -148,7 +148,7 @@ export default function Company() {
 
       <Panel title="Reports" flush className="mt-20">
         <div className="table-wrap">
-          <table className="table">
+          <table className="table stack-table">
             <thead><tr><th>Report</th><th>Year</th><th>Status</th><th>Assurance</th><th className="num">Figures</th><th className="num">Open flags</th><th>Added</th></tr></thead>
             <tbody>
               {reports.map((r) => (

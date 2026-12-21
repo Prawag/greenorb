@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { delta, sparkline } from '../spark.js';
 import { fmtCompact, fmtFull, fmtUnit } from '../format.js';
 import { Skel, Source, evidenceHref } from './ui.jsx';
+import { useNarrow } from '../hooks/useNarrow.js';
 
 /** Inline trend line: one point per fiscal year, a gap where a year is missing, a dot on the latest year. */
 export function Sparkline({ points, label, width = 72, height = 20 }) {
@@ -70,10 +71,12 @@ export function statementRows(series) {
  * under the latest figure, a trend line, compound growth, and the page each figure was read from.
  */
 export default function Statement({ series, maxYears = 5 }) {
+  const narrow = useNarrow();
   if (!series) return <div className="panel-body"><Skel h={220} /></div>;
   const last = series.last_year;
   const years = [];
-  for (let y = Math.max(series.first_year, last - maxYears + 1); y <= last; y += 1) years.push(y);
+  const span = narrow ? Math.min(3, maxYears) : maxYears;   // a phone shows the three latest years; the trend line keeps the rest
+  for (let y = Math.max(series.first_year, last - span + 1); y <= last; y += 1) years.push(y);
   const rows = statementRows(series);
   return (
     <div className="table-wrap">

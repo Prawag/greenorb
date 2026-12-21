@@ -2,6 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Globe from 'react-globe.gl';
 import { MeshPhongMaterial } from 'three';
 import { C, placeStyle } from './places.js';
+import { isNarrow } from '../hooks/useNarrow.js';
+
+// On a phone only this many of the largest places carry a label; the rest are dots until tapped,
+// so the labels of a crowded region (Europe, the Gulf) no longer pile on top of each other.
+export const PHONE_LABELS = 6;
 
 /* ── Globe ─────────────────────────────────────────────────────────── */
 export default function Earth({ places, layer, selected, onSelect, onAltitude }) {
@@ -49,14 +54,14 @@ export default function Earth({ places, layer, selected, onSelect, onAltitude })
   }, [selected, ready]);
 
   // New marker elements whenever the layer or the selection changes (there are only a few dozen).
-  const markers = useMemo(
-    () =>
-      places.map((p) => {
-        const st = placeStyle(p, layer, maxTotal);
-        return { ...p, st, on: selected?.key === p.key, small: p.count < 2 && sizeOf(p) < maxTotal * 0.02 };
-      }),
-    [places, layer, selected, maxTotal],
-  );
+  const markers = useMemo(() => {
+    const labelled = isNarrow() ? new Set([...places].sort((a, b) => sizeOf(b) - sizeOf(a)).slice(0, PHONE_LABELS).map((p) => p.key)) : null;
+    return places.map((p) => {
+      const st = placeStyle(p, layer, maxTotal);
+      const small = labelled ? !labelled.has(p.key) : p.count < 2 && sizeOf(p) < maxTotal * 0.02;
+      return { ...p, st, on: selected?.key === p.key, small };
+    });
+  }, [places, layer, selected, maxTotal]);
 
   const makeEl = useCallback(
     (d) => {

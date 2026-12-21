@@ -9,6 +9,8 @@ import { C, placeStyle } from '../components/places.js';
 
 
 // three.js and the globe are ~2 MB of JavaScript: load them after the overview has painted.
+import { useNarrow } from '../hooks/useNarrow.js';
+
 const Earth = lazy(() => import('../components/Earth.jsx'));
 
 // Emissions lead: what companies emit, by place. Flags come last, because few companies have one
@@ -426,6 +428,8 @@ function SectorChart({ points, delay }) {
   const max = niceMax(Math.max(0, ...rows.map((r) => r.v)));
   const top = rows[0]?.sector;
   const shown = hover ?? top;
+  const narrow = useNarrow();
+  const open = (sector) => navigate(sector === 'Unclassified' ? '/companies' : `/companies?sector=${encodeURIComponent(sector)}`);
 
   return (
     <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
@@ -437,7 +441,20 @@ function SectorChart({ points, delay }) {
         </div>
       </div>
       <div className="panel-body">
-        {rows.length ? (
+        {rows.length && narrow ? (
+          // On a phone, ten columns leave each label a few letters ("Po…"); bars across keep the whole name.
+          <ul className="hbars" aria-label="Emissions by sector">
+            {rows.map((r) => (
+              <li key={r.sector}>
+                <button className="hbar" onClick={() => open(r.sector)} aria-label={`${r.sector}: ${fmtCompact(r.v)} tonnes from ${r.n} companies`}>
+                  <span className="hbar-label">{r.sector}<span className="muted"> · {r.n} co.</span></span>
+                  <span className="hbar-value">{fmtCompact(r.v)} t</span>
+                  <span className="hbar-track"><span className="hbar-fill" style={{ width: `${(r.v / max) * 100}%` }} /></span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : rows.length ? (
           <div className="cols">
             <div className="cols-axis" aria-hidden>{[1, 0.75, 0.5, 0.25, 0].map((f) => <span key={f}>{fmtCompact(max * f)}</span>)}</div>
             <div className="cols-plot" onMouseLeave={() => setHover(null)}>
@@ -447,7 +464,7 @@ function SectorChart({ points, delay }) {
                   className={`col${shown === r.sector ? ' on' : ''}`}
                   onMouseEnter={() => setHover(r.sector)}
                   onFocus={() => setHover(r.sector)}
-                  onClick={() => navigate(r.sector === 'Unclassified' ? '/companies' : `/companies?sector=${encodeURIComponent(r.sector)}`)}
+                  onClick={() => open(r.sector)}
                   aria-label={`${r.sector}: ${fmtCompact(r.v)} tonnes from ${r.n} companies`}
                 >
                   <span className="col-track" />
