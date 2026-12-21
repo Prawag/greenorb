@@ -4,5 +4,5 @@ psycopg[binary]>=3.3.10,<4
 httpx>=0.29.0,<1
 # Optional OCR for scanned pages (also needs the tesseract binary):
 pytesseract>=0.3.13
-pillow>=10.0
+pillow>=13.0.0
 defusedxml>=0.7
