@@ -11,12 +11,15 @@ import { C, placeStyle } from '../components/places.js';
 // three.js and the globe are ~2 MB of JavaScript: load them after the overview has painted.
 const Earth = lazy(() => import('../components/Earth.jsx'));
 
+// Emissions lead: what companies emit, by place. Flags come last, because few companies have one
+// (a flag is raised only on evidence in the company's own numbers or claims).
 const LAYERS = [
-  { id: 'flags', label: 'Flags' },
+  { id: 'emissions', label: 'Emissions' },
   { id: 'disclosure', label: 'Disclosure' },
   { id: 'assurance', label: 'Assurance' },
-  { id: 'emissions', label: 'Emissions' },
+  { id: 'flags', label: 'Flags' },
 ];
+export const DEFAULT_LAYER = 'emissions';
 
 const s12 = (p) => (p.scope1 || 0) + (p.scope2 || 0);
 const initials = (name = '') => name.replace(/\b(ltd|limited|inc|plc|corp|co)\b\.?/gi, '').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
@@ -519,7 +522,7 @@ export default function Home() {
   // The map's state lives in the address (?layer=&measure=&fy=&sector=&place=&view=), so a view can be shared or reopened.
   const [params, setParams] = useSearchParams();
   const globe = useApi(`/globe${/^\d{4}$/.test(params.get('fy') || '') ? `?fy=${params.get('fy')}` : ''}`, { cache: true });
-  const layer = LAYERS.some((l) => l.id === params.get('layer')) ? params.get('layer') : 'flags';
+  const layer = LAYERS.some((l) => l.id === params.get('layer')) ? params.get('layer') : DEFAULT_LAYER;
   const sector = params.get('sector') || '';
   const selKey = params.get('place');
   const setParam = useCallback((patch) => setParams((prev) => {
@@ -530,7 +533,7 @@ export default function Home() {
   const measure = MEASURES[params.get('measure')] ? params.get('measure') : 's12';
   const fy = /^\d{4}$/.test(params.get('fy') || '') ? params.get('fy') : '';
   const showTable = params.get('view') === 'table';
-  const setLayer = (id) => setParam({ layer: id === 'flags' ? '' : id });
+  const setLayer = (id) => setParam({ layer: id === DEFAULT_LAYER ? '' : id });
   const setSelKey = (k) => setParam({ place: k });
   const all = globe.data?.points || [];
   const sectors = useMemo(() => sectorCounts(all), [all]);

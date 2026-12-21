@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY, FAILURES, STAGES, shares, workerState } from './Pipeline.jsx';
+import { EMPTY, FAILURES, STAGES, accuracyLine, shares, workerState } from './Pipeline.jsx';
+import { FLAG_LABELS, READER_CODES, SIGNAL_CODES } from '../format.js';
 
 describe('pipeline summary', () => {
   it('turns counts into shares', () => {
@@ -16,5 +17,16 @@ describe('pipeline summary', () => {
     expect(workerState({ alive: false, state: 'working' })).toBe('Not responding');
     expect(workerState({ alive: false, state: 'stopped' })).toBe('Stopped');
     for (const k of ['fetch', 'parse', 'tables', 'llm', 'checks', 'index', 'snapshots']) expect(STAGES[k]).toBeTruthy();
+  });
+  it('puts the accuracy checks in words', () => {
+    expect(accuracyLine({ held_figures: { figures: 1204, companies: 144 }, signals_awaiting_recheck: 2300 })).toEqual({ held: '1,204 in 144 companies', waiting: '2,300' });
+    expect(accuracyLine({ held_figures: { figures: 1, companies: 1 } })).toEqual({ held: '1 in 1 company', waiting: 'None' });
+    expect(accuracyLine({})).toEqual({ held: 'None', waiting: 'None' });
+  });
+  it('names every flag type, and keeps signals apart from reader notes', () => {
+    for (const k of [...SIGNAL_CODES, ...READER_CODES, 'SCOPE3_NOT_REPORTED', 'NO_ASSURANCE']) expect(FLAG_LABELS[k]).toBeTruthy();
+    expect(SIGNAL_CODES.filter((k) => READER_CODES.includes(k))).toEqual([]);
+    // The reading problems that used to be shown against companies are not signals.
+    for (const k of ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'EXTRACTION_CONFLICT', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT']) expect(SIGNAL_CODES).not.toContain(k);
   });
 });

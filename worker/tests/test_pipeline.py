@@ -30,7 +30,8 @@ def test_tables_only_analysis_and_flags(brsr_pdf):
     codes = {f.code for f in res["flags"]}
     assert "NO_ASSURANCE" in codes
     assert "SCOPE3_NOT_REPORTED" in codes
-    assert "NET_ZERO_NO_INTERIM" in codes
+    assert "NET_ZERO_NO_INTERIM" not in codes      # "no nearer target anywhere" is not said of a two-page document
+    assert {f.code: f.audience for f in res["flags"]}["NO_ASSURANCE"] == "disclosure"
     assert res["chunks"]
 
 

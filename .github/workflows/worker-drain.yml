@@ -39,6 +39,14 @@ jobs:
         run: sudo apt-get install -y tesseract-ocr >/dev/null && pip install -r requirements.txt
       - if: steps.cfg.outputs.skip != 'true'
         working-directory: worker
+        # Accuracy first, before anything new is read. Both are quick, change nothing when there is nothing to
+        # do, and use no LLM: re-check stored signals against the current rules (only checked ones are public),
+        # then hold figures that disagree with the same company's other years.
+        run: |
+          python -m greenorb_worker reflag --apply
+          python -m greenorb_worker audit --apply
+      - if: steps.cfg.outputs.skip != 'true'
+        working-directory: worker
         run: python -m greenorb_worker drain --max-jobs 25 --harvest ${{ vars.HARVEST_PER_RUN || 8 }}
       - if: steps.cfg.outputs.skip != 'true'
         working-directory: worker

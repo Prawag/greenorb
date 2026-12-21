@@ -131,7 +131,33 @@ python -m greenorb_worker harvest --count 20          # queue public reports lis
 python -m greenorb_worker drain --harvest 8           # top up from the seed lists, process the queue, exit
 python -m greenorb_worker provenance ../Backend/downloaded_reports --urls   # backfill provenance + products for older reports
 python -m greenorb_worker retext ../Backend/downloaded_reports       # re-read stored text of pages laid out in columns (no LLM)
+python -m greenorb_worker audit                       # figures that disagree with the same company's other years (dry run; --apply holds them)
+python -m greenorb_worker reflag                      # re-check stored signals against the current rules (dry run; --apply saves)
+python -m greenorb_worker reflag ../Backend/downloaded_reports --apply   # also recompute claim signals from each PDF's full text
+python -m greenorb_worker storage                     # what takes space, and the compaction plan (dry run; --apply trims and compacts)
 ```
+
+**What counts as a flag.** Three different things are kept apart (`worker/greenorb_worker/flags.py`,
+`esg.flag_audience`, `esg.public_flags`):
+
+- *Signals* say something about the company and are the only public flags. Each needs evidence printed in the
+  report: a jump over the last year (both years in one table, up or down by half to five-fold), a Scope 1 + 2
+  total that is close to its parts but not equal to them, a figure restated by 5–50% between reports, a zero
+  market-based Scope 2, Scope 1 printed as nil, a carbon-neutral claim with offsets named in the same passage,
+  and the company's own net-zero pledge for 2040 or later with no nearer milestone anywhere in a document read
+  in full. A country's, region's or scenario's goal is never the company's claim.
+- *Disclosure facts* (no Scope 3 total, no external assurance) are shown as coverage, never counted as flags.
+- *Reader notes* are about GreenOrb's own reading (no figures read, two readings disagree, a unit to check, a
+  change too large to be real). Reviewers see them on `/review?show=notes` and `/pipeline`.
+
+A signal raised under older rules is hidden until `reflag` has checked it (`flags.rules_version`).
+
+**Figures held back.** `audit` (run after every report and at the start of every queue run) compares each
+figure with the same company's other figures. A figure 8 times or more away from the level the other years
+agree on, a series split evenly between two scales, a Scope 1 + 2 total 1.5 times away from its parts, and
+megatonnes of own-operations emissions at a bank are held (`metrics.held_reason`): they stay on the report
+page for reviewers and leave every public summary, series, benchmark, map and answer until the report is read
+again or a reviewer verifies the figure. Holds lift by themselves when the figures agree.
 
 **Products and provenance.** Every report now records:
 
@@ -223,7 +249,7 @@ PDFs (`bulk`) to replace them with cited values.
 | `EMBEDDINGS_PROVIDER` | API, worker | `auto` | `gemini` / `openai` / `ollama` / `none`. On the worker `auto` means `none` (vectors are opt-in to save space). **Must match** on API and worker (768-dim). |
 | `PASSAGE_CHAR_BUDGET` | worker | `25000` | Characters of page text kept per report for Ask and evidence: every cited or flagged page, then the ESG-densest pages. With its search index this is about 75 KB a report. |
 | `SNAPSHOT_BYTES` | worker | `40000` | Bytes of page snapshots kept per report for the evidence view (most-cited page first; `SNAPSHOT_PAGES`, default 2, caps the pages). `0` turns snapshots off. |
-| `STORAGE_LIMIT_MB` / `STORAGE_RESERVE_MB` | worker | `512` / `64` | Within the reserve of the limit, new reports store only their cited pages' text and no snapshots, and `retext --fill` stops. `python -m greenorb_worker storage` shows what takes space; `--apply` trims page text and snapshots to the budgets above and compacts the tables. |
+| `STORAGE_LIMIT_MB` / `STORAGE_RESERVE_MB` | worker | `512` / `64` | Within the reserve of the limit, new reports store only their cited pages' text and no snapshots, and `retext --fill` stops. `python -m greenorb_worker storage` shows what takes space and plans the compaction; `--apply` trims page text and snapshots to the budgets above and compacts the tables without ever needing more room than the server has left (Neon refuses writes past its limit, and a rewrite needs room for the rows it keeps, so the text table's indexes are dropped first and rebuilt after when that is the only way to fit). |
 | `PASSAGE_LIMIT` | worker | `0` | Optional flat cap on passages per report, on top of the budget (`0` = no cap). |
 | `MAX_UPLOAD_MB` | API | `40` | |
 | `STORE_FETCHED_PDFS` | worker | `false` | Keep URL-downloaded PDFs in Postgres. |

@@ -8,7 +8,7 @@ import Statement from '../components/Statement.jsx';
 import FlagItem from '../components/FlagItem.jsx';
 import { ProductsPanel } from '../components/Products.jsx';
 import { Assurance, Empty, ErrorNotice, Notice, Panel, Skel, StatusTag } from '../components/ui.jsx';
-import { fmtCompact, fmtDate, fmtFull } from '../format.js';
+import { FLAG_LABELS, fmtCompact, fmtDate, fmtFull } from '../format.js';
 
 const CHECKS = [
   ['Scope 1', (s) => s.scope1 != null, 20],
@@ -133,7 +133,13 @@ export default function Company() {
           flush
           action={flags.length > open.length && <button className="btn btn-sm btn-ghost" onClick={() => setShowReviewed((v) => !v)}>{showReviewed ? 'Hide reviewed' : `Show reviewed (${flags.length - open.length})`}</button>}
         >
-          {shown.length ? shown.map((f) => <FlagItem key={f.id} flag={f} onChange={() => reload(true)} />) : <Empty>No {showReviewed ? '' : 'open '}flags for this company.</Empty>}
+          {shown.length ? shown.map((f) => <FlagItem key={f.id} flag={f} onChange={() => reload(true)} />) : <Empty>No {showReviewed ? '' : 'open '}flags. A flag is raised only for a jump over the last year, numbers that do not add up, a restated figure or a climate claim that rests on offsets.</Empty>}
+          {(data.disclosure?.length > 0 || data.held_figures > 0) && (
+            <div className="small muted" style={{ padding: '10px 16px', borderTop: '1px solid var(--line)' }}>
+              {data.disclosure?.length > 0 && <div>Not in the latest report: {data.disclosure.map((d) => FLAG_LABELS[d.code] || d.title).join(', ').toLowerCase()}.</div>}
+              {data.held_figures > 0 && <div>{data.held_figures} figure{data.held_figures === 1 ? ' is' : 's are'} held back for checking because {data.held_figures === 1 ? 'it disagrees' : 'they disagree'} with this company’s other years.</div>}
+            </div>
+          )}
         </Panel>
         <Panel title="Ask about this company">
           {reports.some((r) => r.status === 'processed') ? <AskPanel company={company.slug} /> : <Empty>Available once a report has been read.</Empty>}

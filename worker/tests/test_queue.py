@@ -244,3 +244,185 @@ def test_suspects_include_years_impossible_values_and_water_per_employee(conn):
     add("employees_total", 2025, 15138, "15,138", "people")
     got = {(x["metric"], x["fiscal_year"]) for x in db.suspect_metrics(conn, SUSPECT_BELOW) if x["company"] == "Suspect Patterns Co"}
     assert got == {("ghg_scope1", 2023), ("intensity_ghg_revenue", 2025), ("water_withdrawal", 2025)}
+
+
+MB = 1048576
+
+
+def _sized(name, total, heap, indexes):
+    return {"table": name, "total": total * MB, "heap_kept": heap * MB,
+            "indexes": [{"name": n, "bytes": b * MB, "rebuilt": r * MB, "owned": o, "def": "", "method": "", "col": None} for n, b, r, o in indexes]}
+
+
+def test_compaction_plan_never_needs_more_room_than_there_is():
+    chunks = _sized("esg.chunks", 370, 40, [("pk", 4, 1, True), ("gin", 120, 20, False), ("hnsw", 60, 10, False)])
+    images = _sized("esg.page_images", 73, 52, [("pk", 1, 0.5, True)])
+    # Plenty of room: both rewritten as they are, the bigger gain first.
+    steps = db.plan_compaction([images, chunks], 500 * MB)
+    assert [(s["table"], s["action"]) for s in steps] == [("esg.chunks", "rewrite"), ("esg.page_images", "rewrite")]
+    # Almost full, as on 20 Dec: the text table fits only with its search indexes dropped first, and the room
+    # its rewrite frees then lets the snapshots be rewritten too.
+    steps = db.plan_compaction([images, chunks], 6 * MB)
+    assert [(s["table"], s["action"]) for s in steps] == [("esg.chunks", "rewrite-without-indexes"), ("esg.page_images", "rewrite")]
+    assert [i["name"] for i in steps[0]["drop"]] == ["gin", "hnsw"] and steps[0]["need"] == 41 * MB
+    # No room and nothing to drop: vacuum only, and the size is not promised to fall.
+    steps = db.plan_compaction([images], -10 * MB)
+    assert steps[0]["action"] == "vacuum" and steps[0]["after"] == images["total"]
+    # Nothing to gain: no step.
+    assert db.plan_compaction([_sized("esg.page_images", 10, 9.5, [])], 500 * MB) == []
+
+
+def _seed_pages(conn, name, pages, *, cited=()):
+    import random
+    rng = random.Random(name)
+    words = ("scope emissions energy water waste board committee revenue tonnes plant renewable policy audit "
+             "kilolitres gigajoules supplier training safety community governance risk").split()
+    c, r = _report(conn, name, status="processed")
+    for page in range(1, pages + 1):
+        text = " ".join(rng.choice(words) + str(rng.randint(0, 999)) for _ in range(450))
+        conn.execute("INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES (%s, %s, %s, 0, %s)", (r, c, page, text))
+    for page in cited:
+        conn.execute("""INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, page)
+                        VALUES (%s, %s, 'ghg_scope1', 2025, 5000, 'tCO2e', 'table', %s)""", (c, r, page))
+    return c, r
+
+
+def _chunk_indexes(conn):
+    return sorted(i["name"].removeprefix("esg.") for i in db.table_indexes(conn, "esg.chunks"))
+
+
+def test_compaction_shrinks_the_table_and_rebuilds_its_indexes(conn):
+    _seed_pages(conn, "Compact Co", 300, cited=(7, 9))
+    indexes = _chunk_indexes(conn)
+    assert {"chunks_tsv_idx", "chunks_report_idx", "chunks_company_idx", "chunks_pkey"} <= set(indexes)
+    db.trim_plan(conn, text_chars=20_000, snapshot_bytes=40_000)
+    planned = next(t for t in db.measure_tables(conn, trimmed=True) if t["table"] == "esg.chunks")
+    assert planned["rows_kept"] < planned["rows"] and planned["heap_kept"] > 0
+    assert all(i["rebuilt"] < i["bytes"] for i in planned["indexes"] if i["bytes"] > 65536)
+    rows_before = conn.execute("SELECT count(*) AS n FROM esg.chunks").fetchone()["n"]
+    n_text, _ = db.trim_apply(conn)
+    assert n_text > 250
+    t = next(t for t in db.measure_tables(conn, trimmed=False) if t["table"] == "esg.chunks")
+    assert t["rows"] == rows_before - n_text
+    step = {"table": "esg.chunks", "action": "rewrite-without-indexes", "drop": [i for i in t["indexes"] if not i["owned"]]}
+    db.compact(conn, step)
+    after = conn.execute("SELECT pg_total_relation_size('esg.chunks') AS b").fetchone()["b"]
+    assert after < t["total"] / 2
+    assert _chunk_indexes(conn) == indexes and db.pending_index_defs(conn) == []
+    assert conn.execute("SELECT count(*) AS n FROM esg.chunks").fetchone()["n"] == t["rows"]
+
+
+def test_a_failed_rewrite_still_rebuilds_the_dropped_indexes(conn):
+    indexes = _chunk_indexes(conn)
+    t = next(t for t in db.measure_tables(conn, trimmed=False) if t["table"] == "esg.chunks")
+    step = {"table": "esg.chunks", "action": "rewrite-without-indexes", "drop": [i for i in t["indexes"] if not i["owned"]]}
+
+    class FullServer:                                   # the rewrite fails as Neon fails it past its size limit
+        def execute(self, sql, *args):
+            if sql.startswith("VACUUM FULL"):
+                raise RuntimeError("could not extend file because project size limit (512 MB) has been exceeded")
+            return conn.execute(sql, *args)
+
+    with pytest.raises(RuntimeError):
+        db.compact(FullServer(), step)
+    assert _chunk_indexes(conn) == indexes and db.pending_index_defs(conn) == []
+    # An interrupted run leaves what it dropped recorded in the database; the next run, on any machine, rebuilds it.
+    tsv = next(i for i in t["indexes"] if i["name"].endswith("chunks_tsv_idx"))
+    conn.execute("INSERT INTO esg.storage_pending (name, def) VALUES (%s, %s)", (tsv["name"], tsv["def"]))
+    conn.execute(f"DROP INDEX {tsv['name']}")
+    assert db.pending_index_defs(conn) == [(tsv["name"], tsv["def"])]
+    assert db.restore_indexes(conn, db.pending_index_defs(conn)) == []
+    assert _chunk_indexes(conn) == indexes and db.pending_index_defs(conn) == []
+
+
+def test_server_size_and_limit_read_from_the_server(conn):
+    assert db.cluster_mb(conn) >= db.database_mb(conn) > 0
+    assert db.size_limit_mb(conn, 512) == 512                       # plain Postgres has no neon.max_cluster_size
+    names = [t["name"] for t in db.storage_report(conn)]
+    assert "chunks" in names and all({"heap_mb", "toast_mb", "index_mb"} <= set(t) for t in db.storage_report(conn))
+
+
+def _flag(conn, c, r, code, *, metric_id=None, severity="low", evidence=None, version=None, status="open"):
+    cols = "company_id, report_id, metric_id, code, severity, title, evidence, status" + (", rules_version" if version else "")
+    vals = [c, r, metric_id, code, severity, code.lower(), db.Jsonb(evidence or {}), status] + ([version] if version else [])
+    return conn.execute(f"INSERT INTO esg.flags ({cols}) VALUES ({', '.join(['%s'] * len(vals))}) RETURNING id", vals).fetchone()["id"]
+
+
+def _metric(conn, c, r, metric, fy, value, *, page=10, method="table", primary=True, status="extracted"):
+    return conn.execute(
+        """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, method, page, confidence, grounded, is_primary, status)
+           VALUES (%s,%s,%s,%s,%s,'tCO2e',%s,%s,%s,0.9,true,%s,%s) RETURNING id""",
+        (c, r, metric, fy, value, f"{value:,.0f}", method, page, primary, status)).fetchone()["id"]
+
+
+def test_only_checked_signals_about_the_company_are_public(conn):
+    from greenorb_worker.flags import RULES_VERSION, Flag
+    c, r = _report(conn, "Public Flags Co", status="processed", fiscal_year=2025)
+    old_signal = _flag(conn, c, r, "YOY_SWING")                        # raised under the old rules: hidden until re-checked
+    _flag(conn, c, r, "NO_GHG_DATA", severity="medium")                # a note on our reading: never public
+    _flag(conn, c, r, "SCOPE3_NOT_REPORTED")                           # a disclosure fact: never counted as a flag
+    reviewed = _flag(conn, c, r, "RESTATEMENT", status="confirmed")    # a reviewer decided: stays
+    db.insert_flag(conn, c, r, None, Flag("NEUTRALITY_VIA_OFFSETS", "low", "t", "d"))
+    public = {x["code"]: x["rules_version"] for x in conn.execute("SELECT code, rules_version FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()}
+    assert public == {"RESTATEMENT": 1, "NEUTRALITY_VIA_OFFSETS": RULES_VERSION}
+    summary = conn.execute("SELECT open_flags, open_material_flags, confirmed_flags FROM esg.company_summary WHERE company_id = %s", (c,)).fetchone()
+    assert (summary["open_flags"], summary["open_material_flags"], summary["confirmed_flags"]) == (1, 0, 1)
+    assert [f["id"] for f in db.stored_signals(conn, RULES_VERSION) if f["company_id"] == c] == [old_signal]
+    assert reviewed
+
+
+def test_reflag_keeps_real_signals_and_files_the_rest_as_reader_notes(conn):
+    from greenorb_worker.__main__ import cmd_reflag
+    from greenorb_worker.config import Settings
+    from greenorb_worker.flags import RULES_VERSION
+    c, r = _report(conn, "Reflag Co", status="processed", fiscal_year=2025)
+    _metric(conn, c, r, "ghg_scope1", 2024, 45_606)
+    spike = _flag(conn, c, r, "YOY_SWING", metric_id=_metric(conn, c, r, "ghg_scope1", 2025, 92_466), evidence={"from": 45_606, "to": 92_466})
+    _metric(conn, c, r, "ghg_scope2", 2025, 209_007)
+    misread = _flag(conn, c, r, "SCOPE_SUM_MISMATCH", severity="medium", metric_id=_metric(conn, c, r, "ghg_scope12_total", 2025, 2.0))
+    europe = _flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence={"page": 7, "quote": "Europe sets the goal of becoming the first carbon-neutral continent by 2050"})
+    settings = Settings(database_url=URL, worker_id="t")
+    assert cmd_reflag(settings, None, apply=False) == 0
+    assert conn.execute("SELECT count(*) AS n FROM esg.public_flags WHERE company_id = %s", (c,)).fetchone()["n"] == 0      # a dry run
+    assert cmd_reflag(settings, None, apply=True) == 0
+    got = {x["id"]: (x["code"], x["severity"], x["rules_version"]) for x in conn.execute("SELECT * FROM esg.flags WHERE company_id = %s", (c,)).fetchall()}
+    assert got[spike] == ("YOY_SWING", "medium", RULES_VERSION)
+    assert got[misread] == ("READING_CHECK", "info", RULES_VERSION)
+    assert got[europe] == ("CLAIM_UNCONFIRMED", "info", RULES_VERSION)
+    assert [x["code"] for x in conn.execute("SELECT code FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == ["YOY_SWING"]
+    assert [f for f in db.stored_signals(conn, RULES_VERSION) if f["company_id"] == c] == []          # nothing left to check
+
+
+def test_claim_flags_are_replaced_from_the_full_document_but_reviewed_ones_stay(conn):
+    from greenorb_worker.flags import Flag
+    c, r = _report(conn, "Claims Co", status="processed")
+    _flag(conn, c, r, "NET_ZERO_NO_INTERIM", severity="medium")
+    _flag(conn, c, r, "CLAIM_UNCONFIRMED", severity="info")
+    _flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", status="dismissed")
+    _flag(conn, c, r, "YOY_SWING")
+    n = db.replace_claim_flags(conn, {"id": r, "company_id": c}, [Flag("NEUTRALITY_VIA_OFFSETS", "low", "t", "d"), Flag("NET_ZERO_NO_INTERIM", "low", "t", "d")])
+    rows = sorted((x["code"], x["status"]) for x in conn.execute("SELECT code, status FROM esg.flags WHERE report_id = %s", (r,)).fetchall())
+    assert n == 1 and rows == [("NET_ZERO_NO_INTERIM", "open"), ("NEUTRALITY_VIA_OFFSETS", "dismissed"), ("YOY_SWING", "open")]
+
+
+def test_figures_that_disagree_with_the_companys_other_years_leave_public_pages(conn):
+    c, r = _report(conn, "Held Co", status="processed", fiscal_year=2025)
+    ids = {y: _metric(conn, c, r, "ghg_scope1", y, v) for y, v in [(2022, 2_300_000), (2023, 2_260), (2024, 2_350_000), (2025, 2_400_000)]}
+    _metric(conn, c, r, "ghg_scope2", 2025, 1_300_000)
+    total = _metric(conn, c, r, "ghg_scope12_total", 2025, 245_000_000)
+    public = lambda: {x["id"] for x in conn.execute("SELECT id FROM esg.public_metrics WHERE company_id = %s", (c,)).fetchall()}  # noqa: E731
+    dry = db.audit_company(conn, c, apply=False)
+    assert dry["new"] == 2 and ids[2023] in public()
+    res = db.audit_company(conn, c)
+    assert (res["held"], res["new"], res["released"]) == (2, 2, 0)
+    assert ids[2023] not in public() and total not in public() and ids[2024] in public()
+    summary = conn.execute("SELECT scope1, scope12 FROM esg.company_summary WHERE company_id = %s", (c,)).fetchone()
+    assert (summary["scope1"], summary["scope12"]) == (2_400_000, 3_700_000)            # the parts stand in for the held total
+    from greenorb_worker.units import SUSPECT_BELOW
+    assert {x["id"] for x in db.suspect_metrics(conn, SUSPECT_BELOW) if x["company"] == "Held Co"} == {ids[2023], total}
+    # Read again and corrected: the hold is lifted. A verified figure is never held.
+    conn.execute("UPDATE esg.metrics SET value = 2_260_000 WHERE id = %s", (ids[2023],))
+    conn.execute("UPDATE esg.metrics SET status = 'verified' WHERE id = %s", (total,))
+    res = db.audit_company(conn, c)
+    assert res["released"] == 2 and {ids[2023], total} <= public()
+    assert db.audit_company(conn, c)["changes"] == []

@@ -49,7 +49,7 @@ export function reportsRouter({ db, config }) {
       `SELECT r.id, r.title, r.fiscal_year, r.status, r.source_type, r.assurance_level, r.processed_at, r.created_at,
               c.slug AS company_slug, c.name AS company_name,
               (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count,
-              (SELECT count(*) FROM esg.flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags,
+              (SELECT count(*) FROM esg.public_flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags,
               count(*) OVER () AS total
          FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
         WHERE ($1::text IS NULL OR r.status = $1)
@@ -78,16 +78,19 @@ export function reportsRouter({ db, config }) {
     const [metrics, flags, job, products] = await Promise.all([
       db.query(
         `SELECT id, metric, fiscal_year, period_label, value, unit, raw_value, raw_unit, boundary, page, quote,
-                method, confidence, grounded, is_primary, status, notes
+                method, confidence, grounded, is_primary, status, notes, held_reason
            FROM esg.metrics WHERE report_id = $1
           ORDER BY metric, fiscal_year DESC, is_primary DESC, confidence DESC`,
         [id],
       ),
       db.query(
-        `SELECT id, metric_id, code, severity, title, detail, evidence, status, review_note, reviewed_at, created_at
-           FROM esg.flags WHERE report_id = $1
-          ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END, id`,
-        [id],
+        // The public sees signals about the company; a reviewer also sees reader notes and disclosure facts.
+        `SELECT id, metric_id, code, severity, title, detail, evidence, status, review_note, reviewed_at, created_at,
+                esg.flag_audience(code) AS audience
+           FROM esg.flags f WHERE report_id = $1 AND ($2::boolean OR id IN (SELECT id FROM esg.public_flags WHERE report_id = $1))
+          ORDER BY (esg.flag_audience(code) = 'signal') DESC,
+                   CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 ELSE 3 END, id`,
+        [id, reviewer],
       ),
       db.one(
         `SELECT id, status, stage, progress, error, attempts, created_at, finished_at, logs

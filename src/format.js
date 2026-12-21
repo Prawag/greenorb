@@ -13,21 +13,34 @@ export const METRIC_LABELS = {
 };
 
 export const FLAG_LABELS = {
-  NO_GHG_DATA: 'No GHG data',
-  NO_ASSURANCE: 'Not assured',
-  ASSURANCE_NOT_FOUND: 'No assurance found',
-  SCOPE1_MISSING: 'Scope 1 missing',
-  SCOPE3_NOT_REPORTED: 'No Scope 3',
-  SCOPE_SUM_MISMATCH: 'Totals mismatch',
-  YOY_SWING: 'Large swing',
+  // Signals about the company itself: the only ones shown as flags.
+  YOY_SWING: 'Jump over the last year',
+  SCOPE_SUM_MISMATCH: 'Total does not add up',
   RESTATEMENT: 'Restated',
   MARKET_SCOPE2_ZERO: 'Market Scope 2 = 0',
-  NET_ZERO_NO_INTERIM: 'Net zero, no interim',
-  NEUTRALITY_VIA_OFFSETS: 'Neutrality via offsets',
+  SCOPE1_NIL: 'Scope 1 printed as nil',
+  NET_ZERO_NO_INTERIM: 'Net zero, no interim target',
+  NEUTRALITY_VIA_OFFSETS: 'Neutrality through offsets',
+  // Facts about what the report covers.
+  SCOPE3_NOT_REPORTED: 'No Scope 3 total',
+  NO_ASSURANCE: 'Not assured',
+  // Notes on our own reading, for reviewers.
+  NO_GHG_DATA: 'No figures read',
+  ASSURANCE_NOT_FOUND: 'No assurance statement read',
+  SCOPE1_NOT_FOUND: 'Scope 1 not read',
+  SCOPE1_MISSING: 'Scope 1 not read',
+  READING_CHECK: 'Readings to check',
+  CLAIM_UNCONFIRMED: 'Claim not confirmed',
+  FIGURES_IN_CHART: 'Figures in charts',
   UNIT_AMBIGUOUS: 'Ambiguous unit',
+  UNIT_SCALE_SUSPECT: 'Unit or scale to check',
   EXTRACTION_CONFLICT: 'Readings disagree',
   LEGACY_UNVERIFIED: 'Legacy data',
 };
+
+/** The flag types that say something about a company; everything else is a coverage fact or a reader note. */
+export const SIGNAL_CODES = ['YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT', 'MARKET_SCOPE2_ZERO', 'SCOPE1_NIL', 'NET_ZERO_NO_INTERIM', 'NEUTRALITY_VIA_OFFSETS'];
+export const READER_CODES = ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'SCOPE1_NOT_FOUND', 'READING_CHECK', 'CLAIM_UNCONFIRMED', 'FIGURES_IN_CHART', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT', 'EXTRACTION_CONFLICT'];
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
 const full = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
