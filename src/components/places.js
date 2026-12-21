@@ -21,3 +21,20 @@ export function placeStyle(p, layer, maxTotal) {
   const rel = maxTotal ? Math.log10(1 + v) / Math.log10(1 + maxTotal) : 0;
   return { color: C.white, value: `${fmtCompact(v)} ${p.measureUnit || 't'}`, size: 8 + rel * 10 };
 }
+
+// On a phone only this many places carry a label; the rest are dots until tapped, so the labels of a
+// crowded region (Europe, the Gulf) no longer pile on top of each other.
+export const PHONE_LABELS = 6;
+
+/** The places that carry a label on a phone: the largest first, skipping any within 12° of one already
+ *  labelled (London and Zurich, Delhi and Mumbai at that zoom), up to PHONE_LABELS. */
+export function phoneLabels(places, sizeOf) {
+  const out = [];
+  for (const p of [...places].sort((a, b) => sizeOf(b) - sizeOf(a))) {
+    if (out.length >= PHONE_LABELS) break;
+    if (out.some((q) => Math.hypot(q.lat - p.lat, (q.lng - p.lng) * Math.cos((p.lat * Math.PI) / 180)) < 12)) continue;
+    out.push(p);
+  }
+  return new Set(out.map((p) => p.key));
+}
+
