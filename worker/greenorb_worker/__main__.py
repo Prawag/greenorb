@@ -267,6 +267,43 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
     return 0
 
 
+def cmd_xbrl(settings: Settings, paths: list[str], apply: bool) -> int:
+    """Read BRSR filings' XBRL data files (files, or folders of .xml files) and, with --apply, store their figures.
+    A dry run by default. Files are read from disk only: this command fetches nothing."""
+    from .xbrl import parse
+
+    files: list[Path] = []
+    for p in paths:
+        q = Path(p)
+        files += sorted(q.rglob("*.xml")) if q.is_dir() else [q]
+    conn = _connect(settings) if apply else None
+    read = stored = 0
+    for path in files:
+        try:
+            data = path.read_bytes()
+            filing = parse(data)
+        except Exception as exc:     # one bad file must not stop the rest
+            print(f"{path.name}: not a readable XBRL file ({str(exc).splitlines()[0][:120]})")
+            continue
+        if not filing.company or not filing.candidates:
+            print(f"{path.name}: no company name or no figures GreenOrb reads")
+            continue
+        read += 1
+        print(f"{path.name}: {filing.company} (CIN {filing.cin or '-'}, ISIN {filing.isin or '-'}), FY{filing.fiscal_year}, {filing.boundary or 'boundary not stated'}")
+        for c in sorted(filing.candidates, key=lambda c: (c.metric, -c.fiscal_year)):
+            print(f"    {c.metric:22} FY{c.fiscal_year}  {c.value:>16,.2f} {c.unit}")
+        for s in filing.skipped:
+            print(f"    skipped: {s}")
+        if conn is not None:
+            res = db.save_filing(conn, filing, source=f"xbrl:{_file_sha256(path)}")
+            stored += res["figures"]
+            print(f"    stored {res['figures']} figures as report #{res['report_id']}{' (new)' if res['created'] else ''}")
+    print(f"\n{read} filing(s) read" + (f", {stored} figures stored." if apply else ". Nothing was changed: add --apply to store them."))
+    if conn is not None:
+        conn.close()
+    return 0
+
+
 def cmd_geocode(settings: Settings, apply: bool) -> int:
     """Place companies that sit at their country using the office address in page text already stored.
     A dry run by default; no PDF, no LLM and no network are needed."""
@@ -964,6 +1001,9 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--snapshot-bytes", type=int, default=None, help="snapshots to keep per report (default: SNAPSHOT_BYTES)")
     gc = sub.add_parser("geocode", help="place companies at the city their filing states, from stored page text (dry run)")
     gc.add_argument("--apply", action="store_true", help="save the places found")
+    xb = sub.add_parser("xbrl", help="read BRSR filings' XBRL data files from disk (dry run; --apply stores the figures)")
+    xb.add_argument("paths", nargs="+", help="XBRL files, or folders of .xml files")
+    xb.add_argument("--apply", action="store_true", help="store the figures")
     rf = sub.add_parser("reflag", help="re-check stored signals against the current rules (dry run; no LLM)")
     rf.add_argument("folder", nargs="?", default=None, help="folder of PDFs: also recompute claim signals from each report's full text")
     rf.add_argument("--apply", action="store_true", help="save the decisions")
@@ -1011,6 +1051,8 @@ def main(argv: list[str] | None = None) -> int:
                            args.snapshot_bytes if args.snapshot_bytes is not None else settings.snapshot_bytes)
     if args.cmd == "geocode":
         return cmd_geocode(settings, args.apply)
+    if args.cmd == "xbrl":
+        return cmd_xbrl(settings, args.paths, args.apply)
     if args.cmd == "reflag":
         return cmd_reflag(settings, args.folder, args.apply)
     if args.cmd == "audit":

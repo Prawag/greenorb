@@ -82,4 +82,5 @@ export const METHOD_LABELS = {
   'table+llm': 'Table + LLM agree',
   manual: 'Manual',
   legacy: 'Legacy import',
+  xbrl: 'Filed data (XBRL)',
 };

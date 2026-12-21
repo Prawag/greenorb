@@ -853,6 +853,52 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
     return out
 
 
+def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:
+    """Store the figures of a filing's XBRL data file (xbrl.parse) as their own report and make them the company's
+    primary figures (migration 020 ranks them above PDF readings). Read again, a filing replaces its own figures;
+    a reviewer's verified figures stay. Returns {"company_id", "report_id", "figures", "created"}."""
+    if not has_constraint_value(conn, "metrics_method_check", "xbrl"):
+        raise RuntimeError("The API has not applied migration 020 yet; filed data cannot be stored.")
+    company = None
+    if filing.isin:
+        company = conn.execute("SELECT * FROM esg.companies WHERE isin = %s ORDER BY id LIMIT 1", (filing.isin,)).fetchone()
+    company = company or resolve_company(conn, filing.company)
+    if filing.isin and not company.get("isin"):
+        conn.execute("UPDATE esg.companies SET isin = %s WHERE id = %s", (filing.isin, company["id"]))
+    known = {r["key"] for r in conn.execute("SELECT key FROM esg.metric_defs").fetchall()}
+    with conn.transaction():
+        report = conn.execute("SELECT id FROM esg.reports WHERE source_type = 'filing' AND source_url = %s", (source,)).fetchone()
+        created = report is None
+        if created:
+            report = conn.execute(
+                """INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year, title, processed_at)
+                   VALUES (%s, 'filing', %s, 'processed', %s, %s, now()) RETURNING id""",
+                (company["id"], source, filing.fiscal_year, f"BRSR filing FY{filing.fiscal_year} (filed data)")).fetchone()
+        else:
+            conn.execute("UPDATE esg.reports SET company_id = %s, fiscal_year = %s, processed_at = now() WHERE id = %s",
+                         (company["id"], filing.fiscal_year, report["id"]))
+        conn.execute("DELETE FROM esg.metrics WHERE report_id = %s AND method = 'xbrl' AND status <> 'verified'", (report["id"],))
+        n = 0
+        for c in filing.candidates:
+            if c.metric not in known:
+                continue
+            conn.execute(
+                """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, raw_value, raw_unit, boundary,
+                                            page, quote, method, confidence, grounded, status, notes)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,'xbrl',%s,true,'extracted',%s)""",
+                (company["id"], report["id"], c.metric, c.fiscal_year, c.value, c.unit, c.raw_value, c.raw_unit, c.boundary,
+                 c.quote, c.confidence, " ".join(c.notes) or None))
+            n += 1
+        conn.execute("SELECT esg.recompute_primary(%s)", (company["id"],))
+    audit_company(conn, company["id"])
+    return {"company_id": company["id"], "report_id": report["id"], "figures": n, "created": created}
+
+
+def has_constraint_value(conn: psycopg.Connection, name: str, value: str) -> bool:
+    row = conn.execute("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = %s", (name,)).fetchone()
+    return bool(row and f"'{value}'" in row["d"])
+
+
 def requeue_report(conn: psycopg.Connection, report_id: int, company_id: int, reason: str) -> bool:
     """Queue a report the worker can fetch by itself, unless it is already waiting."""
     with conn.transaction():

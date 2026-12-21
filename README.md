@@ -135,7 +135,13 @@ python -m greenorb_worker audit                       # figures that disagree wi
 python -m greenorb_worker reflag                      # re-check stored signals against the current rules (dry run; --apply saves)
 python -m greenorb_worker reflag ../Backend/downloaded_reports --apply   # also recompute claim signals from each PDF's full text
 python -m greenorb_worker storage                     # what takes space, and the compaction plan (dry run; --apply trims and compacts)
+python -m greenorb_worker xbrl ./filings               # read BRSR filings' XBRL data files from disk (dry run; --apply stores the figures)
 ```
+
+**Filed data (XBRL).** A BRSR filed with an Indian exchange comes with an XBRL file that carries each figure as
+a tagged value with its unit and period. `xbrl` reads those files from disk (it fetches nothing) and stores the
+figures with method `xbrl`, which rank above any reading of a PDF (migration 020). In SEBI's taxonomy "MtCO2e"
+means metric tonnes; a Scope 3 of 0 means the field was left empty. See `worker/greenorb_worker/xbrl.py`.
 
 **What counts as a flag.** Three different things are kept apart (`worker/greenorb_worker/flags.py`,
 `esg.flag_audience`, `esg.public_flags`):

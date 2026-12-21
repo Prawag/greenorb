@@ -436,3 +436,23 @@ def test_history_holds_only_earlier_reports(conn):
     _metric(conn, c, late, "waste_generated", 2025, 9_000)
     assert db.history(conn, c, late)[("waste_generated", 2024)]["value"] == 13_000      # the later report sees the earlier
     assert db.history(conn, c, early) == {}                                             # and not the other way round
+
+
+def test_filed_figures_become_the_companys_primary_figures(conn):
+    from pathlib import Path
+    from greenorb_worker.xbrl import parse
+    filing = parse((Path(__file__).parent / "xbrl" / "cyient-dlm-brsr-fy2026.xml").read_bytes())
+    c, pdf = _report(conn, "Cyient DLM Limited", status="processed", fiscal_year=2026)
+    misread = _metric(conn, c, pdf, "ghg_scope1", 2026, 114_000_000)          # the PDF's "MtCO2e" read as megatonnes
+    res = db.save_filing(conn, filing, source="xbrl:test")
+    assert res["company_id"] == c and res["figures"] == 17 and res["created"]
+    primary = conn.execute("SELECT value, method FROM esg.metrics WHERE company_id = %s AND metric = 'ghg_scope1' AND fiscal_year = 2026 AND is_primary",
+                           (c,)).fetchone()
+    assert (primary["value"], primary["method"]) == (114, "xbrl")
+    assert conn.execute("SELECT isin FROM esg.companies WHERE id = %s", (c,)).fetchone()["isin"] == "INE055S01018"
+    assert misread in {r["id"] for r in conn.execute("SELECT id FROM esg.metrics WHERE held_reason IS NOT NULL").fetchall()}
+    again = db.save_filing(conn, filing, source="xbrl:test")                  # read again: replaced, not doubled
+    assert not again["created"] and again["report_id"] == res["report_id"]
+    assert conn.execute("SELECT count(*) AS n FROM esg.metrics WHERE report_id = %s", (res["report_id"],)).fetchone()["n"] == 17
+    public = conn.execute("SELECT value FROM esg.public_metrics WHERE company_id = %s AND metric = 'energy_total' AND fiscal_year = 2026", (c,)).fetchone()
+    assert round(public["value"], 3) == 6101.389
