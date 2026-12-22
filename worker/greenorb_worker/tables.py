@@ -13,10 +13,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .metrics import METRICS, match_intensity, match_metric
+from .metrics import METRICS, match_intensity, match_metric, not_a_figure, reads_as_sentence
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
-from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, plausible_for, ratio_unit, scale_label
+from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, plausible, plausible_for, ratio_unit, scale_label
 from .units import TOTAL_MIN, credible_total
 
 
@@ -477,8 +477,11 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 continue
         if not intensity and _other_measure(f"{' '.join(c.text for c in units)} {label_text}", family):
             continue  # "Scope 2 from energy used | million kWh": the row is the electricity, not the emissions
+        printed = [c for c in values if parse_number(c.text, locale) is not None]
+        if not intensity and printed and reads_as_sentence(label_text, printed[0].text):
+            continue  # running text beside a number: the prose reader decides what it says
         for text in ([] if intensity else [" ".join(c.text for c in units), label_text, below]):
-            if text and (u := match_unit(text, family)):
+            if text and (u := match_row_unit(text, family)):
                 unit, unit_src = u, text
                 break
         if unit is None:
@@ -494,6 +497,8 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                     break
         if unit is None and carried and not intensity and (u := match_unit(prev.caption, family)):
             unit, unit_src = u, prev.caption
+        if not intensity and printed and not_a_figure(label_text, printed[0].text, len(printed), unit is not None, metric):
+            continue
         notes: list[str] = []
         conf = 0.82
         if carried:

@@ -11,10 +11,14 @@ The checks, all on public figures only (company_checks runs them in this order):
   label          A table row whose label, read with today's rules, is not this metric ("Total energy delivered",
                  "Total waste directed to disposal", "Hydrofluorocarbons (Scope 1)", "Scope 1 + 2" kept as Scope 1).
   floor, ceiling A total of zero, energy under 100 MWh, emissions or energy above what any company reports.
-  number         A footnote digit read as decimals ("136,0162" is 136,016 with footnote 2).
+                 Also a row for one source or place ("Scope 1 Fugitive Emissions", "Scope 1 UK"), running text beside
+                 a number, a page number in a GRI index, and "Scope 1 and | 2" cut off at the 2.
+  number         A footnote digit read as decimals ("136,0162" is 136,016 with footnote 2); a bare year ("2008") in a
+                 report that prints thousands with a comma; "19.589" in a row of "38,834 34,332".
   scale          A model-read figure whose unit names a scale ("Thousand MT") that the stored value may lack, where
                  the printed number can be read two ways. Where it can be read one way only, the value is
                  corrected instead (value_fix), and the correction is kept only if the result passes every check.
+                 Rows counted in ten thousands ("10,000 tonnes", 万) are corrected the same way for every method.
   same_year      The same number kept under two different metrics in one year.
   repeat         The same number kept for two different years of one metric: one of the years is a misreading.
   energy         Scope 2 above 1.5 t per MWh of all the energy used. No grid is that dirty, so one of the two is
@@ -41,9 +45,9 @@ import re
 from dataclasses import dataclass
 from statistics import median
 
-from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric
+from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric, not_a_figure, reads_as_sentence
 from .numbers import parse_number
-from .units import BOUNDS, credible_total, plausible_for, total_factor
+from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
 
 FACTOR = 8.0                 # figures of one company and metric within this factor of each other agree
 PAIR_FACTOR, PAIR_FLOOR = 50.0, 10_000.0    # two lone years this far apart, at this size, cannot both be right
@@ -142,6 +146,10 @@ def total_holds(totals: list[Point], scope1: dict[int, float], scope2: dict[int,
         if s1 and t.value < 0.98 * s1:
             out[t.id] = f"Smaller than this year's Scope 1 ({s1:,.0f}), which is part of it."
             continue
+        # Location- and market-based Scope 2 differ, so a total under one of them can be right; under half of all is not.
+        if options and t.value < 0.5 * min(options):
+            out[t.id] = f"Less than half of this year's Scope 2 alone ({min(options):,.0f})."
+            continue
         if not s1 or not options:
             continue
         ratios = [t.value / (s1 + s2) for s2 in options if s1 + s2 > 0]
@@ -195,7 +203,9 @@ def _unscaled(row: dict) -> tuple[float, bool] | None:
     factor = total_factor(row.get("raw_unit"), _family(metric))
     if not factor or not raw:
         return None
-    either = bool(_EITHER.match(raw))
+    counted = counted_in(row.get("raw_unit"))
+    either = bool(_EITHER.match(raw)) and not counted       # reports that count in 万 print thousands with a comma
+    scales = (10.0, *_SCALES) if counted else _SCALES
     for style in (("us", "eu") if either else (number_style(raw) or "us",)):
         n = parse_number(raw, style)
         if not n:
@@ -203,10 +213,34 @@ def _unscaled(row: dict) -> tuple[float, bool] | None:
         right = n * factor
         if abs(float(value) - right) <= 0.01 * right:
             return None if not either else next(
-                ((r, False) for r in [parse_number(raw, "us") * factor] if any(abs(float(value) * s - r) <= 0.01 * r for s in _SCALES)), None)
-        if any(abs(float(value) * s - right) <= 0.01 * right for s in _SCALES):
+                ((r, False) for r in [parse_number(raw, "us") * factor] if any(abs(float(value) * s - r) <= 0.01 * r for s in scales)), None)
+        if any(abs(float(value) * s - right) <= 0.01 * right for s in scales):
             return right, not either
     return None
+
+
+def _counted(row: dict) -> tuple[float | None, str] | None:
+    """(right value or None, how it is counted) for a table row that says it counts in ten thousands or hundred
+    millions, where the stored value does not say so. None as the value: the row's unit cannot be told exactly."""
+    quote, value = row.get("quote") or "", row.get("value")
+    if row.get("method") not in ("table", "table+llm") or row.get("verified") or not value or " | " not in quote \
+            or _family(row["metric"]) not in ("ghg", "energy", "water", "waste"):
+        return None
+    parts = quote.split(" | ")
+    label, cell = parts[0], " ".join(parts[1:-1])
+    name = counted_in(cell) or counted_in(label)
+    n = parse_number(row.get("raw_value"), "us")
+    if not name or not n:
+        return None
+    text = cell if counted_in(cell) else label
+    u = match_row_unit(text, _family(row["metric"])) or match_row_unit(label, _family(row["metric"]))
+    if u is None or u.label == "Mt (megatonnes)":
+        return None, name
+    right = n * u.factor * (1.0 if u.label in SCALED_LABELS else scale_label(text)[0])
+    if abs(float(value) - right) <= 0.01 * right:
+        return None
+    steps = [right * 10.0**k for k in range(-8, 9)]
+    return (right, name) if any(abs(float(value) - x) <= 0.005 * x for x in steps) else (None, name)
 
 
 def value_fix(row: dict) -> tuple[float, str] | None:
@@ -215,11 +249,17 @@ def value_fix(row: dict) -> tuple[float, str] | None:
     "537.85" with the unit "million GJ" was stored as 537.85 GJ; it is 537.85 million. The correction is made only
     when the stored value is exactly the printed number without the named scale, and the printed number can be
     read one way only. "45,611" can be forty-five thousand or 45.611, so such a figure is held instead (scale_hold)."""
+    metric = row["metric"]
+    lo, hi = BOUNDS.get(METRICS[metric].unit, (0.0, float("inf"))) if metric in METRICS else (0.0, float("inf"))
+    if (counted := _counted(row)):
+        right = counted[0]
+        if right is None or not (lo <= right <= hi and plausible_for(metric, right)):
+            return None
+        return round(right, 4), f"Corrected from {float(row['value']):,.6g}: the row is counted in {counted[1]}s, and that had not been applied."
     found = _unscaled(row)
     if not found or not found[1]:
         return None
-    right, metric = found[0], row["metric"]
-    lo, hi = BOUNDS.get(METRICS[metric].unit, (0.0, float("inf")))
+    right = found[0]
     if not (lo <= right <= hi and plausible_for(metric, right)):
         return None
     return round(right, 4), (f"Corrected from {float(row['value']):,.4g}: the unit printed beside it is "
@@ -229,6 +269,8 @@ def value_fix(row: dict) -> tuple[float, str] | None:
 def scale_hold(row: dict) -> str | None:
     """Why a model-read figure is held for its scale: the unit names one, the stored value may lack it, and the
     printed number does not say which reading is right."""
+    if (counted := _counted(row)):
+        return f"The row is counted in {counted[1]}s, and the stored value does not follow from that."
     found = _unscaled(row)
     if not found or found[1]:
         return None
@@ -247,6 +289,13 @@ def label_hold(row: dict) -> str | None:
     label = quote.split(" | ")[0].strip()
     if not label or (metric == "waste_generated" and _BRSR_WASTE_TOTAL.search(label)):
         return None
+    if "raw_value" in row:
+        raw = row.get("raw_value")
+        if reads_as_sentence(label, raw):
+            return f"Read from running text (\"{label[:70]}\"), not from a row of a table."
+        count = len([t for t in quote.split(" | ")[-1].split() if parse_number(t, "us") is not None])
+        if (why := not_a_figure(label, raw, count, bool(row.get("raw_unit")), metric)):
+            return f"Not a figure of this metric: {why}."
     now = match_metric(label)
     if now == metric or (now and now.startswith("ghg_scope2") and metric.startswith("ghg_scope2")):
         return None
@@ -255,7 +304,29 @@ def label_hold(row: dict) -> str | None:
     return f"The row is labelled \"{label[:70]}\", which reads as {METRICS[now].label.lower()}."
 
 
-def row_hold(row: dict) -> tuple[str, str] | None:
+_BARE_YEAR = re.compile(r"^(?:19[89]\d|20[0-4]\d)$")
+_SEPARATED = re.compile(r"\d,\d{3}\b")
+
+
+def number_hold(row: dict, separated: bool) -> str | None:
+    """Why the printed number cannot be the figure as it was read. `separated`: this report prints thousands with a comma."""
+    raw, value = str(row.get("raw_value") or "").strip(), row["value"]
+    if _family(row["metric"]) not in ("ghg", "energy", "water", "waste"):
+        return None
+    if _GLUED.match(raw) and value < 1000:
+        return f"Printed as {raw}: a number in the thousands with a footnote mark, read as a decimal."
+    if separated and _BARE_YEAR.match(raw):
+        return f"\"{raw}\" is a year: this report prints its thousands with a comma."
+    if re.match(r"^\d{1,3}\s\d{3},\d{3}$", raw):
+        return f"Printed as {raw}: the digits are grouped in two ways, so the size is not certain."
+    if re.match(r"^\d{1,3}\.\d{3}$", raw) and row.get("method") in ("table", "table+llm"):
+        row_values = (row.get("quote") or "").split(" | ")[-1].split()
+        if any(re.match(r"^\d{1,3}(?:,\d{3})+$", t) for t in row_values):
+            return f"Printed as {raw} in a row of numbers like {next(t for t in row_values if ',' in t)}: probably {raw.replace('.', ',')}."
+    return None
+
+
+def row_hold(row: dict, separated: bool = False) -> tuple[str, str] | None:
     """(rule, reason) for a figure that is wrong on its own, whatever the company's other figures say."""
     metric, value = row["metric"], row["value"]
     if (why := label_hold(row)):
@@ -268,8 +339,8 @@ def row_hold(row: dict) -> tuple[str, str] | None:
         return "floor", f"{value:,.4g} {METRICS[metric].unit} is less than one household uses in a year; a scale or the unit was lost."
     if metric in WORLD_CEILING and value > WORLD_CEILING[metric]:
         return "ceiling", f"{value:,.0f} {METRICS[metric].unit} is more than any company reports; probably another unit or another row."
-    if _GLUED.match(str(row.get("raw_value") or "").strip()) and value < 1000 and _family(metric) in ("ghg", "energy", "water", "waste"):
-        return "number", f"Printed as {row['raw_value']}: a number in the thousands with a footnote mark, read as a decimal."
+    if (why := number_hold(row, separated)):
+        return "number", why
     return None
 
 
@@ -336,8 +407,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     if name and _NOT_A_COMPANY.match(name):
         for r in live():
             hold(r["id"], "company", f"Filed under \"{name[:40]}\", which is a file name, not a company.")
+    separated = {r.get("report_id") for r in rows if _SEPARATED.search(str(r.get("raw_value") or ""))}
     for r in live():
-        if (hit := row_hold(r)):
+        if (hit := row_hold(r, r.get("report_id") in separated)):
             hold(r["id"], *hit)
 
     def points(metric: str) -> list[Point]:

@@ -269,9 +269,9 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
     for cid, mid, reason in res["changes"]:
         rule = res["rule_of"].get(mid, "released")
         shown[rule] = shown.get(rule, 0) + 1
-        if shown[rule] <= (8 if apply or rule != "released" else 80):
+        if shown[rule] <= (8 if apply or rule in ("series", "repeat", "floor") else 120):
             print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} {f'HOLD ({rule}): ' + reason if reason else 'released'}")
-    more = sum(max(0, n - (8 if apply or rule != "released" else 80)) for rule, n in shown.items())
+    more = sum(max(0, n - (8 if apply or rule in ("series", "repeat", "floor") else 120)) for rule, n in shown.items())
     if more:
         print(f"  ... and {more} more.")
     if not apply:

@@ -753,7 +753,7 @@ def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
         return []
     return conn.execute(
         """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company,
-                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method, m.quote,
+                  f.rules_version, r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method, m.quote, m.raw_value, m.raw_unit,
                   (m.held_reason IS NOT NULL AND m.status <> 'verified') AS held,
                   r.fiscal_year AS report_fy, pr.fiscal_year AS previous_fy, pr.id AS previous_id
              FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
@@ -770,7 +770,7 @@ def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
 def report_figures(conn: psycopg.Connection, report_id: int) -> dict[tuple[str, int], dict]:
     """A report's primary figures by (metric, year)."""
     rows = conn.execute(
-        """SELECT DISTINCT ON (metric, fiscal_year) metric, fiscal_year, value, page, method, quote,
+        """SELECT DISTINCT ON (metric, fiscal_year) metric, fiscal_year, value, page, method, quote, raw_value, raw_unit,
                   (held_reason IS NOT NULL AND status <> 'verified') AS held FROM esg.metrics
             WHERE report_id = %s AND status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL
             ORDER BY metric, fiscal_year, is_primary DESC, confidence DESC, id DESC""",
@@ -871,11 +871,13 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
             out["changes"].append((cid, r["id"], want))
     if apply and (out["changes"] or out["fixes"]):
         with conn.transaction():
-            for _, mid, _old, new in out["fixes"]:
-                conn.execute("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'",
-                             (new, notes[mid], mid))
-            for _, mid, reason in out["changes"]:
-                conn.execute("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", (reason, mid))
+            # Sent as batches: one round trip per figure took eight minutes for 1,700 changes on 22 Dec.
+            with conn.cursor() as cur:
+                if out["fixes"]:
+                    cur.executemany("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'",
+                                    [(new, notes[mid], mid) for _, mid, _old, new in out["fixes"]])
+                if out["changes"]:
+                    cur.executemany("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", [(reason, mid) for _, mid, reason in out["changes"]])
     return out
 
 

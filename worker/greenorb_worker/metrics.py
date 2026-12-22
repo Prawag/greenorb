@@ -81,14 +81,93 @@ _RENEWABLE_PCT = re.compile(
 _WATER_WITHDRAWAL = re.compile(r"total\s+(?:volume\s+of\s+)?water\s+withdrawa?l|water\s+withdrawa?l\s*\(?\s*total|total\s+water\s+withdrawn|water\s+withdrawn\s*\(\s*total", re.I)
 _WATER_CONSUMPTION = re.compile(r"total\s+(?:volume\s+of\s+)?water\s+consumption|water\s+consumption\s*\(?\s*total|total\s+water\s+consumed", re.I)
 _WATER_EXCL = re.compile(r"\bsurface\b|\bground\s*water\b|third[- ]party|\bseawater\b|desalinated|\bothers?\b\s*\(", re.I)
-_WASTE_TOTAL = re.compile(r"total\s+waste\s+generated|waste\s+generated\s*\(?\s*total|total\s+(?:amount\s+of\s+)?waste\b(?!\s+(?:recovered|disposed|recycled|diverted|water))", re.I)
+_WASTE_TOTAL = re.compile(r"total\s+waste\s+generated|waste\s+generated\s*\(?\s*total|total\s+(?:amount\s+of\s+)?waste\b(?!\s+(?:recovered|disposed|recycled|diverted|water|gas|gases|heat))", re.I)
 # What happened to the waste, not how much there was.
 _WASTE_FATE = re.compile(r"divert|dispos|recycl|recover|reus|landfill|incinerat|directed\s+to|sent\s+to|treated", re.I)
 _BRSR_WASTE_TOTAL = re.compile(r"^\s*total\s*\(\s*a\s*\+\s*b\s*\+\s*c", re.I)
 
 
+# ── Rows that are part of the total, not the total ───────────────────────────────────────────────
+# One place or one business of the company. Case matters: "US" is a region, "us" is not.
+_ONE_PLACE = re.compile(r"\b(?:UK|USA|US|EMEA|APAC|Asia[- ]Pacific|North America|Latin America|South America|Europe)\b(?!\s+(?:gallons?|GAAP|EPA|dollars?|SEC))")
+_ONE_BUSINESS = re.compile(r"same[- ]store|\bhead\s+office|\boffice\s+(?:energy|vehicles?|buildings?)|\brefiner(?:y|ies)\b|\bby\s+(?:segment|division|region|country)\b|business\s+(?:unit|division)", re.I)
+_NOT_ALL = re.compile(
+    r"^\W*proportion\s+of|\bnot\s+(?:included\s+in\s+)?\(?scope|"
+    r"\b(?:without|excluding|excl\.?)\s+(?:the\s+)?(?:uk\b|fugitives?|renewable|electricity|power\b)|\bsale\s+of\s+(?:energy|power|electricity)", re.I)
+_SOURCES = [re.compile(x, re.I) for x in (
+    r"\bstationary\b", r"\bmobile\s+(?:combustion|sources?)", r"\bfugitive", r"\brefrigerants?\b", r"\b(?:vehicles?|fleet)\b",
+    r"\bnatural\s+gas\b", r"\bdiesel\b", r"\b(?:petrol|gasoline)\b", r"\bcoal\b", r"\bdistrict\s+(?:heat|cool)", r"\bsteam\b",
+    r"\bprocess\s+emissions?\b", r"\bflaring\b", r"\bvent(?:ing|ed)\b", r"\belectricity\b")]
+_ELECTRICITY = len(_SOURCES) - 1
+
+
+def is_part(label: str, metric: str) -> bool:
+    """The row is one source, place or business of the company ("Scope 1 Fugitive Emissions", "Scope 1 UK"), so its
+    figure is smaller than the company's. A label naming several sources lists what the total covers."""
+    if METRICS[metric].family not in ("ghg", "energy"):
+        return False
+    t = re.sub(r"\s+", " ", label)
+    plain = re.sub(r"\([^()]*\)", " ", t)
+    if _NOT_ALL.search(t) or _ONE_BUSINESS.search(plain) or _ONE_PLACE.search(plain):
+        return True
+    if metric == "ghg_scope3":
+        up, down = re.search(r"\bupstream(?![a-z])", t, re.I), re.search(r"\bdownstream(?![a-z])", t, re.I)
+        return bool(up) != bool(down)
+    if re.search(r"\bfinanced\b|(?:up|down)stream\s+transport", t, re.I):
+        return True
+    named = {i for i, pat in enumerate(_SOURCES) if pat.search(re.sub(r"\b(?:includ\w+|incl\.?)\b.*", " ", plain, flags=re.I))}
+    if metric.startswith("ghg_scope2") and _ELECTRICITY in named:
+        return False                  # Scope 2 is bought electricity: naming it is naming the total
+    return len(named) == 1 and not (metric == "energy_total" and named == {_ELECTRICITY})
+
+
+_FINITE_VERB = re.compile(
+    r"\b(?:are|is|was|were|has|have|had|will|can|could|should|include|includes|expects?|aims?|reached|confirmed|focus(?:es)?|"
+    r"continues?|requires?|reflects?|covers?|represents?|comprises?|we|marks|rose|fell)\b", re.I)
+_FORM_LABEL = re.compile(r"break\s*-?\s*up|if\s+available|please\s+(?:specify|provide)|\bparameter\b|\(y\s*/\s*n\)|independent\s+(?:assessment|assurance|evaluation)", re.I)
+_ENDS_AT_FIGURE = re.compile(r"(?:\b(?:was|were|is|are|of|at|to|reached|totall?ed)|[:=])\s*$", re.I)
+
+
+def reads_as_sentence(label: str, raw: str | None = None) -> bool:
+    """The "label" is running text that happened to sit beside a number, not a row of a table. Figures in sentences
+    are the prose reader's job, which checks what the number belongs to. A sentence that ends right at a figure of
+    four digits or more ("Our total energy consumption was | 815,158") is the exception."""
+    plain = re.sub(r"\([^()]*\)", " ", re.sub(r"\s+", " ", label)).strip()
+    if len(plain.split()) < 8 or _FORM_LABEL.search(label) or not _FINITE_VERB.search(plain):
+        return False
+    return not (_ENDS_AT_FIGURE.search(plain) and len(re.sub(r"\D", "", str(raw or ""))) >= 4)
+
+
+_GRI_CODE = re.compile(r"\b30[2-6]\s*[-–]\s*\d")
+_CUT_OFF = re.compile(r"(?:\band|&|\+|,|/)\s*$", re.I)
+_ENERGY_WORDS = re.compile(r"\benergy\s+(?:consum|use\b|usage)|\bfuel\s+consum", re.I)
+_EMISSION_WORDS = re.compile(r"emission|co2|\bghg|carbon|greenhouse", re.I)
+
+
+def not_a_figure(label: str, raw: str | None, count: int, unit_stated: bool, metric: str) -> str | None:
+    """Why the number beside a matching label is not that metric's figure, or None.
+
+    `count` is how many numbers the row prints and `unit_stated` whether its unit is printed near it."""
+    digits = re.sub(r"[^\d.,]", "", str(raw or ""))
+    small = bool(re.fullmatch(r"\d{1,3}", digits))
+    if small and _GRI_CODE.search(label) and (count == 1 or not unit_stated):
+        return "a page number in a GRI index"
+    if re.fullmatch(r"[1-9]", digits) and _CUT_OFF.search(label):
+        return "the next word of a label that was cut off (\"Scope 1 and 2\")"
+    if metric == "ghg_scope1" and re.search(r"scope\s*(?:1|i)\s*(?:\band|&|\+|,|/)\s*$", label, re.I):
+        return "the row is \"Scope 1 and ...\", cut off: more than Scope 1"
+    if METRICS[metric].family == "ghg" and not unit_stated and _ENERGY_WORDS.search(label) and not _EMISSION_WORDS.search(label):
+        return "the row is energy use, not emissions"
+    return None
+
+
 def match_metric(label: str, page_context: str = "") -> str | None:
     """Map a row label (possibly spanning wrapped lines) to a metric key, or None."""
+    metric = _match(label, page_context)
+    return None if metric and is_part(label, metric) else metric
+
+
+def _match(label: str, page_context: str = "") -> str | None:
     t = re.sub(r"\s+", " ", label).strip()
     if not t or len(t) > 400:
         return None
@@ -114,7 +193,7 @@ def match_metric(label: str, page_context: str = "") -> str | None:
         if _MARKET.search(t):
             return "ghg_scope2_market"
         return "ghg_scope2"
-    if _S3.search(t) and not _SCOPE3_CATEGORY.search(t):
+    if _S3.search(t) and not _SCOPE3_CATEGORY.search(t) and not re.search(r"\+\s*scope\s*3", t, re.I):
         return "ghg_scope3"
     if _RENEWABLE_PCT.search(t):
         return "energy_renewable_pct"
