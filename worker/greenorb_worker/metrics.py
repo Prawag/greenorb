@@ -115,6 +115,8 @@ def is_part(label: str, metric: str) -> bool:
         return bool(up) != bool(down)
     if re.search(r"\bfinanced\b|(?:up|down)stream\s+transport", t, re.I):
         return True
+    if metric.startswith("ghg") and re.search(r"\bwater\s+(?:intake|withdrawal|consumption)|\bwaste\s+generat", t, re.I):
+        return True                   # the heading of several charts side by side: whose number it is cannot be told
     named = {i for i, pat in enumerate(_SOURCES) if pat.search(re.sub(r"\b(?:includ\w+|incl\.?)\b.*", " ", plain, flags=re.I))}
     if metric.startswith("ghg_scope2") and _ELECTRICITY in named:
         return False                  # Scope 2 is bought electricity: naming it is naming the total

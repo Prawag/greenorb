@@ -319,6 +319,15 @@ def test_a_row_that_prints_its_scale_outranks_rows_that_do_not():
     assert held(small) == set()                          # another metric's scale says nothing about this one
 
 
+def test_a_parents_report_filed_under_its_indian_subsidiary():
+    rows = [fig("energy_total", 2019, 4_115_596, raw_unit="MMBtu", report_id=7), fig("ghg_scope1", 2019, 369_000, report_id=7),
+            fig("ghg_scope1", 2024, 9_800, report_id=8)]
+    found = company_checks([dict(r) for r in rows], country="India")
+    assert {i for i, (rule, _) in found.items() if rule == "company"} == {rows[0]["id"], rows[1]["id"]}
+    assert "company" not in {rule for rule, _ in company_checks([dict(r) for r in rows], country="United States").values()}
+    assert match_metric("Scope 1 and Scope 2 Carbon Emissions Water Intake Waste Generation (1,000 MT) (1,000 CM) (MT)") is None
+
+
 def test_a_fall_that_is_undone_the_next_year():
     cgn = [fig("ghg_scope2", 2022, 300_000), fig("ghg_scope2", 2023, 21), fig("ghg_scope2", 2024, 200_000)]
     assert held(cgn) == {cgn[1]["id"]}

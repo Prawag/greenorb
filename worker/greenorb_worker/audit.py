@@ -32,6 +32,8 @@ The checks, all on public figures only (company_checks runs them in this order):
                  company's level. A figure 8 times or more away from it is held. When two groups of years
                  disagree and neither is larger, every figure of the series is held: showing either could
                  be showing the wrong one.
+  company        A file name filed as a company, or a report in US units (MMBtu, gallons) filed under an Indian company:
+                 the parent's global report, whose figures are not the subsidiary's.
   total_vs_parts A Scope 1 + 2 total smaller than that year's Scope 1, or far from the sum of Scope 1 and Scope 2
                  (1.5 times with one Scope 2 reading, 10% when both methods are known), is held; the sum of
                  the parts is shown in its place.
@@ -460,8 +462,20 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
     return None
 
 
+_US_UNITS = re.compile(r"mm\s?btu|\bbtu\b|\bgallons?\b|short\s+tons?", re.I)
+
+
+def parent_reports(rows: list[dict], country: str | None) -> set:
+    """Reports in US units filed under an Indian company. Indian filings give energy in joules or units of electricity
+    and water in kilolitres; "14,043 thousand MMBtu" under Cummins India is Cummins Inc."""
+    if (country or "").strip().lower() != "india":
+        return set()
+    return {r.get("report_id") for r in rows if r.get("metric") in ("energy_total", "water_withdrawal", "water_consumption")
+            and _US_UNITS.search(str(r.get("raw_unit") or ""))}
+
+
 def company_checks(rows: list[dict], sector: str | None = None, name: str | None = None,
-                   pre: dict[int, tuple[str, str]] | None = None) -> dict[int, tuple[str, str]]:
+                   pre: dict[int, tuple[str, str]] | None = None, country: str | None = None) -> dict[int, tuple[str, str]]:
     """{figure id: (rule, reason)} for one company's public figures. Each row is a dict with id, metric, fiscal_year,
     value, verified and rank; the checks that read the source also use raw_value, raw_unit, quote, method,
     period_label, confidence and report_id when they are there."""
@@ -477,6 +491,10 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     if name and _NOT_A_COMPANY.match(name):
         for r in live():
             hold(r["id"], "company", f"Filed under \"{name[:40]}\", which is a file name, not a company.")
+    foreign = parent_reports(rows, country)
+    for r in live():
+        if r.get("report_id") in foreign:
+            hold(r["id"], "company", "This report prints US units (MMBtu, gallons): it is the parent's global report, not this Indian company's.")
     separated = {r.get("report_id") for r in rows if _SEPARATED.search(str(r.get("raw_value") or ""))}
     for r in live():
         if (hit := row_hold(r, r.get("report_id") in separated)):

@@ -815,7 +815,7 @@ def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[
     return conn.execute(
         """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
-                  c.name, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id
+                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id
              FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id
             WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
@@ -842,9 +842,11 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
     for cid, rs in by_company.items():
         fixes = {r["id"]: fix for r in rs if r["value"] is not None and (fix := value_fix(r))}
         fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-        checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"))
+        checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), country=rs[0].get("country"))
         # A correction is kept only when the corrected figure passes every check. Otherwise the stored value
         # stays as it is and the figure is held: the scale is in doubt either way.
+        fixes = {i: f for i, f in fixes.items() if checks.get(i, ("",))[0] != "company"}     # another company's figure: held, not corrected
+        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
         unfit = {i: ("scale", f"The unit beside it names a scale the stored value lacks, but with it applied: {checks[i][1]}") for i in fixes if i in checks}
         for r in fixed:
             if r["id"] in fixes and r["id"] not in unfit and (why := doubtful_for_office(r["metric"], r["value"], rs[0].get("sector"))):
@@ -856,7 +858,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
         if unfit:
             fixes = {i: f for i, f in fixes.items() if i not in unfit}
             fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-            checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), pre=unfit)
+            checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), pre=unfit, country=rs[0].get("country"))
         for r in rs:
             if r["id"] in fixes:
                 out["fixes"].append((cid, r["id"], float(r["value"]), fixes[r["id"]][0]))
