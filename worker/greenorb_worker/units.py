@@ -26,9 +26,9 @@ def _norm(s: str) -> str:
 # Order matters: most specific first. Patterns run on the original-case text with re.I unless noted.
 _GHG = [
     (r"\b(?:billion|bn)\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b", 1e9, "billion tonnes"),
-    (r"\bmillion\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b|\bmn\s*(?:tonnes?|t)\b|\bmmt\b|\bmmtco2e?\b|\bmt\s*mn\b|\bmillion\s+tco2", 1e6, "million tonnes"),
+    (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)\b|\bmn\s*(?:tonnes?|t)\b|\bmmt\b|\bmmtco2e?\b|\bmt\s*mn\b|\bmillions?\s+(?:of\s+)?tco2", 1e6, "million tonnes"),
     (r"(?:^|[^A-Za-z])Mt\s*(?:CO2|CO|of\s+CO2|e\b|\b)", 1e6, "Mt (megatonnes)"),  # case-sensitive below
-    (r"\bthousand\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b|\bkilo\s*-?\s*tonnes?\b|\bkt\s*co2|\bkt\b|\bktco2e?\b|\bgg\b|['’]\s*000\s*(?:metric\s*)?(?:tonnes?|tons?|t\b|tco2)|\(\s*['’]?000s?\s*\)|\b000\s*t(?:co2e?)?\b|in\s+thousands", 1e3, "thousand tonnes"),
+    (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)\b|\bthousands?\s+(?:of\s+)?tco2|\b1[,.]000\s*-?\s*t(?:onnes?|ons?)?\b|\bkilo\s*-?\s*tonnes?\b|\bkt\s*co2|\bkt\b|\bktco2e?\b|\bgg\b|['’]\s*000\s*(?:metric\s*)?(?:tonnes?|tons?|t\b|tco2)|\(\s*['’]?000s?\s*\)|\b000\s*t(?:co2e?)?\b|in\s+thousands", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b", 0.907185, "short tons"),
     (r"\bkg\s*co2|\bkilograms?\b|\bkgco2e?\b", 1e-3, "kilograms"),
     (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?\b|\btco2e?\b|\bt\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b", 1.0, "tonnes"),
@@ -36,7 +36,7 @@ _GHG = [
 
 _ENERGY = [
     (r"\bpj\b|peta\s*-?\s*joules?", 277_777.778, "PJ"),
-    (r"\btj\b|tera\s*-?\s*joules?", 277.777778, "TJ"),
+    (r"\btj\b|terr?a\s*-?\s*joules?", 277.777778, "TJ"),
     (r"\bgj\b|giga\s*-?\s*joules?", 0.277777778, "GJ"),
     (r"\bmj\b|mega\s*-?\s*joules?", 0.000277777778, "MJ"),
     (r"\btwh\b|terawatt[\s-]*hours?", 1e6, "TWh"),
@@ -44,6 +44,7 @@ _ENERGY = [
     (r"\bmwh\b|megawatt[\s-]*hours?", 1.0, "MWh"),
     (r"\bkwh\b|kilowatt[\s-]*hours?", 1e-3, "kWh"),
     (r"\bmmbtu\b", 0.293071, "MMBtu"),
+    (r"\btce\b|tonn?e?s?\s+of\s+(?:standard\s+)?coal(?:\s+equivalent)?|standard\s+coal", 8.141, "tonnes of coal equivalent"),
     (r"\bktoe\b", 11_630.0, "ktoe"),
     (r"\btoe\b|tonnes?\s+of\s+oil\s+equivalent", 11.63, "toe"),
     (r"\bjoules?\b(?!\s+or\s+multiples)", 2.77777778e-10, "J"),
@@ -51,18 +52,18 @@ _ENERGY = [
 
 _WATER = [
     (r"\bbillion\s*lit(?:re|er)s?\b", 1e6, "billion litres"),
-    (r"\bmillion\s*(?:m3|cubic\s*met(?:re|er)s?)\b|\bmcm\b|\bmn\s*m3\b", 1e6, "million m3"),
+    (r"\bmillions?\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?|kl\b|kilo\s*-?\s*lit(?:re|er)s?)|\bmcm\b|\bmn\s*m3\b", 1e6, "million m3"),
     (r"\bmillion\s*gallons?\b", 3785.41, "million gallons"),
     (r"\bmegalit(?:re|er)s?\b|\bmega\s*lit(?:re|er)s?\b|\bmillion\s*lit(?:re|er)s?\b|\bML\b", 1e3, "megalitres"),  # ML case-sensitive
-    (r"\bthousand\s*(?:m3|cubic\s*met(?:re|er)s?)\b|['’]\s*000\s*m3|\b000\s*m3\b|\bthousand\s*kl\b", 1e3, "thousand m3"),
+    (r"\bthousands?\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?)\b|['’]\s*000\s*m3|\b000\s*m3\b|\bthousand\s*kl\b", 1e3, "thousand m3"),
     (r"\bkilo\s*-?\s*lit(?:re|er)s?\b|\bkl\b|\bm3\b|\bcubic\s*met(?:re|er)s?\b|\bcbm\b", 1.0, "m3"),
     (r"\bgallons?\b", 0.00378541, "gallons"),
     (r"\blit(?:re|er)s?\b", 1e-3, "litres"),
 ]
 
 _WASTE = [
-    (r"\bmillion\s*(?:metric\s*)?(?:tonnes?|tons?)\b", 1e6, "million tonnes"),
-    (r"\bthousand\s*(?:metric\s*)?(?:tonnes?|tons?)\b|\bkilo\s*-?\s*tonnes?\b|\bkt\b|['’]\s*000\s*t", 1e3, "thousand tonnes"),
+    (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?)\b", 1e6, "million tonnes"),
+    (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?)\b|\bkilo\s*-?\s*tonnes?\b|\bkt\b|['’]\s*000\s*t", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b", 0.907185, "short tons"),
     (r"\bkg\b|\bkilograms?\b", 1e-3, "kilograms"),
     (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?\b|\bmt\b|\bt\b", 1.0, "tonnes"),
@@ -120,8 +121,12 @@ _SCALES = [
     (re.compile(r"\bcrores?\b|\bcr\.?(?=\s*(?:kl|lit|gj|kwh|units?)\b)", re.I), 1e7, "crore"),
     (re.compile(r"\blakhs?\b|\blacs?\b", re.I), 1e5, "lakh"),
     (re.compile(r"\bin\s+billions?\b|\(\s*billions?\s*\)|\b(?:billion|bn)\s+(?=[a-z])", re.I), 1e9, "billion"),
-    (re.compile(r"\bin\s+millions?\b|\(\s*(?:in\s+)?(?:millions?|mn)\s*\)|\b(?:million|mn)\s+(?=[a-z])", re.I), 1e6, "million"),
-    (re.compile(r"\bin\s+thousands?\b|\(\s*(?:in\s+)?thousands?\s*\)|['’`]\s*000s?\b|\b000s\b|\(\s*000s?\s*\)|\bthousand\s+(?=[a-z])", re.I), 1e3, "thousand"),
+    (re.compile(r"\bin\s+millions?\b|\(\s*(?:in\s+)?(?:millions?|mn)\s*\)|\b(?:millions?|mn)\s+(?:of\s+)?(?=[a-z])", re.I), 1e6, "million"),
+    (re.compile(r"(?<![A-Za-z])M\s?(?=(?:GJ|MWh|kWh|m3|m³)\b)"), 1e6, "million"),
+    # Reports in Italian, French, Spanish, Portuguese and German print the scale in their own words.
+    (re.compile(r"\bmilioni\b|\bmillones\b|\bmilh[õo]es\b|\bmillionen\b|\bmio\b\.?", re.I), 1e6, "million"),
+    (re.compile(r"\bmigliaia\b|\bmilliers\b|\bmiles\s+de\b|\bmilhares\b|\btausend\b|\btsd\b\.?", re.I), 1e3, "thousand"),
+    (re.compile(r"\bin\s+thousands?\b|\(\s*(?:in\s+)?thousands?\s*\)|['’`]\s*000s?\b|\b000s\b|\(\s*000s?\s*\)|\bthousands?\s+(?:of\s+)?(?=[a-z])|\b1[,.]000\s*(?=[a-z])", re.I), 1e3, "thousand"),
 ]
 
 
@@ -228,9 +233,9 @@ def suspiciously_small(metric: str, value: float | None) -> bool:
 
 
 # The largest any one company reports: NTPC's Scope 1 is about 0.3 Gt and Saudi Aramco's Scope 3 about
-# 1.6 Gt. A figure above these is a year, a target or a unit read wrongly, never a company's emissions.
+# 1.6 Gt. Scope 2 is bought electricity and heat: the largest buyers stay well under 0.1 Gt. A figure above these is a year, a target or a unit read wrongly, never a company's emissions.
 METRIC_MAX = {
-    "ghg_scope1": 1e9, "ghg_scope2": 1e9, "ghg_scope2_location": 1e9, "ghg_scope2_market": 1e9,
+    "ghg_scope1": 1e9, "ghg_scope2": 1e8, "ghg_scope2_location": 1e8, "ghg_scope2_market": 1e8,
     "ghg_scope12_total": 1.5e9, "ghg_scope3": 3e9,
 }
 
@@ -242,3 +247,25 @@ def plausible_for(metric: str, value: float) -> bool:
 def plausible(value: float, canonical: str) -> bool:
     lo, hi = BOUNDS.get(canonical, (float("-inf"), float("inf")))
     return lo <= value <= hi
+
+
+# Totals smaller than these are a dropped scale, a footnote number or a unit printed wrongly ("Joule" for
+# gigajoule), never a company's year: one household uses about 5 MWh.
+TOTAL_MIN = {"energy_total": 100.0, "water_withdrawal": 10.0}
+
+
+def credible_total(metric: str, value: float | None) -> bool:
+    """False for a company-wide total too small to be one (see TOTAL_MIN). Zero and None are for the caller."""
+    low = TOTAL_MIN.get(metric)
+    return not (low is not None and value is not None and 0 < value < low)
+
+
+def total_factor(unit_text: str | None, family: str) -> float | None:
+    """What one printed unit is worth in the canonical unit, scale words included: "Thousand MT" -> 1000,
+    "million GJ" -> 277,777.8. None when the unit is not recognised. "Mt" is left out: whether it means
+    megatonnes or metric tonnes is settled by the figure, not by the text."""
+    u = match_unit(unit_text, family)
+    if u is None or u.label == "Mt (megatonnes)":
+        return None
+    scale = scale_label(unit_text)[0] if u.label not in SCALED_LABELS else 1.0
+    return u.factor * scale

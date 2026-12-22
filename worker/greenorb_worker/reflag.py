@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from .audit import label_hold
 from .flags import MIN_PAGES_FOR_ABSENCE, SCOPE2_KEYS, net_zero_gap, restatement_ok, spike_ok, sum_mismatch_ok
 from .signals import detect_claims
 
@@ -25,13 +26,19 @@ def judge(flag: dict, figures: dict[tuple[str, int], dict], pages: dict[int, str
     metric, year, value = flag.get("metric"), flag.get("fiscal_year"), flag.get("value")
     note = {"code": "READING_CHECK", "severity": "info"}
 
+    def unsound(fig: dict | None) -> bool:
+        """The figure is held, or its row label does not read as its metric: nothing to build a signal on."""
+        return bool(fig) and bool(fig.get("held") or (fig.get("metric") and label_hold(fig)))
+
+    if code in ("YOY_SWING", "SCOPE_SUM_MISMATCH", "RESTATEMENT") and unsound(flag):
+        return READER, note
     if code in ("MARKET_SCOPE2_ZERO", "SCOPE1_NIL"):
         return KEEP, {}
 
     if code == "YOY_SWING":
         prev = figures.get((metric, year - 1)) if metric and year else None
         latest = max((y for (m, y) in figures if m == metric), default=None)
-        if not value or not prev or not prev["value"] or year != latest:
+        if not value or not prev or not prev["value"] or year != latest or unsound({**prev, "metric": metric}):
             return READER, note
         same_table = prev["page"] == flag.get("page") and prev["method"] == "table" and flag.get("method") == "table"
         if not spike_ok(metric, float(prev["value"]), float(value), same_table=same_table):
@@ -44,6 +51,8 @@ def judge(flag: dict, figures: dict[tuple[str, int], dict], pages: dict[int, str
         if not value or not s1 or not options:
             return READER, note
         s2 = min(options, key=lambda o: abs(value - (s1["value"] + o["value"])))
+        if unsound({**s1, "metric": "ghg_scope1"}) or unsound({**s2, "metric": "ghg_scope2"}):
+            return READER, note
         same_table = all(x["page"] == flag.get("page") and x["method"] == "table" for x in (s1, s2)) and flag.get("method") == "table"
         ok = sum_mismatch_ok(float(value), float(s1["value"] + s2["value"]), same_table=same_table)
         return (KEEP, {"severity": "low"}) if ok else (READER, note)

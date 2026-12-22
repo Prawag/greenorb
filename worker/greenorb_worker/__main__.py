@@ -255,14 +255,26 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
         return 0
     res = db.audit_company(conn, None, apply=apply)
     print(f"Cross-checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
-          f"({res['new']:,} newly held, {res['released']:,} released).")
-    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] else {}
-    for cid, mid, reason in res["changes"][:40]:
-        print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} {'HOLD: ' + reason if reason else 'released'}")
-    if len(res["changes"]) > 40:
-        print(f"  ... and {len(res['changes']) - 40} more.")
+          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied.")
+    if res["by_rule"]:
+        print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
+    names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}
+    for cid, mid, old, new in res["fixes"][:12]:
+        print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} CORRECT: {old:,.4g} -> {new:,.4g}")
+    if len(res["fixes"]) > 12:
+        print(f"  ... and {len(res['fixes']) - 12} more corrections.")
+    # A few of each check, so a dry run shows what every rule would do, not only the first forty changes.
+    shown: dict[str, int] = {}
+    for cid, mid, reason in res["changes"]:
+        rule = res["rule_of"].get(mid, "released")
+        shown[rule] = shown.get(rule, 0) + 1
+        if shown[rule] <= 8:
+            print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} {f'HOLD ({rule}): ' + reason if reason else 'released'}")
+    more = sum(max(0, n - 8) for n in shown.values())
+    if more:
+        print(f"  ... and {more} more.")
     if not apply:
-        print("\nNothing was changed. Add --apply to hold these figures back from public pages.")
+        print("\nNothing was changed. Add --apply to correct and hold these figures.")
     conn.close()
     return 0
 

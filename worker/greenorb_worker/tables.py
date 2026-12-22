@@ -17,6 +17,7 @@ from .metrics import METRICS, match_intensity, match_metric
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
 from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, plausible_for, ratio_unit, scale_label
+from .units import TOTAL_MIN, credible_total
 
 
 @dataclass
@@ -307,6 +308,19 @@ def _year_row(values: list[Cell], label: str, doc_year: int | None) -> bool:
 INTENSITY_MAX = {"ghg": 20_000.0, "energy": 200_000.0, "water": 5_000_000.0, "waste": 100_000.0}
 
 
+_ENERGY_UNIT = re.compile(r"\b(?:[kMGT]Wh|[GTP]J|MMBtu)\b|kilowatt|megawatt|gigajoule", re.I)
+_GHG_UNIT = re.compile(r"co2|\bghg\b|carbon\s+dioxide", re.I)
+
+
+def _other_measure(text: str, family: str) -> bool:
+    """The row's own label and unit cell name a unit of another kind and none of this metric's kind."""
+    if family == "ghg":
+        return bool(_ENERGY_UNIT.search(text)) and match_unit(_ENERGY_UNIT.sub(" ", text), "ghg") is None
+    if family == "energy":
+        return bool(_GHG_UNIT.search(text)) and match_unit(text, "energy") is None
+    return False
+
+
 def _intensity_plausible(family: str, per_crore: float) -> bool:
     return 0 < per_crore <= INTENSITY_MAX.get(family, float("inf"))
 
@@ -461,6 +475,8 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
             # so a value of 0.01 or more under that wording is per lakh or per crore, and which is not stated.
             if denominator_from == "label" and unit.label.endswith("per rupee") and first is not None and first >= 0.01:
                 continue
+        if not intensity and _other_measure(f"{' '.join(c.text for c in units)} {label_text}", family):
+            continue  # "Scope 2 from energy used | million kWh": the row is the electricity, not the emissions
         for text in ([] if intensity else [" ".join(c.text for c in units), label_text, below]):
             if text and (u := match_unit(text, family)):
                 unit, unit_src = u, text
@@ -552,6 +568,8 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 c_conf -= 0.15
             if value is not None and (value < 0 or not plausible(value, unit.canonical) or not plausible_for(metric, value)):
                 continue
+            if not intensity and (not credible_total(metric, value) or (value == 0 and metric in TOTAL_MIN)):
+                continue  # "Joule" printed for gigajoule, a footnote number, a dropped scale: not a company's total
             out.append(
                 Candidate(
                     metric=metric,

@@ -753,7 +753,8 @@ def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
         return []
     return conn.execute(
         """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company,
-                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method,
+                  r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method, m.quote,
+                  (m.held_reason IS NOT NULL AND m.status <> 'verified') AS held,
                   r.fiscal_year AS report_fy, pr.fiscal_year AS previous_fy, pr.id AS previous_id
              FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
              LEFT JOIN esg.reports r ON r.id = f.report_id
@@ -769,7 +770,8 @@ def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
 def report_figures(conn: psycopg.Connection, report_id: int) -> dict[tuple[str, int], dict]:
     """A report's primary figures by (metric, year)."""
     rows = conn.execute(
-        """SELECT DISTINCT ON (metric, fiscal_year) metric, fiscal_year, value, page, method FROM esg.metrics
+        """SELECT DISTINCT ON (metric, fiscal_year) metric, fiscal_year, value, page, method, quote,
+                  (held_reason IS NOT NULL AND status <> 'verified') AS held FROM esg.metrics
             WHERE report_id = %s AND status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL
             ORDER BY metric, fiscal_year, is_primary DESC, confidence DESC, id DESC""",
         (report_id,),
@@ -812,7 +814,8 @@ def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[
         return []
     return conn.execute(
         """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
-                  ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector
+                  ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
+                  c.name, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id
              FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id
             WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
@@ -823,22 +826,33 @@ def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[
 
 
 def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, apply: bool = True) -> dict:
-    """Cross-check figures against the same company's other figures and hold the ones that disagree.
+    """Check figures against the same company's other figures: correct the ones whose printed scale was not
+    applied, and hold the ones that fail a check (audit.py).
 
-    Returns {"checked", "held", "new", "released", "companies", "changes": [(company_id, id, reason | None)]}.
+    Returns {"checked", "held", "new", "released", "companies", "by_rule": {rule: count},
+    "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)]}.
     A no-op until the API has applied migration 018."""
-    from .audit import company_holds
+    from .audit import company_checks, report_styles, value_fix
     rows = audit_rows(conn, company_id)
-    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "changes": []}
+    styles = report_styles(rows)
+    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": []}
     by_company: dict[int, list[dict]] = {}
+    notes: dict[int, str] = {}
     for r in rows:
+        if r["value"] is not None and (fix := value_fix(r, styles.get(r.get("report_id")))):
+            out["fixes"].append((r["company_id"], r["id"], float(r["value"]), fix[0]))
+            notes[r["id"]] = fix[1]
+            r["value"] = fix[0]         # the checks below judge the corrected figure
         by_company.setdefault(r["company_id"], []).append(r)
     for cid, rs in by_company.items():
-        holds = company_holds(rs, rs[0].get("sector"))
-        out["held"] += len(holds)
-        out["companies"] += bool(holds)
+        checks = company_checks(rs, rs[0].get("sector"), rs[0].get("name"))
+        out["held"] += len(checks)
+        out["companies"] += bool(checks)
+        for rid, (rule, _) in checks.items():
+            out["by_rule"][rule] = out["by_rule"].get(rule, 0) + 1
+            out["rule_of"][rid] = rule
         for r in rs:
-            want = holds.get(r["id"])
+            want = checks[r["id"]][1] if r["id"] in checks else None
             if want == r["held_reason"]:
                 continue
             if want and not r["held_reason"]:
@@ -846,8 +860,11 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
             elif not want:
                 out["released"] += 1
             out["changes"].append((cid, r["id"], want))
-    if apply and out["changes"]:
+    if apply and (out["changes"] or out["fixes"]):
         with conn.transaction():
+            for _, mid, _old, new in out["fixes"]:
+                conn.execute("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'",
+                             (new, notes[mid], mid))
             for _, mid, reason in out["changes"]:
                 conn.execute("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", (reason, mid))
     return out

@@ -17,7 +17,7 @@ from .numbers import NUM_IN_TEXT, parse_number
 from .pdf import Document, Page
 from .tables import Candidate
 from .signals import _snippet
-from .units import UnitMatch, match_unit, plausible, plausible_for
+from .units import SCALED_LABELS, TOTAL_MIN, UnitMatch, credible_total, match_unit, plausible, plausible_for, scale_label
 
 log = logging.getLogger(__name__)
 
@@ -281,8 +281,14 @@ def _to_candidate(it: dict, doc: Document, locale: str, batch_pages: list[int], 
             unit = UnitMatch(1.0, mdef.unit, f"assumed {mdef.unit}")
             notes.append(f"Unit '{raw_unit or '?'}' not recognised; assumed {mdef.unit}.")
             conf -= 0.2
-    value = num * unit.factor
+    # "Thousand MT CO2e", "million GJ", "1,000 Gigajoules": the scale word is part of the unit the model copied.
+    scale, scale_name = scale_label(raw_unit) if raw_unit and unit.label not in SCALED_LABELS and mdef.family != "pct" else (1.0, None)
+    value = num * unit.factor * scale
+    if scale_name:
+        notes.append(f"Values are stated in {scale_name} {unit.label}; multiplied by {scale:,.0f}.")
     if not plausible(value, unit.canonical) or not plausible_for(metric, value):
+        return None
+    if not credible_total(metric, value) or (value == 0 and metric in TOTAL_MIN):
         return None
     try:
         cited = int(it.get("page"))

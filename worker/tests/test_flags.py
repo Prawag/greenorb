@@ -165,14 +165,15 @@ def test_a_total_that_does_not_add_up_must_be_close_to_its_parts_and_from_one_ta
     assert codes(other_page, "signal") == []
 
 
-def test_a_restatement_is_between_five_and_fifty_percent():
+def test_a_restatement_is_between_a_quarter_and_fifty_percent():
     hist = lambda v, method="table": {("ghg_scope3", 2023): {"value": v, "report_id": 291, "page": 5, "method": method}}  # noqa: E731
     now = [cand("ghg_scope3", 2023, 4_937_382)]
-    assert codes(run(now, history=hist(5_894_811)), "signal") == ["RESTATEMENT"]                      # Adidas
-    assert codes(run(now, history=hist(4_900_000)), "signal") == []                                   # within 5%
+    assert codes(run(now, history=hist(6_600_000)), "signal") == ["RESTATEMENT"]
+    assert codes(run(now, history=hist(5_894_811)), "signal") == []                                   # Adidas, 19%: an ordinary correction
+    assert codes(run(now, history=hist(4_900_000)), "signal") == []
     far = run([cand("ghg_scope1", 2021, 33_416_226)], history={("ghg_scope1", 2021): {"value": 6_805, "report_id": 1639, "page": 1, "method": "table"}})
     assert codes(far, "signal") == [] and "READING_CHECK" in codes(far, "reader")                     # CBRE, flagged live
-    assert codes(run(now, history=hist(5_894_811, "llm")), "signal") == []
+    assert codes(run(now, history=hist(6_600_000, "llm")), "signal") == []
 
 
 # ── Stored signals judged without reading the report again ───────────────────
@@ -201,7 +202,9 @@ def test_stored_numeric_signals_are_kept_or_filed_by_the_same_rules():
     assert judge({**total, "value": 2.0}, parts, {}) == (READER, {"code": "READING_CHECK", "severity": "info"})
     restated = stored("RESTATEMENT", metric="waste_generated", fiscal_year=2025, value=62.0, method="table", evidence={"previous_value": 13_541})
     assert judge(restated, {}, {})[0] == READER                                                        # Wipro, flagged live
-    assert judge({**restated, "value": 11_000.0}, {}, {})[0] == KEEP
+    assert judge({**restated, "value": 10_000.0}, {}, {})[0] == KEEP
+    assert judge({**restated, "value": 11_000.0}, {}, {})[0] == READER                                 # 23%: under a quarter
+    assert judge({**restated, "value": 10_000.0, "held": True}, {}, {})[0] == READER                   # a held figure carries no signal
     assert judge(stored("MARKET_SCOPE2_ZERO"), {}, {})[0] == KEEP
 
 
@@ -309,7 +312,7 @@ def test_a_net_zero_pledge_is_still_found():
 
 
 def test_a_stored_restatement_on_the_earlier_report_is_filed_as_a_duplicate():
-    restated = stored("RESTATEMENT", metric="waste_generated", fiscal_year=2024, value=11_000.0, method="table",
+    restated = stored("RESTATEMENT", metric="waste_generated", fiscal_year=2024, value=10_000.0, method="table",
                       evidence={"previous_value": 13_000, "previous_report_id": 9}, report_id=5, report_fy=2024, previous_fy=2025, previous_id=9)
     assert judge(restated, {}, {}) == (READER, {"code": "RESTATED_LATER", "severity": "info"})
     assert judge({**restated, "report_fy": 2026}, {}, {})[0] == KEEP
