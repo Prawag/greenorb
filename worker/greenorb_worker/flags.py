@@ -26,7 +26,10 @@ SCOPE2_KEYS = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 
 # Raise this when a signal's rule changes: stored signals from an older version stay hidden until `reflag`
 # has checked them against the current rule (see esg.public_flags, migration 017).
-RULES_VERSION = 3   # 3: claims need the company's own stated status or pledge; restatements only on the later report
+# 3: claims need the company's own stated status or pledge; restatements only on the later report
+# 4: a signal needs figures that pass the cross-checks (audit.py): not held, and under a row label that reads as
+#    the metric. A restatement is a signal from 25%, not 5%.
+RULES_VERSION = 4
 
 SIGNALS = frozenset({"YOY_SWING", "SCOPE_SUM_MISMATCH", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL",
                      "NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"})
@@ -36,7 +39,8 @@ DISCLOSURE = frozenset({"SCOPE3_NOT_REPORTED", "NO_ASSURANCE"})
 # (a dropped "thousand", a ratio read as a total), which is a reader note, not a finding about the company.
 SPIKE_MIN = 0.5          # +50% or -50% over the last year
 SPIKE_MAX_RATIO = 5.0    # more than five-fold either way is a reading problem until a reviewer says otherwise
-RESTATED_MIN, RESTATED_MAX_RATIO = 0.05, 1.5
+# Under a quarter, two reports differing is the ordinary correction of a method or a boundary, not a finding.
+RESTATED_MIN, RESTATED_MAX_RATIO = 0.25, 1.5
 SUM_TOLERANCE, SUM_MAX_RATIO = 0.02, 1.5
 NET_ZERO_DISTANT = 2040  # a pledge for an earlier year is itself a near-term target
 MIN_PAGES_FOR_ABSENCE = 20

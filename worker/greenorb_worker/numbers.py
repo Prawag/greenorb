@@ -31,6 +31,9 @@ NUM_IN_TEXT = re.compile(
 )
 
 
+_GLUED_FOOTNOTE = re.compile(r"^\d{1,3}(?:,\d{3})*,\d{3}[1-9]\d?$")
+
+
 def detect_locale(text: str) -> str:
     """Guess whether a document uses European decimal commas ("eu") or not ("us")."""
     eu = len(re.findall(r"\b\d{1,3}(?:\.\d{3})+,\d{1,3}\b", text)) + len(re.findall(r"\b\d+,\d{1,2}\s?%", text))
@@ -62,6 +65,10 @@ def parse_number(raw: str | None, locale: str = "us") -> float | None:
     if not s or not s[0].isdigit():
         return None
 
+    if locale != "eu" and _GLUED_FOOTNOTE.match(s):
+        # "136,0162" is 136,016 with footnote 2 printed against it, not 136.0162: outside decimal-comma documents
+        # a comma is never followed by four or five digits.
+        s = s[: s.rindex(",") + 4]
     if _SPACE.match(s):
         s = re.sub(r"[    ]", "", s)
         s = s.replace(",", ".")

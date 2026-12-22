@@ -428,6 +428,34 @@ def test_figures_that_disagree_with_the_companys_other_years_leave_public_pages(
     assert db.audit_company(conn, c)["changes"] == []
 
 
+def test_stored_figures_are_corrected_held_by_their_label_and_take_their_signals_with_them(conn):
+    from greenorb_worker.flags import RULES_VERSION
+    c, r = _report(conn, "Checked Co", status="processed", fiscal_year=2022)
+    scaled = _metric(conn, c, r, "ghg_scope1", 2022, 45_611.5, method="llm")
+    conn.execute("UPDATE esg.metrics SET raw_value = '45,611.5', raw_unit = 'Thousand MT', notes = 'Read by test.' WHERE id = %s", (scaled,))
+    unfit = _metric(conn, c, r, "ghg_scope2", 2022, 70_909.5, method="llm")         # with its scale it is beyond any company
+    conn.execute("UPDATE esg.metrics SET raw_value = '70,909.5', raw_unit = 'thousand tonnes CO2e' WHERE id = %s", (unfit,))
+    delivered = _metric(conn, c, r, "energy_total", 2022, 321_388_889)
+    conn.execute("UPDATE esg.metrics SET unit = 'MWh', quote = 'Total energy delivered (PJ) | 1,157' WHERE id = %s", (delivered,))
+    signal = _flag(conn, c, r, "YOY_SWING", metric_id=delivered, version=RULES_VERSION)
+    public_flags = lambda: {x["id"] for x in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()}  # noqa: E731
+    assert signal in public_flags()
+    dry = db.audit_company(conn, c, apply=False)
+    assert [(f[2], f[3]) for f in dry["fixes"]] == [(45_611.5, 45_611_500.0)] and dry["by_rule"] == {"label": 1, "scale": 1}
+    assert conn.execute("SELECT value FROM esg.metrics WHERE id = %s", (scaled,)).fetchone()["value"] == 45_611.5   # a dry run changes nothing
+    db.audit_company(conn, c)
+    row = conn.execute("SELECT value, notes, raw_value FROM esg.metrics WHERE id = %s", (scaled,)).fetchone()
+    assert row["value"] == 45_611_500 and "Corrected from" in row["notes"] and row["notes"].startswith("Read by test.") and row["raw_value"] == "45,611.5"
+    kept = conn.execute("SELECT value, held_reason FROM esg.metrics WHERE id = %s", (unfit,)).fetchone()
+    assert kept["value"] == 70_909.5 and "more than any company" in kept["held_reason"]   # a correction that does not fit is not made
+    held = conn.execute("SELECT held_reason FROM esg.metrics WHERE id = %s", (delivered,)).fetchone()["held_reason"]
+    assert "Total energy delivered" in held and signal not in public_flags()             # the signal leaves with its figure
+    again = db.audit_company(conn, c)
+    assert again["fixes"] == [] and again["changes"] == []                              # corrected once, then stable
+    conn.execute("UPDATE esg.metrics SET status = 'verified' WHERE id = %s", (delivered,))
+    assert signal in public_flags()                                                     # a reviewer's figure carries its signal
+
+
 def test_history_holds_only_earlier_reports(conn):
     c, early = _report(conn, "History Co", status="processed", fiscal_year=2024)
     late = conn.execute("""INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year)

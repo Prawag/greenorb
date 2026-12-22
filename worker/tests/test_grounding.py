@@ -39,9 +39,10 @@ def test_number_under_another_scopes_label_is_rejected():
 
 
 def test_digits_alone_do_not_ground_a_number():
-    c = read("energy_total", "1,234", unit="GJ")  # the page prints 12.34
+    c = read("energy_total", "1,234", unit="TJ")  # the page prints 12.34
     assert (c.status, c.grounded) == ("rejected", False)
-    assert read("energy_total", "12.34", unit="GJ").status == "extracted"
+    assert read("energy_total", "12.34", unit="TJ").status == "extracted"
+    assert read("energy_total", "12.34", unit="GJ") is None   # 3 MWh is not a company's year (units.TOTAL_MIN)
 
 
 def test_number_without_a_label_is_kept_at_low_confidence():

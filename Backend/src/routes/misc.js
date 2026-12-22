@@ -112,9 +112,11 @@ export function pipelineRouter({ db, config }) {
       // Figures held back because they disagree with the same company's other figures (worker `audit`).
       db.one(`SELECT count(*)::int AS figures, count(DISTINCT company_id)::int AS companies, count(DISTINCT report_id)::int AS reports
                 FROM esg.metrics WHERE held_reason IS NOT NULL AND status = 'extracted'`),
-      // Signals raised under older rules, hidden until the worker's `reflag` has checked them.
-      db.one(`SELECT count(*)::int AS n FROM esg.flags
-               WHERE status = 'open' AND esg.flag_audience(code) = 'signal' AND id NOT IN (SELECT id FROM esg.public_flags)`),
+      // Signals raised under older rules, hidden until the worker's `reflag` has checked them. A signal hidden
+      // because its figure is held is not waiting for anything: it returns if the hold is lifted.
+      db.one(`SELECT count(*)::int AS n FROM esg.flags f
+               WHERE f.status = 'open' AND esg.flag_audience(f.code) = 'signal' AND f.id NOT IN (SELECT id FROM esg.public_flags)
+                 AND NOT EXISTS (SELECT 1 FROM esg.metrics m WHERE m.id = f.metric_id AND m.held_reason IS NOT NULL AND m.status <> 'verified')`),
     ]);
     res.json({
       reader_notes: notes, held_figures: held, signals_awaiting_recheck: unchecked.n,

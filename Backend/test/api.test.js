@@ -434,7 +434,7 @@ describe.skipIf(!url)('API (Postgres)', () => {
   it('reviews flags', async () => {
     const c = await db.one(`SELECT id FROM esg.companies WHERE slug = $1`, [companySlug]);
     const f = await db.one(
-      `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,'YOY_SWING','medium','x',3) RETURNING id`,
+      `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,'YOY_SWING','medium','x',4) RETURNING id`,
       [c.id, reportId],
     );
     const open = await request(app).get('/api/flags');
@@ -449,8 +449,14 @@ describe.skipIf(!url)('API (Postgres)', () => {
     const add = (code, severity, version) => db.one(
       `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,$3,$4,$3,$5) RETURNING id`,
       [c.id, reportId, code, severity, version]);
-    const signal = await add('RESTATEMENT', 'low', 3);
-    await add('NEUTRALITY_VIA_OFFSETS', 'low', 2);       // raised under older rules: hidden until re-checked
+    const signal = await add('RESTATEMENT', 'low', 4);
+    await add('NEUTRALITY_VIA_OFFSETS', 'low', 3);       // raised under older rules: hidden until re-checked
+    // A signal about a held figure is not public (migration 021); it returns when the hold is lifted.
+    const m = await db.one(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, page, confidence, grounded, is_primary, status, held_reason)
+       VALUES ($1,$2,'ghg_scope3',2019,5,'tCO2e','table',3,0.9,true,false,'extracted','held by a check') RETURNING id`, [c.id, reportId]);
+    await db.query(`INSERT INTO esg.flags (company_id, report_id, metric_id, code, severity, title, rules_version) VALUES ($1,$2,$3,'YOY_SWING','low','on a held figure',4)`,
+      [c.id, reportId, m.id]);
     await add('NO_GHG_DATA', 'medium', 2);               // a note on our own reading
     await add('ASSURANCE_NOT_FOUND', 'low', 2);
     await add('SCOPE3_NOT_REPORTED', 'low', 2);          // a disclosure fact
@@ -480,6 +486,7 @@ describe.skipIf(!url)('API (Postgres)', () => {
     expect(pipeline.signals_awaiting_recheck).toBe(1);
     expect(pipeline.reader_notes.find((x) => x.code === 'NO_GHG_DATA')).toMatchObject({ audience: 'reader', n: 1 });
     await db.query(`DELETE FROM esg.flags WHERE company_id = $1 AND status = 'open'`, [c.id]);
+    await db.query(`DELETE FROM esg.metrics WHERE id = $1`, [m.id]);
   });
 
   it('keeps held figures out of public figures and counts them', async () => {
