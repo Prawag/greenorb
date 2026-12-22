@@ -465,13 +465,23 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
 _US_UNITS = re.compile(r"mm\s?btu|\bbtu\b|\bgallons?\b|short\s+tons?", re.I)
 
 
+# The wording of the BRSR form, lakh grouping, rupees, kilolitres.
+_INDIAN = re.compile(r"break\s*-?\s*up|\(a\s*\+\s*b|\b\d{1,2},\d{2},\d{3}\b|₹|\binr\b|\blakh|\bcrore|kilo\s*-?\s*lit|\bkl\b", re.I)
+
+
 def parent_reports(rows: list[dict], country: str | None) -> set:
     """Reports in US units filed under an Indian company. Indian filings give energy in joules or units of electricity
     and water in kilolitres; "14,043 thousand MMBtu" under Cummins India is Cummins Inc."""
     if (country or "").strip().lower() != "india":
         return set()
-    return {r.get("report_id") for r in rows if r.get("metric") in ("energy_total", "water_withdrawal", "water_consumption")
-            and _US_UNITS.search(str(r.get("raw_unit") or ""))}
+    foreign = {r.get("report_id") for r in rows if r.get("metric") in ("energy_total", "water_withdrawal", "water_consumption")
+               and _US_UNITS.search(str(r.get("raw_unit") or ""))}
+    if foreign:
+        # The same folder of downloads: its other reports are the parent's too, unless something in them is Indian.
+        text = lambda r: f"{r.get('raw_unit') or ''} {r.get('raw_value') or ''} {r.get('quote') or ''}"  # noqa: E731
+        indian = {r.get("report_id") for r in rows if _INDIAN.search(text(r))}
+        foreign |= {r.get("report_id") for r in rows} - indian
+    return foreign
 
 
 def company_checks(rows: list[dict], sector: str | None = None, name: str | None = None,
