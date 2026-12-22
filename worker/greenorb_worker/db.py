@@ -832,9 +832,9 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
     Returns {"checked", "held", "new", "released", "companies", "by_rule": {rule: count},
     "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)]}.
     A no-op until the API has applied migration 018."""
-    from .audit import company_checks, value_fix
+    from .audit import company_checks, doubtful_for_office, value_fix
     rows = audit_rows(conn, company_id)
-    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {}}
+    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {}, "newly": {}}
     by_company: dict[int, list[dict]] = {}
     notes: dict[int, str] = {}
     for r in rows:
@@ -846,6 +846,9 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
         # A correction is kept only when the corrected figure passes every check. Otherwise the stored value
         # stays as it is and the figure is held: the scale is in doubt either way.
         unfit = {i: ("scale", f"The unit beside it names a scale the stored value lacks, but with it applied: {checks[i][1]}") for i in fixes if i in checks}
+        for r in fixed:
+            if r["id"] in fixes and r["id"] not in unfit and (why := doubtful_for_office(r["metric"], r["value"], rs[0].get("sector"))):
+                unfit[r["id"]] = ("scale", why)
         if unfit:
             fixes = {i: f for i, f in fixes.items() if i not in unfit}
             fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
@@ -866,6 +869,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
                 continue
             if want and not r["held_reason"]:
                 out["new"] += 1
+                out["newly"][r["id"]] = f"{r['metric']} {r['fiscal_year']} \"{str(r.get('raw_value'))[:16]}\" | {(r.get('quote') or '')[:110]}"
             elif not want:
                 out["released"] += 1
             out["changes"].append((cid, r["id"], want))

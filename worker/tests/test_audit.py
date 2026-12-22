@@ -1,5 +1,5 @@
 """Cross-checks of stored figures (audit.py). Every case below is a figure that was public on 22 Dec 2026."""
-from greenorb_worker.audit import company_checks, company_holds, label_hold, number_style, scale_hold, value_fix
+from greenorb_worker.audit import company_checks, company_holds, doubtful_for_office, label_hold, number_style, scale_hold, value_fix
 from greenorb_worker.metrics import match_metric, reads_as_sentence
 from greenorb_worker.numbers import parse_number
 from greenorb_worker.units import counted_in, match_unit, total_factor
@@ -216,6 +216,12 @@ def test_figures_counted_in_ten_thousands():
     # "10,000" as a value is not a scale
     ireland = row("ghg_scope2_location", 2020, 10_000, "10,000", "tonnes", "Scope 2 Purchased electricity (location based)** | tCO2e | 7,772** 10,000")
     assert value_fix(ireland) is None and rules([ireland]) == set()
+
+
+def test_a_correction_that_makes_a_bank_a_heavy_emitter_is_not_made():
+    assert "in doubt" in doubtful_for_office("ghg_scope2", 1_776_000, "Banking")          # Bank of Beijing
+    assert doubtful_for_office("ghg_scope2", 449_800, "Banking") is None                  # China Merchants Bank
+    assert doubtful_for_office("ghg_scope2", 47_700_000, "Materials") is None             # Chalco
 
 
 def test_rows_for_a_part_of_the_company():

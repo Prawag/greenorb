@@ -390,6 +390,15 @@ def scale_step_holds(points: list[Point]) -> dict[int, str]:
     return out
 
 
+def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | None:
+    """A correction that makes a bank or software firm emit more than a third of its sector's ceiling is not made: the
+    unit printed in the report is likelier wrong (Bank of Beijing: "177.6", counted in "10,000 tons", is 1.8 Mt)."""
+    ceiling = OFFICE_CEILING.get(metric)
+    if ceiling and sector and OFFICE_SECTORS.search(sector) and value > ceiling / 3:
+        return f"With the printed unit applied it would be {value:,.0f} t, more than a company in {sector} is likely to emit; the unit is in doubt."
+    return None
+
+
 def company_checks(rows: list[dict], sector: str | None = None, name: str | None = None,
                    pre: dict[int, tuple[str, str]] | None = None) -> dict[int, tuple[str, str]]:
     """{figure id: (rule, reason)} for one company's public figures. Each row is a dict with id, metric, fiscal_year,

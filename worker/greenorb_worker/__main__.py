@@ -264,16 +264,24 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
         print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} CORRECT {res['fixed'].get(mid, '')}: {old:,.6g} -> {new:,.6g}")
     if len(res["fixes"]) > limit:
         print(f"  ... and {len(res['fixes']) - limit} more corrections.")
-    # A few of each check, so a dry run shows what every rule would do, not only the first forty changes.
-    shown: dict[str, int] = {}
-    for cid, mid, reason in res["changes"]:
-        rule = res["rule_of"].get(mid, "released")
-        shown[rule] = shown.get(rule, 0) + 1
-        if shown[rule] <= (8 if apply or rule in ("series", "repeat", "floor") else 120):
-            print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} {f'HOLD ({rule}): ' + reason if reason else 'released'}")
-    more = sum(max(0, n - (8 if apply or rule in ("series", "repeat", "floor") else 120)) for rule, n in shown.items())
-    if more:
-        print(f"  ... and {more} more.")
+    if apply:
+        for cid, mid, reason in res["changes"][:40]:
+            print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} {f'HOLD ({res['rule_of'].get(mid)}): ' + reason if reason else 'released'}")
+        if len(res["changes"]) > 40:
+            print(f"  ... and {len(res['changes']) - 40} more.")
+    else:
+        # One line for each row that would be newly held, with what the page says, so the rules can be judged by eye.
+        seen: set[tuple] = set()
+        for cid, mid, reason in res["changes"]:
+            if mid in res["newly"]:
+                what, quote = res["newly"][mid].split(" | ", 1)
+                key = (cid, what.split()[0], quote[:60])
+                if key not in seen:
+                    seen.add(key)
+                    print(f"  NEW {res['rule_of'].get(mid)} | {names.get(cid, cid)!s:.26} | {what} | {quote}")
+        for cid, mid, reason in res["changes"]:
+            if not reason:
+                print(f"  RELEASED {names.get(cid, cid)!s:.38} #{mid}")
     if not apply:
         print("\nNothing was changed. Add --apply to correct and hold these figures.")
     conn.close()
