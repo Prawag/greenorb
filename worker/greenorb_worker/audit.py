@@ -253,7 +253,7 @@ def _cell_scale(row: dict, cell: str, values: str) -> tuple[float | None, str] |
     plain = total_factor(re.sub(r"thousands?|millions?|billions?|1[,.]000|['’`]?000s?", " ", cell, flags=re.I), family) if factor else None
     if not factor or not plain or round(factor / plain) not in (1000, 1_000_000, 1_000_000_000):
         return None
-    style = number_style(raw)
+    style = number_style(raw) or ("us" if "1,000" in cell else "eu" if "1.000" in cell else None)
     if style is None and _EITHER.match(raw):
         votes = {number_style(re.sub(r"[^\d.,]", "", t)) for t in values.split()} - {None}
         if len(votes) != 1:
@@ -264,6 +264,39 @@ def _cell_scale(row: dict, cell: str, values: str) -> tuple[float | None, str] |
     if not n or abs(float(row["value"]) - right) <= 0.01 * right or abs(float(row["value"]) - n * plain) > 0.01 * n * plain:
         return None                          # right already, or off by something else than exactly this scale
     return right, {1000: "thousand", 1_000_000: "million"}.get(round(factor / plain), "billion")
+
+
+def states_scale(row: dict) -> bool:
+    """The row's own unit cell prints a scale ("million metric tons") and the stored value has it applied."""
+    quote, value = row.get("quote") or "", row.get("value")
+    if row.get("method") not in ("table", "table+llm") or quote.count(" | ") < 2 or not value:
+        return False
+    parts = quote.split(" | ")
+    factor = total_factor(" ".join(parts[1:-1]), _family(row["metric"])) if _family(row["metric"]) in ("ghg", "energy", "water", "waste") else None
+    if not factor or factor < 1000:
+        return False
+    nums = {n for n in (parse_number(row.get("raw_value"), "us"), parse_number(row.get("raw_value"), "eu")) if n}
+    return any(abs(float(value) - n * factor) <= 0.01 * n * factor for n in nums)
+
+
+def unscaled_beside_stated(rows: list[dict]) -> dict[int, str]:
+    """{figure id: reason} for figures of one metric a thousand or a million times below the ones whose row prints its
+    scale. A row that says "million metric tons" outranks any number of rows that print no scale at all."""
+    stated = [r for r in rows if r["value"] > 0 and states_scale(r)]
+    if not stated:
+        return {}
+    level = median(r["value"] for r in stated)
+    if any(max(r["value"] / level, level / r["value"]) >= FACTOR for r in stated):
+        return {}                         # the rows that state a scale disagree themselves
+    out = {}
+    for r in rows:
+        if r in stated or r["value"] <= 0 or r.get("verified"):
+            continue
+        fold = level / r["value"]
+        if any(s / FACTOR < fold < s * FACTOR for s in (1e3, 1e6)) and fold >= 1000 / FACTOR:
+            out[r["id"]] = (f"About {fold:,.0f} times below the figures whose row prints its scale (around {level:,.0f}); "
+                            "this row prints none, so its scale was lost.")
+    return out
 
 
 def value_fix(row: dict) -> tuple[float, str] | None:
@@ -456,6 +489,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     for metric in OFFICE_CEILING:
         for pid, why in sector_holds(points(metric), metric, sector).items():
             hold(pid, "sector", why)
+    for metric in SAME_NUMBER:
+        for pid, why in unscaled_beside_stated([r for r in live() if r["metric"] == metric]).items():
+            hold(pid, "scale", why)
     for metric, mode in {**SERIES_METRICS, "ghg_scope3": "both"}.items():
         # A figure already ruled out must not set the level the other years are judged against.
         for pid, why in series_holds(points(metric), mode, SCOPE3_FACTOR if metric == "ghg_scope3" else FACTOR).items():

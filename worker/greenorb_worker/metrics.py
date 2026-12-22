@@ -93,7 +93,7 @@ _ONE_PLACE = re.compile(r"\b(?:UK|USA|US|EMEA|APAC|Asia[- ]Pacific|North America
 _ONE_BUSINESS = re.compile(r"same[- ]store|\bhead\s+office|\boffice\s+(?:energy|vehicles?|buildings?)|\brefiner(?:y|ies)\b|\bby\s+(?:segment|division|region|country)\b|business\s+(?:unit|division)", re.I)
 _NOT_ALL = re.compile(
     r"^\W*proportion\s+of|\bnot\s+(?:included\s+in\s+)?\(?scope|"
-    r"\b(?:without|excluding|excl\.?)\s+(?:the\s+)?(?:uk\b|fugitives?|renewable|electricity|power\b)|\bsale\s+of\s+(?:energy|power|electricity)", re.I)
+    r"\b(?:without|excluding|excl\.?)\s+(?:the\s+)?(?:uk\b|fugitives?|renewable|power\b)|\bsale\s+of\s+(?:energy|power|electricity)", re.I)
 _SOURCES = [re.compile(x, re.I) for x in (
     r"\bstationary\b", r"\bmobile\s+(?:combustion|sources?)", r"\bfugitive", r"\brefrigerants?\b", r"\b(?:vehicles?|fleet)\b",
     r"\bnatural\s+gas\b", r"\bdiesel\b", r"\b(?:petrol|gasoline)\b", r"\bcoal\b", r"\bdistrict\s+(?:heat|cool)", r"\bsteam\b",
@@ -133,13 +133,14 @@ def reads_as_sentence(label: str, raw: str | None = None, *, count: int = 1, uni
     are the prose reader's job, which checks what the number belongs to. A sentence that ends right at a figure of
     four digits or more ("Our total energy consumption was | 815,158") is an exception, and so is a real table row
     whose label picked up words from the next column: it prints its own unit cell and several years, or three or
-    more figures right after the metric's name."""
+    more figures and starts or ends with the metric's name."""
     plain = re.sub(r"\([^()]*\)", " ", re.sub(r"\s+", " ", label)).strip()
     if len(plain.split()) < 8 or _FORM_LABEL.search(label) or not _FINITE_VERB.search(plain):
         return False
     if unit_cell and count >= 2:
         return False
-    if count >= 3 and not _ENDS_AT_FIGURE.search(plain) and _match(" ".join(label.split()[-6:])):
+    words = label.split()
+    if count >= 3 and not _ENDS_AT_FIGURE.search(plain) and (_match(" ".join(words[-6:])) or _match(" ".join(words[:6]))):
         return False
     return not (_ENDS_AT_FIGURE.search(plain) and len(re.sub(r"\D", "", str(raw or ""))) >= 4)
 
