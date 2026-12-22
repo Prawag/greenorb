@@ -259,7 +259,7 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
     if res["by_rule"]:
         print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}
-    limit = 12 if apply else 250        # a dry run lists every correction, so each can be read before it is made
+    limit = 12 if apply else 2000        # a dry run lists every correction, so each can be read before it is made
     for cid, mid, old, new in res["fixes"][:limit]:
         print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} CORRECT {res['fixed'].get(mid, '')}: {old:,.6g} -> {new:,.6g}")
     if len(res["fixes"]) > limit:

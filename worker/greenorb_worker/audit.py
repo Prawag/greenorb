@@ -233,7 +233,7 @@ def _counted(row: dict) -> tuple[float | None, str] | None:
     if not n:
         return None
     if not name:
-        return _cell_scale(row, cell, parts[-1])
+        return _cell_scale(row, cell or label, parts[-1])
     text = cell if counted_in(cell) else label
     u = match_row_unit(text, _family(row["metric"])) or match_row_unit(label, _family(row["metric"]))
     if u is None or u.label == "Mt (megatonnes)":
@@ -246,11 +246,11 @@ def _counted(row: dict) -> tuple[float | None, str] | None:
 
 
 def _cell_scale(row: dict, cell: str, values: str) -> tuple[float | None, str] | None:
-    """_counted for the usual scales, where the row's own unit cell prints one ("1,000 MT CO2Eq", "million GJ") and
+    """_counted for the usual scales, where the row's own unit cell (or its label, when it has none) prints one ("1,000 MT CO2Eq", "million GJ") and
     the stored value lacks it. A number that reads two ways ("1,029") is settled by the others in its row, or left."""
     family, raw = _family(row["metric"]), re.sub(r"[^\d.,]", "", str(row.get("raw_value") or ""))
     factor = total_factor(cell, family) if cell else None
-    plain = total_factor(re.sub(r"thousands?|millions?|billions?|1[,.]000|['’`]?000s?", " ", cell, flags=re.I), family) if factor else None
+    plain = total_factor(re.sub(r"thousands?|\bths\.?|millions?|billions?|1[,.]000|['’`]?000s?|\bk(?=\s?-?ton)", " ", cell, flags=re.I), family) if factor else None
     if not factor or not plain or round(factor / plain) not in (1000, 1_000_000, 1_000_000_000):
         return None
     style = number_style(raw) or ("us" if "1,000" in cell else "eu" if "1.000" in cell else None)

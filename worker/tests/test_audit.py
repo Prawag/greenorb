@@ -288,11 +288,23 @@ def test_a_scale_in_the_rows_own_unit_cell():
     amgen = row("ghg_scope12_total", 2021, 191, "191", "tonnes", "Total Carbon Scope 1 and 2 2 | 1,000 MT CO2Eq | 296 275 191 165 165")
     assert value_fix(amgen)[0] == 191_000
     assert value_fix({**amgen, "value": 191_000}) is None
-    either = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | 1,000 MT CO2Eq | 1,029")
+    either = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | Thousand MT CO2Eq | 1,029")
     assert value_fix(either) is None                                                 # 1,029 or 1.029: nothing in the row says
-    settled = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | 1,000 MT CO2Eq | 1,029 998.5")
+    settled = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | Thousand MT CO2Eq | 1,029 998.5")
     assert value_fix(settled)[0] == 1_029_000
     assert value_fix(row("ghg_scope1", 2022, 33_718, "33,718", "Mt (megatonnes)", "Scope 1 | MtCO2e | 33,718 23,721")) is None
+
+
+def test_more_ways_to_print_a_scale():
+    for text in ("ktons CO2e", "ktonnes", "Thousand tonCO2 eq", "k tonnes", "ths. t"):
+        assert total_factor(text, "ghg") == 1000, text
+    assert total_factor("Million TonCO2eq", "ghg") == 1e6
+    assert total_factor("m3 thousand", "water") == 1000 and total_factor("ths. m3", "water") == 1000
+    assert total_factor("tonnes", "ghg") == 1 and total_factor("metric tons", "ghg") == 1 and total_factor("bank tons", "ghg") == 1
+    cj = row("ghg_scope2", 2021, 1_422, "1,422", None, "Indirect GHG emissions(Scope2) Thousand tonCO2 eq | 1,372.5 1,301 1,422")
+    assert value_fix(cj)[0] == 1_422_000
+    cez = row("water_consumption", 2019, 105_309, "105,309", "m3", "Total water consumption | m3 thousand | 105,309 94,475 82,154")
+    assert value_fix(cez) is None                            # each number could be 105.309: left alone, and held beside its better rows
 
 
 def test_a_row_that_prints_its_scale_outranks_rows_that_do_not():
