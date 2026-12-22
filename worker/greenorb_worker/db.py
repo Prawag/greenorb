@@ -832,20 +832,28 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
     Returns {"checked", "held", "new", "released", "companies", "by_rule": {rule: count},
     "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)]}.
     A no-op until the API has applied migration 018."""
-    from .audit import company_checks, report_styles, value_fix
+    from .audit import company_checks, value_fix
     rows = audit_rows(conn, company_id)
-    styles = report_styles(rows)
     out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": []}
     by_company: dict[int, list[dict]] = {}
     notes: dict[int, str] = {}
     for r in rows:
-        if r["value"] is not None and (fix := value_fix(r, styles.get(r.get("report_id")))):
-            out["fixes"].append((r["company_id"], r["id"], float(r["value"]), fix[0]))
-            notes[r["id"]] = fix[1]
-            r["value"] = fix[0]         # the checks below judge the corrected figure
         by_company.setdefault(r["company_id"], []).append(r)
     for cid, rs in by_company.items():
-        checks = company_checks(rs, rs[0].get("sector"), rs[0].get("name"))
+        fixes = {r["id"]: fix for r in rs if r["value"] is not None and (fix := value_fix(r))}
+        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
+        checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"))
+        # A correction is kept only when the corrected figure passes every check. Otherwise the stored value
+        # stays as it is and the figure is held: the scale is in doubt either way.
+        unfit = {i: ("scale", f"The unit beside it names a scale the stored value lacks, but with it applied: {checks[i][1]}") for i in fixes if i in checks}
+        if unfit:
+            fixes = {i: f for i, f in fixes.items() if i not in unfit}
+            fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
+            checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), pre=unfit)
+        for r in rs:
+            if r["id"] in fixes:
+                out["fixes"].append((cid, r["id"], float(r["value"]), fixes[r["id"]][0]))
+                notes[r["id"]] = fixes[r["id"]][1]
         out["held"] += len(checks)
         out["companies"] += bool(checks)
         for rid, (rule, _) in checks.items():

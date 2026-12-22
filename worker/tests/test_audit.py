@@ -1,5 +1,5 @@
 """Cross-checks of stored figures (audit.py). Every case below is a figure that was public on 22 Dec 2026."""
-from greenorb_worker.audit import company_checks, company_holds, label_hold, number_style, report_styles, value_fix
+from greenorb_worker.audit import company_checks, company_holds, label_hold, number_style, scale_hold, value_fix
 from greenorb_worker.metrics import match_metric
 from greenorb_worker.numbers import parse_number
 from greenorb_worker.units import match_unit, total_factor
@@ -79,21 +79,30 @@ def test_the_reader_applies_them_from_now_on():
 # ── stored figures: corrections ─────────────────────────────────────────────────────────────────
 
 def test_a_model_read_figure_missing_its_printed_scale_is_corrected():
-    aes = fig("ghg_scope1", 2019, 45_611, method="llm", raw_value="45,611", raw_unit="Thousand MT")
-    assert value_fix(aes) is None                      # "45,611" alone could be 45.611 in a decimal-comma report
-    assert report_styles([aes, {"report_id": 1, "raw_value": "70,909,726"}]) == {1: "us"}      # its other figures settle it
-    assert value_fix(aes, "us")[0] == 45_611_000
-    assert value_fix(aes, "eu") is None                # 45.611 thousand tonnes is what is stored
-    assert number_style("1.677.882") == "eu" and number_style("51,2") == "eu" and number_style("8,56,434") == "us" and number_style("627") is None
     adani = fig("energy_total", 2019, 149.4028, method="llm", raw_value="537.85", raw_unit="million GJ")
     assert round(value_fix(adani)[0]) == 149_402_778
     air_liquide = fig("water_withdrawal", 2018, 394, method="llm", raw_value="394", raw_unit="millions of m3")
     assert value_fix(air_liquide)[0] == 394_000_000
-    # already right, another method, a reviewer's figure, an unknown unit: left alone
-    assert value_fix(fig("ghg_scope1", 2019, 45_611_000, method="llm", raw_value="45,611", raw_unit="Thousand MT")) is None
-    assert value_fix({**aes, "method": "table"}) is None and value_fix({**aes, "verified": True}) is None
-    assert value_fix(fig("ghg_scope1", 2019, 45_611, method="llm", raw_value="45,611", raw_unit="MtCO2e")) is None
+    aes2 = fig("energy_total", 2022, 70_909.726, method="llm", raw_value="70,909,726", raw_unit="thousand MWh")
+    assert value_fix(aes2) is None                                                 # beyond any company: not corrected
+    a2a = fig("ghg_scope3", 2018, 1_677.882, method="llm", raw_value="1.677.882", raw_unit="migliaia di tCO2eq")
+    assert value_fix({**a2a, "value": 1_677_882})[0] == 1_677_882_000              # "1.677.882" is read one way only
+    # already right, another method, a reviewer's figure, a unit that names no scale: left alone
+    assert value_fix({**adani, "value": 149_402_778}) is None
+    assert value_fix({**adani, "method": "table"}) is None and value_fix({**adani, "verified": True}) is None
     assert value_fix(fig("ghg_scope1", 2019, 45_611, method="llm", raw_value="45,611", raw_unit="tCO2e")) is None
+    assert number_style("1.677.882") == "eu" and number_style("51,2") == "eu" and number_style("8,56,434") == "us" and number_style("627") is None
+
+
+def test_a_number_that_reads_two_ways_is_held_not_corrected():
+    # AES: "45,611" Thousand MT. Forty-five thousand (stored without the scale) or 45.611 (stored right)? Not shown either way.
+    aes = fig("ghg_scope1", 2019, 45_611, method="llm", raw_value="45,611", raw_unit="Thousand MT")
+    assert value_fix(aes) is None and "two ways" in scale_hold(aes)
+    assert rules([aes]) == {"scale"}
+    siemens = fig("energy_total", 2023, 1_521.1, method="llm", raw_value="5,476", raw_unit="million gigajoule")
+    assert value_fix(siemens) is None and rules([siemens]) == {"scale"}             # 5.476 million GJ, in a German report
+    assert scale_hold(fig("ghg_scope1", 2019, 45_611, method="llm", raw_value="45,611", raw_unit="tCO2e")) is None
+    assert scale_hold(fig("ghg_scope1", 2019, 45_611_000, method="llm", raw_value="45,611", raw_unit="Thousand MT")) is None
 
 
 # ── stored figures: holds ───────────────────────────────────────────────────────────────────────

@@ -12,6 +12,9 @@ The checks, all on public figures only (company_checks runs them in this order):
                  "Total waste directed to disposal", "Hydrofluorocarbons (Scope 1)", "Scope 1 + 2" kept as Scope 1).
   floor, ceiling A total of zero, energy under 100 MWh, emissions or energy above what any company reports.
   number         A footnote digit read as decimals ("136,0162" is 136,016 with footnote 2).
+  scale          A model-read figure whose unit names a scale ("Thousand MT") that the stored value may lack, where
+                 the printed number can be read two ways. Where it can be read one way only, the value is
+                 corrected instead (value_fix), and the correction is kept only if the result passes every check.
   same_year      The same number kept under two different metrics in one year.
   repeat         The same number kept for two different years of one metric: one of the years is a misreading.
   energy         Scope 2 above 1.5 t per MWh of all the energy used. No grid is that dirty, so one of the two is
@@ -86,6 +89,8 @@ class Point:
 
 def _fold(ratio: float) -> str:
     r = ratio if ratio >= 1 else 1 / ratio
+    if r < 2:
+        return f"{abs(ratio - 1):.0%} {'above' if ratio >= 1 else 'below'}"
     return f"about {r:,.0f} times {'above' if ratio >= 1 else 'below'}"
 
 
@@ -180,38 +185,55 @@ def number_style(raw: str | None) -> str | None:
     return "us" if _US_NUMBER.match(t) else "eu" if _EU_NUMBER.match(t) else None
 
 
-def report_styles(rows: list[dict]) -> dict:
-    """{report id: "us" | "eu"} from how each report's own figures are printed; reports that never settle it are left out."""
-    votes: dict = {}
-    for r in rows:
-        if (style := number_style(r.get("raw_value"))):
-            votes.setdefault(r.get("report_id"), []).append(style)
-    return {rid: max(set(v), key=v.count) for rid, v in votes.items()}
-
-
-def value_fix(row: dict, style: str | None = None) -> tuple[float, str] | None:
-    """(corrected value, note) for a model-read figure whose unit names a scale that was not applied.
-
-    "45,611" with the unit "Thousand MT" was stored as 45,611 t; it is 45,611,000 t. The correction is made only
-    when the stored value is exactly the printed number without the named scale, and only when the report's way
-    of printing numbers (`style`, see report_styles) says which number "45,611" is. Nothing is guessed."""
+def _unscaled(row: dict) -> tuple[float, bool] | None:
+    """(the figure with its printed scale applied, whether the printed number is unambiguous) for a model-read figure
+    whose unit names a scale the stored value lacks; None when the stored value is right or nothing can be told."""
     metric, value = row["metric"], row.get("value")
     if row.get("method") != "llm" or row.get("verified") or not value or _family(metric) not in ("ghg", "energy", "water", "waste"):
         return None
     raw = re.sub(r"[^\d.,]", "", str(row.get("raw_value") or ""))
-    style = number_style(raw) or style
-    if style is None and _EITHER.match(raw):
+    factor = total_factor(row.get("raw_unit"), _family(metric))
+    if not factor or not raw:
         return None
-    factor, n = total_factor(row.get("raw_unit"), _family(metric)), parse_number(raw, style or "us")
-    if not factor or not n or abs(float(value) - n * factor) <= 0.01 * n * factor:
-        return None
-    right = n * factor
-    if any(abs(float(value) * s - right) <= 0.01 * right for s in _SCALES):
-        lo, hi = BOUNDS.get(METRICS[metric].unit, (0.0, float("inf")))
-        if lo <= right <= hi and plausible_for(metric, right):
-            return round(right, 4), (f"Corrected from {float(value):,.4g}: the unit printed beside it is "
-                                     f"'{str(row.get('raw_unit'))[:40]}', and that scale had not been applied.")
+    either = bool(_EITHER.match(raw))
+    for style in (("us", "eu") if either else (number_style(raw) or "us",)):
+        n = parse_number(raw, style)
+        if not n:
+            continue
+        right = n * factor
+        if abs(float(value) - right) <= 0.01 * right:
+            return None if not either else next(
+                ((r, False) for r in [parse_number(raw, "us") * factor] if any(abs(float(value) * s - r) <= 0.01 * r for s in _SCALES)), None)
+        if any(abs(float(value) * s - right) <= 0.01 * right for s in _SCALES):
+            return right, not either
     return None
+
+
+def value_fix(row: dict) -> tuple[float, str] | None:
+    """(corrected value, note) for a model-read figure whose unit names a scale that was not applied.
+
+    "537.85" with the unit "million GJ" was stored as 537.85 GJ; it is 537.85 million. The correction is made only
+    when the stored value is exactly the printed number without the named scale, and the printed number can be
+    read one way only. "45,611" can be forty-five thousand or 45.611, so such a figure is held instead (scale_hold)."""
+    found = _unscaled(row)
+    if not found or not found[1]:
+        return None
+    right, metric = found[0], row["metric"]
+    lo, hi = BOUNDS.get(METRICS[metric].unit, (0.0, float("inf")))
+    if not (lo <= right <= hi and plausible_for(metric, right)):
+        return None
+    return round(right, 4), (f"Corrected from {float(row['value']):,.4g}: the unit printed beside it is "
+                             f"'{str(row.get('raw_unit'))[:40]}', and that scale had not been applied.")
+
+
+def scale_hold(row: dict) -> str | None:
+    """Why a model-read figure is held for its scale: the unit names one, the stored value may lack it, and the
+    printed number does not say which reading is right."""
+    found = _unscaled(row)
+    if not found or found[1]:
+        return None
+    return (f"The unit beside it is '{str(row.get('raw_unit'))[:40]}', and {row.get('raw_value')} can be read two ways: "
+            f"the stored value may be missing that scale.")
 
 
 def label_hold(row: dict) -> str | None:
@@ -238,6 +260,8 @@ def row_hold(row: dict) -> tuple[str, str] | None:
     metric, value = row["metric"], row["value"]
     if (why := label_hold(row)):
         return "label", why
+    if (why := scale_hold(row)):
+        return "scale", why
     if value == 0 and metric in NO_ZERO:
         return "floor", "A total of zero: the row read is not the company's total."
     if not credible_total(metric, value):
@@ -295,14 +319,15 @@ def scale_step_holds(points: list[Point]) -> dict[int, str]:
     return out
 
 
-def company_checks(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, tuple[str, str]]:
+def company_checks(rows: list[dict], sector: str | None = None, name: str | None = None,
+                   pre: dict[int, tuple[str, str]] | None = None) -> dict[int, tuple[str, str]]:
     """{figure id: (rule, reason)} for one company's public figures. Each row is a dict with id, metric, fiscal_year,
     value, verified and rank; the checks that read the source also use raw_value, raw_unit, quote, method,
     period_label, confidence and report_id when they are there."""
     rows = [r for r in rows if r["value"] is not None]
     for r in rows:
         r["value"] = float(r["value"])
-    found: dict[int, tuple[str, str]] = {}
+    found: dict[int, tuple[str, str]] = dict(pre or {})     # holds decided by the caller (a correction that did not fit)
 
     def hold(rid: int, rule: str, why: str) -> None:
         found.setdefault(rid, (rule, why))
