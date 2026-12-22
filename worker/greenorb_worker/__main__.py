@@ -261,7 +261,7 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}
     limit = 12 if apply else 250        # a dry run lists every correction, so each can be read before it is made
     for cid, mid, old, new in res["fixes"][:limit]:
-        print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} CORRECT: {old:,.6g} -> {new:,.6g}")
+        print(f"  {names.get(cid, cid)!s:38.38} figure #{mid:<7} CORRECT {res['fixed'].get(mid, '')}: {old:,.6g} -> {new:,.6g}")
     if len(res["fixes"]) > limit:
         print(f"  ... and {len(res['fixes']) - limit} more corrections.")
     # A few of each check, so a dry run shows what every rule would do, not only the first forty changes.

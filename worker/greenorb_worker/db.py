@@ -834,7 +834,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
     A no-op until the API has applied migration 018."""
     from .audit import company_checks, value_fix
     rows = audit_rows(conn, company_id)
-    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": []}
+    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {}}
     by_company: dict[int, list[dict]] = {}
     notes: dict[int, str] = {}
     for r in rows:
@@ -853,6 +853,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
         for r in rs:
             if r["id"] in fixes:
                 out["fixes"].append((cid, r["id"], float(r["value"]), fixes[r["id"]][0]))
+                out["fixed"][r["id"]] = f"{r['metric']} {r['fiscal_year']} \"{r.get('raw_value')} {r.get('raw_unit')}\""
                 notes[r["id"]] = fixes[r["id"]][1]
         out["held"] += len(checks)
         out["companies"] += bool(checks)
