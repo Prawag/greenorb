@@ -259,6 +259,46 @@ def test_running_text_index_pages_and_cut_off_labels():
     assert rules([row("ghg_scope2", 2023, 16_859, "16,859", "tonnes", "Scope 2 Electricity consumption – location-based | 16,859 15,100")]) == set()     # Credicorp
 
 
+def test_a_table_row_with_words_from_the_next_column_is_still_a_row():
+    cintas = row("ghg_scope1", 2019, 428_551, "428,551", "tonnes", "have both financial and physical impacts, Scope 1 (gross direct) | MTCO2e | 428,551 403,030 377,772")
+    balfour = row("ghg_scope2_location", 2020, 42_701, "42,701", "tonnes",
+                  "Group’s entire supply chain will require effective Scope 2 (location-based) | 42,701 41,779 35,938")
+    godrej = row("ghg_scope1", 2022, 447.97, "447.97", "tonnes",
+                 "Total direct GHG emissions (Scope 1) Includes emissions from DG sets and company owned vehicles. | tCO2e | 668.12 447.97")
+    assert [label_hold(x) for x in (cintas, balfour, godrej)] == [None, None, None]
+    fortum = row("ghg_scope1", 2020, 48_800_000, "48.8", "million tonnes", "31.7) million tonnes of CO2-eq. Scope 1 emissions were | 17.0 16.9 17.8 48.8")
+    assert reads_as_sentence("in the year 2020 it had 31.7) million tonnes of CO2-eq. Scope 1 emissions were", "48.8", count=4) and fortum
+
+
+def test_a_label_cut_before_its_2_is_joined_again():
+    from greenorb_worker.pdf import open_document
+    from greenorb_worker.tables import extract_page
+    from tests.conftest import make_pdf
+    pdf = make_pdf([[(40, 100, "tCO2e"), (300, 100, "2021"), (380, 100, "2022"), (460, 100, "2023"),
+                     (40, 114, "Scope 1 and"), (110, 114, "2"), (300, 114, "1,688"), (380, 114, "1,697"), (460, 114, "1,704")]])
+    page = open_document(pdf).page(1)
+    got = {(c.metric, c.fiscal_year): c.value for c in extract_page(page, doc_year=2023)}
+    assert got == {("ghg_scope12_total", 2021): 1688, ("ghg_scope12_total", 2022): 1697, ("ghg_scope12_total", 2023): 1704}
+
+
+def test_a_scale_in_the_rows_own_unit_cell():
+    amgen = row("ghg_scope12_total", 2021, 191, "191", "tonnes", "Total Carbon Scope 1 and 2 2 | 1,000 MT CO2Eq | 296 275 191 165 165")
+    assert value_fix(amgen)[0] == 191_000
+    assert value_fix({**amgen, "value": 191_000}) is None
+    either = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | 1,000 MT CO2Eq | 1,029")
+    assert value_fix(either) is None                                                 # 1,029 or 1.029: nothing in the row says
+    settled = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | 1,000 MT CO2Eq | 1,029 998.5")
+    assert value_fix(settled)[0] == 1_029_000
+    assert value_fix(row("ghg_scope1", 2022, 33_718, "33,718", "Mt (megatonnes)", "Scope 1 | MtCO2e | 33,718 23,721")) is None
+
+
+def test_a_fall_that_is_undone_the_next_year():
+    cgn = [fig("ghg_scope2", 2022, 300_000), fig("ghg_scope2", 2023, 21), fig("ghg_scope2", 2024, 200_000)]
+    assert held(cgn) == {cgn[1]["id"]}
+    lasting = [fig("ghg_scope2_market", 2021, 90_000), fig("ghg_scope2_market", 2022, 80_000), fig("ghg_scope2_market", 2023, 20), fig("ghg_scope2_market", 2024, 0.0)]
+    assert held(lasting) == set()
+
+
 def test_numbers_that_cannot_be_the_figure():
     other = row("ghg_scope3", 2024, 1_204_000, "1,204,000", "tonnes", "Total Scope 3 emissions | 1,204,000")
     coles = row("ghg_scope2_location", 2024, 2_008, "2008", "tonnes", "► Scope 2 greenhouse gas emissions location-based (t CO2-e) | 2008")

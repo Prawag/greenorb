@@ -849,6 +849,10 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
         for r in fixed:
             if r["id"] in fixes and r["id"] not in unfit and (why := doubtful_for_office(r["metric"], r["value"], rs[0].get("sector"))):
                 unfit[r["id"]] = ("scale", why)
+        # One doubtful unit puts the report's other figures counted the same way in doubt too.
+        shaky = {r["report_id"] for r in rs if r["id"] in unfit and "in doubt" in unfit[r["id"]][1]}
+        unfit.update({r["id"]: ("scale", "The unit printed in this report is in doubt: another of its figures would be out of proportion with it.")
+                      for r in rs if r["id"] in fixes and r["id"] not in unfit and r["report_id"] in shaky})
         if unfit:
             fixes = {i: f for i, f in fixes.items() if i not in unfit}
             fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]

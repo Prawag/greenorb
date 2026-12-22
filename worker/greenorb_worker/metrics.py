@@ -128,12 +128,18 @@ _FORM_LABEL = re.compile(r"break\s*-?\s*up|if\s+available|please\s+(?:specify|pr
 _ENDS_AT_FIGURE = re.compile(r"(?:\b(?:was|were|is|are|of|at|to|reached|totall?ed)|[:=])\s*$", re.I)
 
 
-def reads_as_sentence(label: str, raw: str | None = None) -> bool:
+def reads_as_sentence(label: str, raw: str | None = None, *, count: int = 1, unit_cell: bool = False) -> bool:
     """The "label" is running text that happened to sit beside a number, not a row of a table. Figures in sentences
     are the prose reader's job, which checks what the number belongs to. A sentence that ends right at a figure of
-    four digits or more ("Our total energy consumption was | 815,158") is the exception."""
+    four digits or more ("Our total energy consumption was | 815,158") is an exception, and so is a real table row
+    whose label picked up words from the next column: it prints its own unit cell and several years, or three or
+    more figures right after the metric's name."""
     plain = re.sub(r"\([^()]*\)", " ", re.sub(r"\s+", " ", label)).strip()
     if len(plain.split()) < 8 or _FORM_LABEL.search(label) or not _FINITE_VERB.search(plain):
+        return False
+    if unit_cell and count >= 2:
+        return False
+    if count >= 3 and not _ENDS_AT_FIGURE.search(plain) and _match(" ".join(label.split()[-6:])):
         return False
     return not (_ENDS_AT_FIGURE.search(plain) and len(re.sub(r"\D", "", str(raw or ""))) >= 4)
 

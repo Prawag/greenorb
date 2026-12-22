@@ -26,7 +26,7 @@ def _norm(s: str) -> str:
 # Order matters: most specific first. Patterns run on the original-case text with re.I unless noted.
 # Chinese, Japanese and Korean reports count in ten thousands (万) and hundred millions (亿): "10,000 tonnes",
 # "Ten thousand tons of", "0,000s", "100 million tonnes". The figure beside them is that many times larger.
-_TEN_K = r"(?:\b(?:ten|10)[\s-]*thousands?|(?<![\d,.])10[,.]?000|(?<![\d,.])0,000s?|[万萬])"
+_TEN_K = r"(?:\b(?:ten|10)[\s-]*thousands?|\b10\s?k\b|(?<![\d,.])10[,.]?000|(?<![\d,.])0,000s?|[万萬])"
 _HUNDRED_M = r"(?:\b(?:a\s+|one\s+)?(?:100|hundred)\s+millions?|[亿億])"
 _TONNE = r"\s*-?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?\b|tons?\b|mt\b|t\b|tco2|吨|噸)"
 _CUBIC = r"\s*-?\s*(?:of\s+)?(?:m3\b|cubic\s*met(?:re|er)s?|kl\b|立方米)"
@@ -148,7 +148,7 @@ _COUNTED = r"\s*-?\s*(?:of\s+)?(?:metric|standard|tonnes?\b|tons?\b|t\b|tce\b|m3
 _SCALES = [
     (re.compile(_HUNDRED_M + _COUNTED, re.I), 1e8, "hundred million"),
     # "10,000" counts as a scale only right before a unit: "10,000 employees" is not one.
-    (re.compile(rf"\b(?:ten|10)[\s-]*thousands?\b|(?<![\d,.])0,000s?\b|(?<![\d,.])10[,.]?000{_COUNTED}|[万萬]", re.I), 1e4, "ten thousand"),
+    (re.compile(rf"\b(?:ten|10)[\s-]*thousands?\b|\b10\s?k\b{_COUNTED}|(?<![\d,.])0,000s?\b|(?<![\d,.])10[,.]?000{_COUNTED}|[万萬]", re.I), 1e4, "ten thousand"),
     (re.compile(r"\bcrores?\b|\bcr\.?(?=\s*(?:kl|lit|gj|kwh|units?)\b)", re.I), 1e7, "crore"),
     (re.compile(r"\blakhs?\b|\blacs?\b", re.I), 1e5, "lakh"),
     (re.compile(r"\bin\s+billions?\b|\(\s*billions?\s*\)|\b(?:billion|bn)\s+(?=[a-z])", re.I), 1e9, "billion"),

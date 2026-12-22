@@ -230,8 +230,10 @@ def _counted(row: dict) -> tuple[float | None, str] | None:
     label, cell = parts[0], " ".join(parts[1:-1])
     name = counted_in(cell) or counted_in(label)
     n = parse_number(row.get("raw_value"), "us")
-    if not name or not n:
+    if not n:
         return None
+    if not name:
+        return _cell_scale(row, cell, parts[-1])
     text = cell if counted_in(cell) else label
     u = match_row_unit(text, _family(row["metric"])) or match_row_unit(label, _family(row["metric"]))
     if u is None or u.label == "Mt (megatonnes)":
@@ -241,6 +243,27 @@ def _counted(row: dict) -> tuple[float | None, str] | None:
         return None
     steps = [right * 10.0**k for k in range(-8, 9)]
     return (right, name) if any(abs(float(value) - x) <= 0.005 * x for x in steps) else (None, name)
+
+
+def _cell_scale(row: dict, cell: str, values: str) -> tuple[float | None, str] | None:
+    """_counted for the usual scales, where the row's own unit cell prints one ("1,000 MT CO2Eq", "million GJ") and
+    the stored value lacks it. A number that reads two ways ("1,029") is settled by the others in its row, or left."""
+    family, raw = _family(row["metric"]), re.sub(r"[^\d.,]", "", str(row.get("raw_value") or ""))
+    factor = total_factor(cell, family) if cell else None
+    plain = total_factor(re.sub(r"thousands?|millions?|billions?|1[,.]000|['’`]?000s?", " ", cell, flags=re.I), family) if factor else None
+    if not factor or not plain or round(factor / plain) not in (1000, 1_000_000, 1_000_000_000):
+        return None
+    style = number_style(raw)
+    if style is None and _EITHER.match(raw):
+        votes = {number_style(re.sub(r"[^\d.,]", "", t)) for t in values.split()} - {None}
+        if len(votes) != 1:
+            return None
+        style = votes.pop()
+    n = parse_number(raw, style or "us")
+    right = (n or 0) * factor
+    if not n or abs(float(row["value"]) - right) <= 0.01 * right or abs(float(row["value"]) - n * plain) > 0.01 * n * plain:
+        return None                          # right already, or off by something else than exactly this scale
+    return right, {1000: "thousand", 1_000_000: "million"}.get(round(factor / plain), "billion")
 
 
 def value_fix(row: dict) -> tuple[float, str] | None:
@@ -291,9 +314,9 @@ def label_hold(row: dict) -> str | None:
         return None
     if "raw_value" in row:
         raw = row.get("raw_value")
-        if reads_as_sentence(label, raw):
-            return f"Read from running text (\"{label[:70]}\"), not from a row of a table."
         count = len([t for t in quote.split(" | ")[-1].split() if parse_number(t, "us") is not None])
+        if reads_as_sentence(label, raw, count=count, unit_cell=quote.count(" | ") >= 2):
+            return f"Read from running text (\"{label[:70]}\"), not from a row of a table."
         if (why := not_a_figure(label, raw, count, bool(row.get("raw_unit")), metric)):
             return f"Not a figure of this metric: {why}."
     now = match_metric(label)
@@ -387,6 +410,11 @@ def scale_step_holds(points: list[Point]) -> dict[int, str]:
         fold = max(p.value / level, level / p.value)
         if not p.verified and max(p.value, level) >= PAIR_FLOOR and any(abs(fold / s - 1) <= 0.08 for s in (1e3, 1e6)):
             out[p.id] = f"{_fold(p.value / level)} this company's other years (around {level:,.0f}): a lost or added scale."
+            continue
+        # A hundred-fold fall that is undone the year after is a misreading: a real one lasts.
+        before, after = [q.value for q in pts if q.year < p.year], [q.value for q in pts if q.year > p.year]
+        if not p.verified and before and after and min(min(before), min(after)) >= 100 * p.value and level >= PAIR_FLOOR:
+            out[p.id] = f"A hundred times or more below every year before and after it (around {level:,.0f}); a real fall would last."
     return out
 
 
