@@ -31,6 +31,11 @@ _FOREIGN = re.compile(r"\$|\busd\b|€|\beur\b|£|\bgbp\b", re.I)
 _EMPLOYEES = re.compile(r"total\s+employees\s*\(\s*d\s*\+\s*e\s*\)", re.I)
 
 
+# What stands between the word and a number when that number is something else's: "Turnover (consolidated) EBITDA* | INR
+# 43124.14 Crore", "(ii) Turnover (in Rs.) | 4. Permanent (F) 1204 1102 91.53 102 8.47 3,190 Crore" (two columns of a page).
+_NEXT_ITEM = re.compile(r"\bnet\s*worth\b|\bebitda\b|\bebit\b|\bp(?:at|bt)\b|\bprofits?\b|\bpaid[\s-]*up\b|\bshare\s+capital\b|\bpermanent\b|\bworkers?\b|\bmarket\s+cap\w*|\bdividends?\b|\bcapital\s+employed\b|\btotal\s+assets\b", re.I)
+
+
 _MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 # "(as on March 31, 2024)", "as at 31st March 2025", "for FY 2024-25", "31.03.2025": dates and periods, not amounts.
 _DATE = re.compile(
@@ -53,7 +58,7 @@ def read_turnover(text: str) -> tuple[float, str, int, int] | None:
         if _NOT_SALES.search(text[max(0, m.start() - 60): m.start()]) or _NOT_SALES_AFTER.match(text[m.end(): m.end() + 40]):
             continue  # "As a percentage to total turnover", "Capital asset turnover ratio", "employee turnover rate"
         window = text[m.start(): m.end() + 90].split("\n\n")[0]
-        cut = re.search(r"net\s*worth", window, re.I)
+        cut = _NEXT_ITEM.search(window)
         if cut:
             window = window[: cut.start()]
         if _FOREIGN.search(window):

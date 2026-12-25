@@ -68,6 +68,7 @@ _TWICE = re.compile(r"\b(FY\s?'?\d{2,4}|(?:19|20)\d\d)\1\b", re.I)              
 _ASSURED = re.compile(r"(?<=\d)\s?[Δ∆◊]+(?!\s*\d)")                                       # "18,883Δ/83%": assured
 
 
+_CIRCLED = re.compile(r"(?<=[\d%])\s?[\u24b6-\u24e9\u2713\u2714]+")                                # "31.2%Ⓐ 20.0%Ⓐ": assured
 _CUT_NUMBER = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})*)(?:,[ \u00a0]|[ \u00a0],)(\d{3})(?!\d|[.,]\d)")
 _WITH_COMMA = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?!\d)")
 
@@ -75,7 +76,7 @@ _WITH_COMMA = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?!\d)")
 def clean(text: str) -> str:
     """A page's text, or a stored quote, without what is printed but says nothing: marks nobody sees, a mark for
     assurance against a figure, headings printed twice, a space inside a number ("229,252 | 217, 975")."""
-    text = _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text)))
+    text = _CIRCLED.sub("", _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text))))
     if _CUT_NUMBER.search(text):           # only in a row that prints others like it: "sites 12, 150 and 200" is a list
         text = "\n".join(_CUT_NUMBER.sub(r"\1,\2", x) if _CUT_NUMBER.search(x) and _WITH_COMMA.search(x) else x for x in text.split("\n"))
     return text
@@ -505,6 +506,8 @@ def method_below(lines: list[str], i: int) -> str | None:
         return found.pop() if len(found) == 1 else None
     if _METHOD.search(lines[i]) or not named(i + 1) or _titled_above(lines, i, named):
         return None
+    if re.search(r"\bscope\b", lines[i + 1], re.I) and not re.match(r"\s*\(", lines[i + 1]):
+        return None                       # "... Location Based | CO2e Emissions 155,100 | Scope 2 Indirect Purchased Energy Market Based": the next row's label
     top = i
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
         top -= 2                          # figures, method, figures, method: which of the two comes first?
@@ -543,6 +546,9 @@ def method_above(lines: list[str], i: int) -> str | None:
         found = {m.group(1).lower() for m in _METHOD.finditer(lines[u])}
         return found.pop() if len(found) == 1 and len(lines[u].split()) <= 9 else None
     return None
+
+
+_SCOPE_1_AND = re.compile(r"\bscopes?\s*1\s*(?:and|&|\+)\s*$", re.I)
 
 
 def scope_below(lines: list[str], i: int) -> set[int]:
@@ -594,10 +600,13 @@ def scope_after(lines: list[str], i: int, raw: str) -> tuple[int, str | None] | 
     """(scope, "market" or "location") when a sentence names the scope behind the number: "147,758 tCO2e were Scope 1, and
     25,035 tCO2e were Scope 2 market-based (156,753 tCO2e Scope 2 location-based)". In "Scope 1 98 t Scope 2 35 t" the
     word behind 98 t belongs to the next number: without a verb, it counts only inside brackets."""
-    rest = " ".join([lines[i].partition(raw)[2], *lines[i + 1: i + 3]])
+    before, _, after = lines[i].partition(raw)
+    rest = " ".join([after, *lines[i + 1: i + 3]])
     m = _SCOPE_AFTER.match(rest)
     if m is None or not (m.group("verb").strip() or re.match(r"[^()\d]*\)", rest[m.start("rest"):])):
         return None
+    if re.search(r"\bscopes?\s*[123]\s*\)?\s*[:=]?\s*$", before, re.I) or re.match(r"[^()\d]*\)\s*[:=]?\s*\d", rest[m.start("rest"):]):
+        return None                       # "GHG emissions (Scope 1) 28,383.13 tonnes CO2 equivalents GHG emissions (Scope 2) 240,987.49"
     if m.group("verb").strip().lower().rstrip(" ,") in ("our", "the", "direct", "indirect") or re.match(r"[^.;()]{0,25}\b(?:were|was|are|is|amounted|totall?ed|stood|of)\s+\d", rest[m.end("n"):], re.I):
         return None                       # "... tonnes. Our Scope 2 emissions were 35"
     how = _METHOD.search(m.group("rest"))
@@ -1137,7 +1146,7 @@ def one_gas(lines: list[str], i: int, own: str) -> str | None:
 
 _PART_OF = re.compile(r"\b\d{1,3}(?:\.\d+)?\s?%\s+of\s+(?:[\w'’-]+\s+){0,4}?(?:scopes?\b|emissions?\b|ghg\b)[^.;()]{0,40}\(\s*$"             # "77% of Scope 1 and 2 emissions (153,958 tCO2e)"
                       r"|\b(?:includ(?:es|ing|ed)|exclud(?:es|ing|ed))\s+(?:about\s+|approximately\s+|around\s+)?$", re.I)      # "Scope 1 emissions includes 40,000 MT of"
-_AVOIDED = re.compile(r"\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
+_AVOIDED = re.compile(r"\b(?:emissions?|co2e?|carbon|ghg\))\s+(?:savings?|reductions?)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was|equal\w*|estimated)\b|\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
 
 
 def two_methods(lines: list[str], i: int, cells: list[str]) -> bool:
@@ -1363,6 +1372,9 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
 _ABLED = re.compile(r"differently\s+abled", re.I)
 
 
+_SHIFTED_PPP = re.compile(r"DGMXVWHG|3XUFKDVLQJ|3DULW\\?\\?")          # "adjusted", "Purchasing", "Parity", every letter 29 places too early
+
+
 _ANNUAL = re.compile(r"\b(?:annual|integrated)\s+(?:integrated\s+)?report\s*(?:FY\s*)?((?:19|20)\d\d)\s*[-–/]\s*((?:20)?\d\d)(?!\d)", re.I)
 
 
@@ -1419,6 +1431,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     if kind == "intensity":               # its label and unit are read by their own strict rule (units.ratio_unit); its column is not
         line_row = row_in_line(lines[out.line], raw) if out.line is not None else None
         out.label, out.unit = "total", ROW
+        if out.line is not None and _SHIFTED_PPP.search(" ".join(lines[max(0, out.line - 1): out.line + 2])):
+            out.label, out.why["label"] = "part", "adjusted for purchasing power parity"
         spot = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
         if spot and spot.kind == "parts":
             out.whole, out.why["whole"] = False, spot.why
@@ -1464,6 +1478,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.why.pop("scopes", None)
         if wants and beside and (beside - wants or not beside & wants or (table and len(wants) == 2 and beside != wants and _ends_there(lines, out.line, line_row[0]))):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
+        if wants and 1 not in wants and out.line and not after and (cut := _SCOPE_1_AND.search(lines[out.line - 1])):
+            out.why["scopes"] = f"the label begins on the line above: \"{cut.group(0).strip()}\""          # "GHG Emissions - Total Scope 1 and | 70,660 50,409 48,454 Scope 2 (Market-Based)" (FIS)
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
             out.why["scopes"] = f"the words under it say Scope {' and '.join(map(str, sorted(under)))}"
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
@@ -1584,7 +1600,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.metric = f"ghg_scope2_{after[1]}" if metric != f"ghg_scope2_{after[1]}" else None
         elif below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
-        elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None)
+        elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None) or (method_word(unit_cell) if table and not re.search(r"\b(?:location|market)\b", label, re.I) else None)
                                                                            or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):
             out.metric = f"ghg_scope2_{stated}" if metric != f"ghg_scope2_{stated}" else None
         elif metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
@@ -1798,7 +1814,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         plain = lambda t: _BASE_YEAR.sub(" ", _SINCE.sub(" ", _STANDARD.sub(" ", _COMPARED.sub(" ", t.replace(raw, " ")))))  # noqa: E731
         own = [x if u == out.line or not is_title_of_report(lines, u) else "" for u, x in enumerate(lines)]
         named = set(years_in(plain(line))) or set(years_in(plain("\n".join(own[max(0, out.line - 6): out.line + 1]))))
-        alone = len(_numbers([c.rstrip("%") for c in cells])) == 1 or total is not None
+        alone = (len(_numbers([c.rstrip("%") for c in cells])) == 1 and len(_numbers([c.rstrip("%") for c in printed_row])) <= 1) or total is not None
         out.seen = "beside" if beside and not table else "told" if len(told) == 1 and not table else "line" if year in years_in(plain(line)) else "block" if named == {year} else "page"
         if beside and not table:
             out.year = NEARBY if int(beside.group(1)) == year else CONFLICT
@@ -1819,6 +1835,11 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         elif not named and alone and doc_year == year:
             # The only figure of its row, with no year near it: the report's year, if the page or the report's tables say so.
             printed = {y for x in own for y in years_in(plain(x))}
+            later = {y for y in printed if year < y < 2028}
+            if year not in printed and later:
+                out.year = CLAIMED
+                out.why["year"] = f"the page speaks of {max(later)} and not of {year}"          # Fortum's "Financials 2024", kept under 2018
+                return
             out.year = NEARBY if printed == {year} else REPORT if year in printed else COVER
             out.firm = out.year == NEARBY           # the page prints no other year at all
         elif named and year not in named and len(named) == 1:

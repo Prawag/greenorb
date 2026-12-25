@@ -779,7 +779,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
     usual = named_after_its_year(rows, newest)
     for r in rows:
         k = looks.get(r["id"])
-        if k and k.year in ("report", "cover") and (newest.get(r.get("report_id")) == r["fiscal_year"] or r.get("report_id") not in newest and usual and r["fiscal_year"] == r.get("report_year")):
+        if k and k.year in ("report", "cover") and (newest.get(r.get("report_id")) == r["fiscal_year"] or r.get("report_id") not in newest and usual and r["fiscal_year"] == r.get("report_year") and METRICS[r["metric"]].kind != "denominator"):
             out[r["id"]].add("year")
     good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]]))}      # filed data is its own proof
     for _ in range(2):
