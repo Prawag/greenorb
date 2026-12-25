@@ -492,6 +492,14 @@ def test_the_method_stands_in_the_title_of_the_block():
             "GHG EMISSIONS (tCO2e) (MARKET-BASED)", "Group Scope 2: electricity indirect emissions 101 114 64", "Total Scope 1 & 2 emissions (location-based) 9,516 11,788 14,809"]
     assert see(page, "Group Scope 2: electricity indirect emissions | 101 114 64", "101", 2021, "ghg_scope2", company="AIB").metric == "ghg_scope2_market"
     assert see(page, "Gross Scope 2: electricity indirect emissions | 5,863 7,575 10,025", "5,863", 2021, "ghg_scope2", company="AIB").metric == "ghg_scope2_location"
+    # GE HealthCare: the label's bracket goes on behind the figures, or on the next line.
+    page = ["2019 2020 2021 2022", "market based)", "Scope 1 emissions (metric tons of CO2 equivalent) 137,254 119,550 117,475 118,841",
+            "Scope 2 emissions (metric tons of CO2 equivalent, 192,207 174,852 174,451 122,914 Imaging systems landfill weight (kg) 331,705 market based)",
+            "Scope 2 emissions (metric tons of CO2 equivalent, 197,717 179,818 180,451 180,011", "location based) Ultrasound (EU) landfill weight (kg) 938"]
+    row = "Scope 2 emissions (metric tons of CO2 equivalent, | 197,717 179,818 180,451 180,011"
+    assert see(page, row, "197,717", 2019, "ghg_scope2", company="GE HealthCare").metric == "ghg_scope2_location"
+    row = "Scope 2 emissions (metric tons of CO2 equivalent, | 192,207 174,852 174,451 122,914"
+    assert see(page, row, "192,207", 2019, "ghg_scope2", company="GE HealthCare").metric == "ghg_scope2_market"
 
 
 def test_page_numbers_before_a_unit_of_two_words():
@@ -508,3 +516,24 @@ def test_units_as_they_come_out_of_a_pdf():
     assert k.unit == "row"
     page = ["305-7 Significant air emissions | (tons)", "2018 2017", "Total scope 1 and 2 GHG emissions 1,002 1,026"]
     assert see(page, "Total scope 1 and 2 GHG emissions | 1,002 1,026", "1,002", 2018, "ghg_scope12_total", company="ABB").unit == "none"
+    page = ["Air emissions: Science Based Targets, ktons", "2021 2020 2019", "Scope 1, CO2e 1,410 1,445 1,537", "Total Scope 1 and 2, CO2e 2,697 2,735 2,908"]
+    assert see(page, "Scope 1, CO2e | 1,410 1,445 1,537", "1,410", 2021, factor=1000.0, company="Essity").unit == "caption"
+
+
+def test_a_scale_that_is_cut_up_or_abbreviated():
+    """Fresenius' "in thou.", Aramco's label over three lines and Estée Lauder's side heading were read as plain tonnes."""
+    page = ["laboratories and facilities all over the world, in all countries of the group: t CO2 equivalents in thou. 2020 2019 2018 2017 and more text beside it",
+            "Total 1,521 1,510 1,534 n.a.", "Scope 1 537 517 521 n.a.", "GHG emissions in t CO2 e"]
+    k = see(page, "Scope 1 | 537 517 521 n.a.", "537", 2020, company="Fresenius")
+    assert k.unit == "conflict" and k.value == 537_000
+    page = ["Key figures 2024 2023", "Scope 2 market-based 12.4 13.0 Scope 2 emissions decreased by 4.6% compared to 2023,", "emissions (million metric primarily due to a reduction in the emission factor of",
+            "tons of CO2e) imported power and steam."]
+    k = see(page, "Scope 2 market-based emissions (million metric | 12.4 13.0", "12.4", 2024, "ghg_scope2_market", company="Aramco")
+    assert k.unit == "conflict" and k.value == 12_400_000
+    page = ["FY22 FY21 FY20", "Scope 1 27.8 24.1 27.2", "EMISSIONS: Electricity 0.0 0.0 0.0", "(THOUSAND Scope 2 Location-based 54.8 54.0 55.9", "METRIC TONS CO2", "EQUIVALENT)"]
+    assert see(page, "Scope 1 | 27.8 24.1 27.2", "27.2", 2020, company="Estée Lauder").unit == "conflict"
+    # Tonnes that are only named somewhere else on the page prove a long number and not a short one.
+    page = ["2020 2019", "Scope 1 537 517", "GHG emissions in t CO2e"]
+    assert see(page, "Scope 1 | 537 517", "537", 2020, company="Acme").unit == "none"
+    page = ["2020 2019", "Scope 1 537,412 517,008", "GHG emissions in t CO2e"]
+    assert see(page, "Scope 1 | 537,412 517,008", "537,412", 2020, company="Acme").unit == "page"

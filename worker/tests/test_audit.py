@@ -557,8 +557,10 @@ def test_years_of_one_row_share_a_unit():
     row, other = (439, 107, "Group Scope 2"), (1, 2, "x")
     p = lambda i, year, value, row=None, proven=True: Point(i, year, value, False, (), row, proven)  # noqa: E731
     aib = [p(1, 2021, 1010, row), p(2, 2020, 1140, row), p(3, 2019, 640, row), p(4, 2016, 53_440, row)]
-    assert series_holds(aib) == {}                                                                # what the company did
-    assert list(series_holds([*aib[:3], p(4, 2016, 53_440, row, False)])) == [4]                  # not proven: it may be another column's
+    assert series_holds(aib, "high") == {}                                                        # what certificates did
+    assert list(series_holds([*aib[:3], p(4, 2016, 53_440, row, False)], "high")) == [4]          # not proven: it may be another column's
+    assert list(series_holds(aib)) == [4]                                                         # but nobody's fuel falls fifty-fold in a year
+    assert series_holds([p(1, 2020, 340, row), p(2, 2021, 1_000, row), p(3, 2022, 316, row), p(4, 2023, 3_951, row)]) == {}      # AerCap
     # ADIB's "Total Water Consumption (Litres)": two of its three years are far below what later reports give, the third just less so.
     adib = [p(1, 2018, 4_096, row), p(2, 2019, 4_802, row), p(3, 2020, 5_646, row), p(4, 2022, 93_114, other), p(5, 2023, 44_410, other), p(6, 2024, 79_809, other)]
     assert set(series_holds(adib)) == {1, 2, 3}

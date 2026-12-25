@@ -66,6 +66,7 @@ PAIR_FACTOR, PAIR_FLOOR = 50.0, 10_000.0    # two lone years this far apart, at 
 SERIES_FLOOR = 1_000.0       # below this, a company's small totals do swing several-fold from year to year
 TOTAL_FACTOR = 1.5           # one Scope 2 reading known: the total may use the other method
 TOTAL_FACTOR_BOTH = 1.10     # location- and market-based both known: the total must be near one of the sums
+ROW_FACTOR = 20.0            # further than this no company moves within a year: a slip in its own table ("10.79 0.22")
 SCOPE3_FACTOR = 100.0        # Scope 3 grows many-fold as categories are added; a hundred-fold is another unit
 GRID_MAX = 1.5               # tCO2e per MWh: above the dirtiest grids (about 1.0 to 1.2)
 SCOPE1_PER_MWH_MAX = 3.0     # with Scope 2 also too high for the energy, the energy figure is the wrong one
@@ -164,9 +165,9 @@ def series_holds(points: list[Point], mode: str = "both", factor: float = FACTOR
     for ps in rows.values():
         far, close = [p for p in ps if p.id in out], [p for p in ps if p.id not in out]
         if far and any(level / 3 < p.value < 3 * level for p in close):
-            for p in far:
-                if p.proven:
-                    del out[p.id]          # one row has one unit: "101 114 64 45 49 5,344" is what the company did
+            for p in far:                  # one row has one unit: "101 114 64 45 49 5,344" is what the company did, and "34 100 316 3,951"
+                if p.proven and (mode == "high" or 1 / ROW_FACTOR < p.value / level < ROW_FACTOR):
+                    del out[p.id]
         elif close and len(far) >= len(close):
             for p in close:
                 if not p.verified:
@@ -937,9 +938,14 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
                                     ": one of the two has the wrong scale, and both print a unit."))
             continue
 
+        # A row whose label the law defines covers the whole company: Sun Pharmaceutical's own report counts 38,729 t for its
+        # plants in India on two pages, and its statutory form 156,242 t on one.
+        lawful = [any(_FORM_ROW.search(r.get("quote") or "") for r in c) for c in clusters]
+        by_law = high if lawful[-1] and sum(lawful) == 1 else None
+
         def score(c: list[dict]) -> tuple:
             reports = {r["report_id"] for r in c}
-            return (any(r.get("verified") for r in c), any(r.get("method") == "xbrl" for r in c), len(reports),
+            return (any(r.get("verified") for r in c), any(r.get("method") == "xbrl" for r in c), c is by_law, len(reports),
                     len({(r["report_id"], r.get("page")) for r in c}), any(settled.get(r["id"], set()) & {"label", "whole"} for r in c),
                     any((_USED if metric in SHARES else _WHOLE).search((r.get("quote") or "").split(" | ")[0]) for r in c))
         ranked = sorted(clusters, key=score, reverse=True)

@@ -47,7 +47,7 @@ _TONNE = r"\s*-?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?\b|tons?\b|mt\b|t\b|tco2|�
 # A tonne as it is written after a scale: "metric tons", "tCO2e", "MT", "t-CO2", "teq".
 _TCO2 = r"(?:metric\s*)?(?:tonnes?|tons?|mt|teq|t)(?:\b|(?=[\s-]?co2))"
 # The scale after the unit: "tCO2e in thousands", "MTCO2e (000s)", "CO2e, thousands".
-_CO2_THEN = r"co2\w*\s*(?:,\s*|\(\s*|x\s*|in\s+)+(?:in\s+)?"
+_CO2_THEN = r"co2\w*\s*(?:-?\s*equivalents?\s*)?(?:,\s*|\(\s*|x\s*|in\s+)+(?:in\s+)?"
 # "TMTCO2e", "in TMT", "(KMT)": thousand metric tonnes. Bare "TMT" is also a kind of steel bar.
 _TMT = r"\b[tk]mt\s*-?\s*co2|\(\s*[tk]mt\s*\)|\bin\s+[tk]mt\b|^\s*[tk]mt\s*$|\bktpa\b"
 _LATIN_TONNE = r"\s+(?:de\s+|di\s+|d'\s*)?(?:toneladas?|tonnes?|tonnellate|tonnen|tco2|t\b)"
@@ -58,8 +58,8 @@ _GHG = [
     (r"\b(?:billion|bn)\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b|\bgt\s*-?\s*co2|\bgigatonn?es?\b", 1e9, "billion tonnes"),
     (rf"\b(?:millions?|mn|mio|mln|mil|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b|\bmmtpa\b|\bmmt\s*co2|\btg\s*-?\s*co2|\bmnt(?:\b|\s*co2)|(?<![£$€₹\w])(?<![£$€₹]\s)m\s+t\s*-?\s*co2|\b(?:millones|millions|milh[õo]es|milioni|millionen){_LATIN_TONNE}|\bmt\s*mn\b|\bmega\s*-?\s*tonn?e?s?\b|{_CO2_THEN}millions?\b", 1e6, "million tonnes"),
     (r"(?:^|[^A-Za-z])Mt\s*(?:CO2|CO|of\s+CO2|e\b|\b)", 1e6, "Mt (megatonnes)"),  # case-sensitive below
-    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|\bkt\s*-?\s*co2|\bgg\b|\bgg\s*-?\s*co2|{_TMT}|(?<![\w.])k\s+t\s*-?\s*co2|\b(?:miles|milhares|milliers|migliaia){_LATIN_TONNE}|"
-     rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}|\(\s*['`]?000s?\s*\)|\bin\s+thousands?\b|{_CO2_THEN}(?:thousands?\b|['`]?000s?\b)", 1e3, "thousand tonnes"),
+    (rf"\b(?:thousands?|thou|thsd|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|\bkt\s*-?\s*co2|\bgg\b|\bgg\s*-?\s*co2|{_TMT}|(?<![\w.])k\s+t\s*-?\s*co2|\b(?:miles|milhares|milliers|migliaia){_LATIN_TONNE}|"
+     rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}|\(\s*['`]?000s?\s*\)|\bin\s+(?:thousands?|thou|thsd)\b|{_CO2_THEN}(?:thousands?\b|thou\b|thsd\b|['`]?000s?\b)", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b|\bu\.?\s?s\.?\s+(?:short\s+)?tons?\b", 0.907185, "short tons"),
     (r"\bkg\s*co2|\bkilograms?\b|\bkgco2e?\b|\bco2\w*\s*\(?\s*kgs?\b|\bkgs?\s+(?:of\s+)?co2", 1e-3, "kilograms"),
     (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?(?:\b|(?=co2))|\btco2e?\b|\bt\s*-?\s*co2|\btonn?e?s?\s*-?\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b|\bteq\s*co2|\btco2", 1.0, "tonnes"),
