@@ -97,6 +97,8 @@ _CONTRADICTS = {
         (r"\b(?:transport|transportation|buildings?|facilities|cement|steel|mining|retail)\s+only\b", "a part"),
         (r"\btonnes?\s+of\s+(?:steel|cement|product)|\bemployees?\s+in\s+scope", "another measure"),
         (r"\blandfill\s+weight|\bwater\s+(?:intake|withdrawal|consumption)|\bnumber\s+of\b", "another measure"),
+        (r"\bscope\s*3\s*\.\s*\d|\bfuel-?\s+and\s+energy-?\s*related\s+activities", "one category of Scope 3"),
+        (r"\bscope\s*3\b\W*other\b(?!\s+(?:indirect|energy|ghg|relevant))|\bother\s+scope\s*3\b(?!\s*\)?\s*(?:indirect|ghg))", "a part of Scope 3"),
         (r"\btransmission\s+and\s+distribution\s+loss|\bdelivery\s+system\s+loss|\bsystem\s+losses\b", "one source"),
     ],
     "energy": [

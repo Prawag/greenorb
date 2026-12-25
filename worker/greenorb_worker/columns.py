@@ -11,7 +11,7 @@ text, notes and changes in percent stand beside the figures. What is known about
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from .numbers import find_periods, parse_number
@@ -83,19 +83,23 @@ def columns(line: str) -> tuple[Column, ...]:
 
 
 @lru_cache(maxsize=50_000)
-def runs(line: str) -> tuple[tuple[int | None, ...], ...]:
-    """The headings on a line that stand together: "2024 2025 | Description | 2019 2023 2024 2025" is two tables. A sentence
-    that mentions years ("in 2021, compared with 2020") has none."""
-    out: list[list[int | None]] = []
+def titled_runs(line: str) -> tuple[tuple[tuple[int | None, ...], str], ...]:
+    """The headings on a line that stand together, each with the words in front of it: "Emissions (tCO2e) 2024 2025 | GHG
+    intensity 2024 2025" is two tables. A sentence that mentions years ("in 2021, compared with 2020") has none."""
+    out: list[tuple[list[int | None], str]] = []
     last: Column | None = None
     for c in columns(line):
-        gap = line[last.end: c.start].translate(_DASHES) if last else ""
+        gap = line[last.end if last else 0: c.start].translate(_DASHES)
         if last is not None and len(gap) <= 60 and _GAP.match(gap):
-            out[-1].append(c.year)
+            out[-1][0].append(c.year)
         else:
-            out.append([c.year])
+            out.append(([c.year], gap.strip()))
         last = c
-    return tuple(tuple(r) for r in out if len({y for y in r if y is not None}) >= 2)
+    return tuple((tuple(r), title) for r, title in out if len({y for y in r if y is not None}) >= 2)
+
+
+def runs(line: str) -> tuple[tuple[int | None, ...], ...]:
+    return tuple(r for r, _ in titled_runs(line))
 
 
 def years_in(text: str) -> list[int]:
@@ -200,6 +204,7 @@ class Place:
     year: int | None = None      # exact, share: the year counted (None under a change or target column)
     line: int | None = None      # the heading's line
     why: str = ""
+    title: str = ""              # the words in front of the years
 
 
 def _in_order(heading: list[int | None]) -> bool:
@@ -209,6 +214,17 @@ def _in_order(heading: list[int | None]) -> bool:
 
 
 def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int = REACH, elsewhere: int | None = None) -> Place:
+    """_place, with the title of the heading it settled on."""
+    out = _place(lines, i, cells, at, year, reach, elsewhere)
+    if out.line is None:
+        return out
+    titled = titled_runs(lines[out.line])
+    named = [t for r, t in titled if (out.year or year) in r] or [t for _, t in titled]
+    # The same years over two tables: the row stands under the first when nothing says otherwise.
+    return replace(out, title=named[0] if len(set(named)) == 1 else "") if named else out
+
+
+def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int, elsewhere: int | None) -> Place:
     """Where the figure cells[at] of the row on line i stands under the headings above it.
 
     exact    the nearest heading has as many columns as the row has figures: `year` is what it says over this one
@@ -279,7 +295,8 @@ def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, e
         if small_first != small_second:                                  # "% | tCO2 | % | tCO2", or an amount and its intensity
             own = at % 2 == (1 if small_first else 0)
             return Place("agrees" if years[at // 2] == year else "names", year if years[at // 2] == year else None, u) if own else Place("share", years[at // 2], u)
-        if all(min(x, y) >= 10 and 0.2 <= x / y <= 5 for x, y in zip(a, b)):
+        both = [(x, y) for x, y, p, q in zip(a, b, values[0::2], values[1::2]) if p is not None or q is not None]      # "- -": neither had any that year
+        if both and all(min(x, y) >= 10 and 0.2 <= x / y <= 5 for x, y in both):
             return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)")
     count = min(len(figures), elsewhere) if elsewhere else len(figures)
     if len(years) > len(distinct) and count > len(distinct) and years.count(year) != 1:

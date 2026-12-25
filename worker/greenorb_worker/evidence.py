@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from .denominators import read_turnover
 from .columns import REACH, Place, join_percent, place, years_in
@@ -204,6 +205,35 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
     return found
 
 
+@lru_cache(maxsize=32)
+def _named_rows(page_text: str) -> tuple[tuple[int, str, str, tuple[float, ...]], ...]:
+    """(line, label, metric, figures) of every row of a page that names a metric."""
+    out = []
+    for j, line in enumerate(page_text.split("\n")):
+        tokens = line.split()
+        kinds = _kinds(tokens)
+        first = next((k for k, x in enumerate(kinds) if x == "n"), None)
+        if first is None:
+            continue
+        label = " ".join(tokens[:first])
+        if (m := match_metric(label)) and (figures := _numbers([t for t, x in zip(tokens, kinds) if x == "n"])):
+            out.append((j, label, m, tuple(figures)))
+    return tuple(out)
+
+
+def rows_like(page_text: str, i: int, metric: str, raw: str) -> list[str]:
+    """Labels of the page's other rows for the same metric with other numbers: "Busan Bank Indirect emissions (Scope 2)",
+    "Kyongnam Bank Indirect emissions (Scope 2)". Three or more are a table with a row for each part of the group."""
+    rows = [r for r in _named_rows(page_text) if r[2] == metric]
+    mine = next((r for r in rows if r[0] == i), None)
+    own = set(mine[3]) if mine else {parse_number(raw, "us")}
+    seen: dict[tuple[float, ...], str] = {}
+    for j, label, _, figures in rows:
+        if j != i and not own & set(figures):
+            seen.setdefault(figures, label)
+    return list(seen.values())
+
+
 _QUESTION = re.compile(r"^\s*(?:q\.?\s*)?\(?\d{1,2}\s*[.)]\s+[A-Z]")
 _STRESS = re.compile(r"\bwater[\s-]*stress|\bstressed\s+(?:area|region)|\bareas?\s+(?:of|with)\s+(?:high\s+)?(?:water\s+)?stress|\bwater[\s-]scarce", re.I)
 _ALL_ENERGY = re.compile(r"\(?\s*a\s*\+\s*b\s*\+\s*c\s*\+\s*d\s*\+\s*e\s*\+\s*f", re.I)
@@ -383,6 +413,7 @@ def word_beside(line_label: str, label: str) -> str | None:
     return last
 
 
+_INTENSITY_TITLE = re.compile(r"(?<!and )(?<!& )(?<!, )\bintensity\b(?:\W+\w+){0,2}\W*$", re.I)      # "Emissions intensity | Units | 2018 2019"; not "Energy use and intensity"
 _SAYS_SCOPE3 = re.compile(r"scopes?\W{0,3}(?:3|iii\b|three)|\bindirect\b|範圍三|范围三|스코프\s*3|スコープ\s*3", re.I)
 _SINCE = re.compile(r"\b(?:since|founded|established|incorporated|until|before|by|from|copyright|©)\s+(?:in\s+)?(?:19|20)\d\d\b", re.I)
 
@@ -594,18 +625,23 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             n = repeats(lines, out.line, beside, raw, metric)
             spot = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
             part = title_of_part(lines, spot.line) if spot and spot.line is not None else None
+            like = rows_like(page_text, out.line, metric, raw) if not n else []
+            if len(like) >= 3 and not (_WHOLE_COMPANY.search(beside) and not any(_WHOLE_COMPANY.search(x) for x in like)):
+                n = len(like)
             why = (f"{n + 1} rows of the page carry this label with different numbers" if n else spot.why if spot and spot.kind == "parts" else
                    f"the table is headed \"{part}\"" if part else None)
             if why:
                 out.whole = False
                 out.why["whole"] = why
 
+        head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
+        if head and _INTENSITY_TITLE.search(head.title):
+            out.label, out.why["label"] = "part", f"an intensity: the table is headed \"{' '.join(head.title.split()[-6:])}\""
         alone = out.line is not None and len(_numbers(_row_cells(lines, out.line, raw, table, parts, line_row)[0])) == 1
         if out.label == "total" and alone and re.fullmatch(r"\(?\d{1,2}\)?", raw) and match_row_unit(unit_cell if table else str(row.get("raw_unit") or ""), family) is None:
             out.label = "extra"                # "all other indirect GHG emissions (Scope 3) | 18": the number of a note
             out.why["label"] = "a lone number of one or two digits with no unit of its own, which may be a note's"
         if metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
-            head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
             near = " ".join([said, *lines[max(0, out.line - 5): out.line + 2], *(lines[max(0, head.line - 1): head.line + 2] if head and head.line is not None else [])]).lower()
             if metric.rsplit("_", 1)[1] not in near and not re.search(r"standort|marktbasiert|localis|localiz|marché|mercado|ubicac|mercato", near):
                 out.metric = "ghg_scope2"      # a Scope 2 whose method is not printed

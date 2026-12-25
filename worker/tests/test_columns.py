@@ -98,3 +98,12 @@ def test_years_the_heading_does_not_name():
     p = at("Greenhouse Gas 2022 Total 2020 TR 2021 TR 2022 TR 2022 RO", "80,098 88,051 92,464 22,460 114,924", "114,924", 2023)
     assert p.kind in ("other", "parts")
     assert at("Total 2019 2020", "5", "5", 2023).kind == "other"
+
+
+def test_the_words_in_front_of_the_years():
+    assert at("PEOPLE Emissions Intensity Units 2011 2018 2019 2020 2021 YOY", "18.20 15.06 14.63 11.72 11.99 2%", "15.06", 2018).title.endswith("Emissions Intensity Units")
+    assert at("EMISSIONS (MTCO2e) 2019 2020 2021 2022 GHG INTENSITY 2019 2020 2021 2022", "39,015 42,467 42,478 58,686", "42,478", 2021).title == ""
+
+
+def test_a_blank_pair_of_columns():
+    assert at("2022 2021*", "- - 374.17 1,153.55", "374.17", 2021).kind == "parts"
