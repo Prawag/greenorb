@@ -278,7 +278,8 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
         if checks_ready(conn):
             # The database holds new figures until they are checked (migration 022); the company goes through the checks again.
             conn.execute("UPDATE esg.companies SET audit_version = 0 WHERE id = %s", (company_id,))
-            owner = settled_owner(report_id, report.get("file_name"), report.get("owner"), result.get("owner"))
+            filed_under = conn.execute("SELECT name FROM esg.companies WHERE id = %s", (company_id,)).fetchone()
+            owner = settled_owner(report_id, report.get("file_name"), report.get("owner"), result.get("owner"), (filed_under or {}).get("name"))
             if owner:
                 conn.execute("UPDATE esg.reports SET owner = %s, status = CASE WHEN %s THEN 'misfiled' ELSE status END WHERE id = %s",
                              (Jsonb(owner.record()), owner.hidden, report_id))
@@ -896,13 +897,13 @@ def directory_names(conn: psycopg.Connection) -> list[tuple[str, str]]:
     return [(r["name"], core(r["name"])) for r in conn.execute("SELECT name FROM esg.companies ORDER BY id").fetchall()]
 
 
-def settled_owner(report_id: int | None, file_name: str | None, stored: dict | None, counted: "Owner | None" = None) -> "Owner | None":
+def settled_owner(report_id: int | None, file_name: str | None, stored: dict | None, counted: "Owner | None" = None, company: str | None = None) -> "Owner | None":
     """Whose report it is: what a reviewer said, else the reviewed list, else the count made on its pages."""
     from .owner import Owner, reviewed
     kept = Owner.stored(stored)
     if kept and kept.by == "reviewer":
         return kept
-    return reviewed(report_id, file_name) or counted or kept
+    return reviewed(report_id, file_name, company) or counted or kept
 
 
 def misfiled_reports(rows: list[dict]) -> dict[int, "Owner"]:
@@ -911,7 +912,7 @@ def misfiled_reports(rows: list[dict]) -> dict[int, "Owner"]:
     out: dict[int, "Owner"] = {}
     for r in rows:
         rid = r["report_id"]
-        if rid is not None and rid not in out and (verdict := settled_owner(rid, r.get("file_name"), r.get("owner"))) and not verdict.theirs:
+        if rid is not None and rid not in out and (verdict := settled_owner(rid, r.get("file_name"), r.get("owner"), company=r.get("name"))) and not verdict.theirs:
             out[rid] = verdict
     return out
 

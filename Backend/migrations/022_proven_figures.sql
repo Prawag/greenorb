@@ -327,6 +327,37 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- A report filed under the wrong company moves to its own, with everything that was read from it. Nothing moves when
+-- that company has the same PDF already. Both companies go through the checks again.
+CREATE OR REPLACE FUNCTION esg.move_report(p_report BIGINT, p_to BIGINT) RETURNS BOOLEAN AS $$
+DECLARE
+  v_from BIGINT;
+  v_sha  TEXT;
+BEGIN
+  SELECT company_id, file_sha256 INTO v_from, v_sha FROM esg.reports WHERE id = p_report FOR UPDATE;
+  IF v_from IS NULL OR v_from = p_to OR NOT EXISTS (SELECT 1 FROM esg.companies WHERE id = p_to)
+     OR (v_sha IS NOT NULL AND EXISTS (SELECT 1 FROM esg.reports WHERE company_id = p_to AND file_sha256 = v_sha)) THEN
+    RETURN false;
+  END IF;
+  UPDATE esg.metrics  SET is_primary = false WHERE report_id = p_report AND is_primary;
+  UPDATE esg.reports  SET company_id = p_to, owner = NULL, status = CASE WHEN status = 'misfiled' THEN 'processed' ELSE status END WHERE id = p_report;
+  UPDATE esg.metrics  SET company_id = p_to WHERE report_id = p_report;
+  UPDATE esg.flags    SET company_id = p_to WHERE report_id = p_report;
+  UPDATE esg.chunks   SET company_id = p_to WHERE report_id = p_report;
+  UPDATE esg.jobs     SET company_id = p_to WHERE report_id = p_report;
+  UPDATE esg.products SET company_id = p_to WHERE report_id = p_report;
+  -- The address printed in it is not the first company's either.
+  UPDATE esg.companies SET hq_city = NULL, hq_state = NULL, hq_address = NULL, hq_source = NULL, lat = NULL, lng = NULL, location_precision = NULL
+   WHERE id = v_from AND (hq_source->>'report_id')::bigint = p_report AND location_precision IS DISTINCT FROM 'exact';
+  UPDATE esg.companies SET audit_version = 0 WHERE id IN (v_from, p_to);
+  INSERT INTO esg.audit_log (actor, action, entity, entity_id, data)
+    VALUES ('system', 'move_report', 'report', p_report, jsonb_build_object('from', v_from, 'to', p_to));
+  PERFORM esg.recompute_primary(v_from);
+  PERFORM esg.recompute_primary(p_to);
+  RETURN true;
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE OR REPLACE FUNCTION esg.merge_duplicate_companies() RETURNS INT AS $$
 DECLARE
   g     RECORD;

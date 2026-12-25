@@ -147,14 +147,24 @@ def _list() -> dict[tuple[int, str], dict]:
         return {(int(r["report"]), r["file"].strip().lower()): r for r in rows}
 
 
-def reviewed(report_id: int | None, file_name: str | None) -> Owner | None:
+def same_name(a: str | None, b: str | None) -> bool:
+    return bool(core(a or "").strip()) and core(a or "") == core(b or "")
+
+
+def reviewed(report_id: int | None, file_name: str | None, company: str | None = None) -> Owner | None:
     """The verdict of a careful reading, for the reports in data/report_owners.csv. Both the report's number and its
-    file name must match, so a better copy loaded later under the same file name is judged afresh."""
+    file name must match, so a better copy loaded later under the same file name is judged afresh. A report that has been
+    moved to the company it belongs to is that company's own."""
     row = _list().get((int(report_id or 0), (file_name or "").strip().lower()))
     if not row:
         return None
-    whose_ = row["whose"].strip()
+    whose_ = "own" if same_name(company, row.get("entry")) else row["whose"].strip()
     return Owner("own" if whose_ == "own" else "other", other=None if whose_ == "own" else whose_, by="list")
+
+
+def to_move() -> list[dict]:
+    """The reports on the list that belong to another company of our own directory."""
+    return [r for r in _list().values() if (r.get("entry") or "").strip()]
 
 
 _REPORT_WORDS = re.compile(r"\b(?:report|esg|csr|sustainab|annual|integrated|environmental|responsib|brsr|disclosure|statement|review)", re.I)

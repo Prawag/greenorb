@@ -256,11 +256,13 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
         print("The API has not applied migration 022 yet; nothing to check.")
         return 0
     todo = tidy(conn, apply=apply, force=not apply)
-    if todo and any(todo[k] for k in ("country", "city", "sector", "aliases", "merge")):
+    if todo and any(todo[k] for k in ("country", "city", "sector", "aliases", "name", "merge", "report")):
         print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['city'])} cities, {len(todo['sector'])} sectors, {len(todo['aliases'])} other names, "
-              f"{len(todo['merge'])} double entries merged.")
+              f"{len(todo['merge'])} double entries merged, {len(todo['name'])} names, {len(todo['report'])} reports moved to the company they belong to.")
         for keep, name, _dup, other in todo["merge"][:100]:
             print(f"  {other} is {name}")
+        for rid, wrong, _to, right in todo["report"][:200]:
+            print(f"  report {rid} of {right} was filed under {wrong}")
     ids = db.stale_companies(conn) if apply and not everything else None
     if ids is not None and not ids:
         print("Every company's figures have been through the current checks.")

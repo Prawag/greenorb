@@ -103,3 +103,22 @@ def test_next_years_report_repeats_the_segments_row_too():
     again = ["Emissions in our Sugar business (‘000 tonnes CO2e) 2019 2020 2021", "Scope 2 142 112 101"]
     held = _company((1, 7, 2020, "ghg_scope2", 2019, 142, segments, "Scope 2 | 234 142 112"), (2, 8, 2021, "ghg_scope2", 2019, 142, again, "Scope 2 | 142 112 101"))
     assert 1 in held
+
+
+def test_the_scope_can_stand_below_its_figure():
+    page = ["Sustainability Performance 2024", "Greenhouse Gas 12,008.06", "Emissions (Scope 1) tonnes of carbon dioxide", "equivalent (tCO2e)", "Greenhouse Gas 57,598.90", "Emissions (Scope 2) tonnes of carbon dioxide", "equivalent (tCO2e)"]
+    k = see(page, "Emissions (Scope 1) Greenhouse Gas | 57,598.90", "57,598.90", 2024)
+    assert k.label == "part" and "Scope 2" in k.why["label"]
+    assert see(page, "Greenhouse Gas Emissions (Scope 2) | 57,598.90", "57,598.90", 2024, "ghg_scope2").label == "total"
+    above = ["2023 2024", "Emissions (Scope 1)", "Greenhouse Gas 12,008 11,900", "Emissions (Scope 2)", "Greenhouse Gas 57,598 57,000", "Emissions (Scope 3)", "Greenhouse Gas 99,000 98,000"]
+    assert see(above, "Emissions (Scope 2) Greenhouse Gas | 57,598 57,000", "57,000", 2024, "ghg_scope2").label == "total"
+
+
+def test_labels_that_cover_more_or_less_than_they_seem_to():
+    from greenorb_worker.metrics import match_metric
+    assert match_metric("Total scope 1, 2 (location-based), 3 emissions") is None
+    assert match_metric("Total (Scope 1, 2 [market-based], and 3 [total])") is None
+    assert match_metric("Scope 1 (direct) and Scope 2 (indirect) emissions") == "ghg_scope12_total"
+    assert match_metric("Scope 2 (indirect) and Scope 3 (other)") is None
+    assert match_metric("Total energy consumption from within the organization (non renewable)") is None
+    assert match_metric("Total energy consumption (renewable and non-renewable)") == "energy_total"

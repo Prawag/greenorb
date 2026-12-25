@@ -396,6 +396,22 @@ def method_below(lines: list[str], i: int) -> str | None:
     return None if named(top - 1) else named(i + 1)
 
 
+def scope_below(lines: list[str], i: int) -> set[int]:
+    """The scope that the line under a row's figures names, when the scopes stand under their figures all the way down:
+    "Greenhouse Gas 12,008.06 | Emissions (Scope 1) | Greenhouse Gas 57,598.90 | Emissions (Scope 2)"."""
+    named = lambda j: scopes_in(lines[j]) if 0 <= j < len(lines) and not _figures(lines[j]) and len(lines[j].split()) <= 12 else set()  # noqa: E731
+    if scopes_in(lines[i]) or not named(i + 1):
+        return set()
+    before = lambda j: next((u for u in range(j - 1, max(-1, j - 4), -1) if named(u)), None)  # noqa: E731
+    above = before(i)
+    while above is not None and above > 0 and _figures(lines[above - 1]) and not scopes_in(lines[above - 1]):
+        over = before(above - 1)          # does the first of these rows have its scope above it as well?
+        if over is None:
+            return named(i + 1)
+        above = over
+    return set()
+
+
 # "Scope 2 from 271,207 to 215,996": the first number is the earlier year's. "63 mtCO2e (waste generated in operations)": one category.
 _FROM_TO = re.compile(r"^\W*(?:[a-z0-9₂.\-]+\s+){0,6}?to\s+(?:about\s+|around\s+|approximately\s+)?[\d]", re.I)
 _CATEGORY = re.compile(r"^\W*(?:[a-z0-9₂.\-]+\s*){0,4}\(\s*(?:from\s+)?(waste\s+generated|business\s+(?:air\s+)?travel|(?:employee\s+)?commut\w+|purchased\s+goods|capital\s+goods|(?:up|down)stream\b|use\s+of\s+sold|"
@@ -789,6 +805,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         beside = scopes_in(line_row[0]) if line_row else set()
         if wants and beside and (beside - wants or not beside & wants):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
+        if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
+            out.why["scopes"] = f"the words under it say Scope {' and '.join(map(str, sorted(under)))}"
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)

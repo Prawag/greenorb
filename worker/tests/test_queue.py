@@ -589,6 +589,38 @@ def test_the_directory_is_put_right_once_and_a_merge_keeps_everything(conn, monk
     assert directory.tidy(conn, apply=True) is not None                                # a new company: looked at again
 
 
+def test_a_misfiled_report_moves_to_the_company_it_belongs_to(conn, monkeypatch):
+    from greenorb_worker import directory, owner
+    wrong, r = _report(conn, "Sugar Infotech", status="processed", fiscal_year=2024)
+    right, _ = _report(conn, "sugar holdings", status="processed", fiscal_year=2023, url="https://example.com/s.pdf")
+    conn.execute("UPDATE esg.reports SET file_name = 'sugar_infotech_2024.pdf', file_sha256 = 'abc' WHERE id = %s", (r,))
+    conn.execute("UPDATE esg.companies SET hq_city = 'Lagos', hq_source = %s, location_precision = 'city' WHERE id = %s", (db.Jsonb({"report_id": r}), wrong))
+    _page(conn, wrong, r, 10, "GHG emissions (tCO2e) 2023 2024\nScope 1 emissions 1,100 1,200")
+    ids = _from_table(conn, wrong, r, "ghg_scope1", "Scope 1 emissions", (2023, 2024), (1_100, 1_200))
+    row = {"report": str(r), "file": "sugar_infotech_2024.pdf", "company": "Sugar Infotech", "whose": "Sugar Holdings", "entry": "Sugar Holdings", "how": ""}
+    monkeypatch.setattr(owner, "_list", lambda: {(r, row["file"]): row})
+    monkeypatch.setattr(directory, "facts", lambda: [{"company": "sugar holdings", "name": "Sugar Holdings", "country": "", "also_known_as": [], "same_as": ""}])
+    db.audit_company(conn, wrong)
+    assert _row(conn, "reports", r)["status"] == "misfiled" and all("another organisation" in h for h in _held(conn, *ids.values()))
+    assert [m[0] for m in directory.tidy(conn, apply=False)["report"]] == [r]
+    todo = directory.tidy(conn, apply=True)
+    assert [m[0] for m in todo["report"]] == [r] and _row(conn, "companies", right)["name"] == "Sugar Holdings"
+    moved = _row(conn, "reports", r)
+    assert (moved["company_id"], moved["status"]) == (right, "processed") and _row(conn, "companies", wrong)["hq_city"] is None
+    db.audit_company(conn, [wrong, right])
+    assert _row(conn, "reports", r)["status"] == "processed" and _held(conn, *ids.values()) == [None, None]       # its own there
+    assert conn.execute("SELECT count(*) AS n FROM esg.public_metrics WHERE company_id = %s", (wrong,)).fetchone()["n"] == 0
+    assert directory.reports_to_move(conn) == []
+
+
+def test_a_report_is_not_moved_to_a_company_that_has_it(conn):
+    a, r = _report(conn, "Copy One", status="processed", fiscal_year=2024)
+    b, x = _report(conn, "Copy Two", status="processed", fiscal_year=2024, url="https://example.com/c.pdf")
+    conn.execute("UPDATE esg.reports SET file_sha256 = 'same' WHERE id = ANY(%s)", ([r, x],))
+    assert conn.execute("SELECT esg.move_report(%s, %s) AS moved", (r, b)).fetchone()["moved"] is False
+    assert _row(conn, "reports", r)["company_id"] == a
+
+
 def test_history_holds_only_earlier_reports(conn):
     c, early = _report(conn, "History Co", status="processed", fiscal_year=2024)
     late = conn.execute("""INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year)
