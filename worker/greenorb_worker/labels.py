@@ -98,6 +98,7 @@ _CONTRADICTS = {
         (r"\btonnes?\s+of\s+(?:steel|cement|product)|\bemployees?\s+in\s+scope", "another measure"),
         (r"\blandfill\s+weight|\bwater\s+(?:intake|withdrawal|consumption)|\bnumber\s+of\b", "another measure"),
         (r"\bsbti?\b[^|]{0,24}\bboundar\w+|\bboundar\w+[^|]{0,16}\bsbti?\b|\b(?:covered\s+by|within|in\s+scope\s+of)\s+(?:the\s+|our\s+)?(?:science[\s-]based\s+)?targets?\b|\btarget\s+(?:boundary|scope|coverage)\b", "the part that a target covers"),
+        (r"\bscope\s*3\b[^.;|]{0,40}\bcategory\s*\d{1,2}\b(?!\s*(?:[-–,&+/]|to|and)\s*\d)", "one category of Scope 3"),
         (r"\bscope\s*3\s*\.\s*\d|\bfuel-?\s+and\s+energy-?\s*related\s+activities", "one category of Scope 3"),
         (r"\bscope\s*3\b\W*other\b(?!\s+(?:indirect|energy|ghg|relevant))|\bother\s+scope\s*3\b(?!\s*\)?\s*(?:indirect|ghg))", "a part of Scope 3"),
         (r"\bby\s+(?:emissions?\s+)?(?:sources?|constituents?(?:\s+gas(?:es)?)?|gas(?:es)?|fuels?(?:\s+types?)?|activit(?:y|ies)|processe?s?)\b[^a-z]{0,6}"
@@ -231,10 +232,16 @@ def _one_class_of_waste(label: str) -> bool:
     return (rest != label) != bool(re.search(r"\bhazardous\b", rest, re.I))
 
 
+# "TOTAL EMISSIONS (with Scope 2 - “Location-based”) 819 918 985": all scopes, with Scope 2 counted one way or the other.
+_WITH_SCOPE_2 = re.compile(r"\btotal\s+(?:[a-z0-9₂-]+\s+){0,3}emissions?\s*[(,–-]*\s*(?:with|incl\w*|using|based\s+on|considering)\s+(?:the\s+)?scope\s*2\b", re.I)
+
+
 def contradiction(label: str, metric: str) -> str | None:
     """What the label says it is, when that is not the company's total of this metric; None when nothing says so."""
     if metric == "waste_generated" and _one_class_of_waste(label):
         return "one class of waste"
+    if metric.startswith("ghg_scope2") and _WITH_SCOPE_2.search(label):
+        return "a total with Scope 2 in it"
     for pat, why in _CONTRADICTS.get(METRICS[metric].family, []):
         if pat.search(label):
             return why
