@@ -557,6 +557,10 @@ def test_mistakes_found_by_reading_company_by_company():
     assert see(page, "Scope 2 | Tons of carbon dioxide equivalent (tCO2e) | 54,813 50,774 44,986", "54,813", 2024, "ghg_scope2", company="China Resources Power").unit == "row"
     page = ["Metric Unit FY19 FY20 FY21 FY22", "Absolute Scope 3 mtCO2e 41.5 39.8 35.9 41.2"]                                         # DCC sells oil: million tonnes
     assert see(page, "Absolute Scope 3 | mtCO2e | 41.5 39.8 35.9 41.2", "41.5", 2019, "ghg_scope3", company="DCC").unit == "none"
+    page = ["2022 2021", "Scope 1 (mtCO2 e) 1,020 1,330", "Scope 2 - Market based (mtCO2 e) 164.2 792.1", "Scope 3 (mtCO2 e) 2,030,114 1,911,020"]         # Fortinet: metric tonnes, as the row below says
+    assert see(page, "Scope 2 - Market based (mtCO2 e) | 164.2 792.1", "164.2", 2022, "ghg_scope2_market", company="Fortinet").unit == "row"
+    page = ["Parameter Unit FY2024", "Total Scope 2 emissions MTCO2e 37.91"]                                                           # Tata Investment: a small office
+    assert see(page, "Total Scope 2 emissions | MTCO2e | 37.91", "37.91", 2024, "ghg_scope2", company="Tata Investment").unit == "row"
     page = ["Tonnes CO2e 2023 2022", "Scope 3 GHG emissions (from fuel and energy) 1,203,551 1,190,220", "Scope 3 GHG emissions (from all other sources) 64,274 69,896"]
     assert see(page, "Scope 3 GHG emissions (from all other sources) | 64,274 69,896", "64,274", 2023, "ghg_scope3", company="CN").label == "part"
     page = ["Statistics of greenhouse gas emissions from office building in the past 3 years", "2019 2020 2021", "Direct GHG emissions", "16.32 14.58 12.42", "(ton CO2e)"]
