@@ -30,7 +30,7 @@ METRICS: dict[str, MetricDef] = _load_catalogue()
 
 # Labels that describe ratios, targets, changes or sub-categories, never an absolute total.
 _NOT_ABSOLUTE = re.compile(
-    r"intensity|\bper\b|/\s*(?:employee|unit|revenue|turnover|tonne|ton|crore|million|mn|usd|inr|₹|m2|sq)|"
+    r"intensity|\bper\b|%\s*of\b|\bpart\s+of\b|/\s*(?:employee|unit|revenue|turnover|tonne|ton|crore|million|mn|usd|inr|₹|m2|sq)|"
     r"\breduction|\btarget|\bgoal|\bbaseline|\bavoided|\bsaved|\bsavings|\boffset|% ?change|\bchange\b|"
     r"\bbiogenic|\bremovals?\b|\bratio\b|\bshare of\b|\bpercentage\b|\bnet\b",
     re.I,
@@ -46,7 +46,7 @@ _SCOPE3_CATEGORY = re.compile(
 _S1 = re.compile(r"scope\s*[-–]?\s*(?:1|i|one)\b(?!\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?(?:2|ii|two)\b)|\bdirect\s+(?:ghg\s+)?emissions", re.I)
 _S2 = re.compile(r"scope\s*[-–]?\s*(?:2|ii|two)\b(?!\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?(?:3|iii|three)\b)|indirect\s+(?:ghg\s+)?emissions\s+from\s+(?:purchased\s+)?(?:energy|electricity)|emissions\s+from\s+purchased\s+electricity", re.I)
 _S3 = re.compile(r"scope\s*[-–]?\s*(?:3|iii|three)\b|other\s+indirect\s+\(?(?:scope\s*3\)?\s*)?ghg\s+emissions|value[- ]chain\s+emissions|emissions\s+from\s+indirect\s+sources", re.I)
-_S12 = re.compile(r"scope\s*[-–]?\s*(?:1|i)\d?\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?[-–]?\s*(?:2\d?|ii)\b", re.I)
+_S12 = re.compile(r"scopes?\s*[-–]?\s*(?:1|i)\d?\s*(?:and|&|\+|,|/)\s*(?:(?:the\s+)?\(?(?:location|market)[\s-]*based\)?\s+|total\s+|direct\s+|indirect\s+)?(?:scopes?\s*)?[-–]?\s*(?:2\d?|ii)\b", re.I)
 # "Direct (Scope 1) and indirect emissions": the two scopes in one figure, whatever it is called.
 _DIRECT_AND_INDIRECT = re.compile(r"\bdirect\b[^|]{0,24}?(?:\band\b|&|\+)\s*(?:energy\s+)?indirect|scope\s*1\)?\s*(?:and|&|\+)\s*(?:energy\s+)?indirect", re.I)
 # One gas of the breakdown ("Hydrofluorocarbons (HFCs) (Scope 1)"), not the scope's total. CO2 is not listed:
@@ -56,7 +56,7 @@ _ONE_GAS = re.compile(r"^\W*(?:hydrofluoro|perfluoro|hfcs?\b|pfcs?\b|sf6\b|nf3\b
 _CATEGORY_ROW = re.compile(r"\bcategory\s*(?:[3-9]|1[0-5])\b|\bcat\.?\s*(?:[3-9]|1[0-5])\b|purchased\s+(?:goods|products)|business\s+travel|commuting|use\s+of\s+sold", re.I)
 # "Electricity usage (primary source of Scope 2 emissions)" is the electricity, in kWh.
 _ELECTRICITY_ROW = re.compile(r"^\W*(?:purchased\s+)?electricity\s+(?:usage|used?|consum\w+)\b", re.I)
-_S123 = re.compile(r"scope\s*(?:1|i)\s*(?:,|and|&|\+)\s*(?:scope\s*)?(?:2|ii)\s*(?:,|and|&|\+)\s*(?:scope\s*)?(?:3|iii)", re.I)
+_S123 = re.compile(r"scopes?\s*(?:1|i)\d?\s*(?:,|and|&|\+|/)\s*(?:scope\s*)?(?:2|ii)\d?\s*(?:,\s*and|,\s*&|,|and|&|\+|/)\s*(?:scope\s*)?(?:3|iii)|scopes?\s*1\s*(?:[-–—]|to)\s*(?:scope\s*)?3\b", re.I)
 _LOCATION = re.compile(r"location[- ]?based", re.I)
 _MARKET = re.compile(r"market[- ]?based", re.I)
 _ENERGY_TOTAL = re.compile(

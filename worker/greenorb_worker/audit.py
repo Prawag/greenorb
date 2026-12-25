@@ -596,15 +596,16 @@ def _clusters(rows: list[dict], factor: float) -> list[list[dict]]:
     return out
 
 
-def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None) -> dict[int, str]:
+def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, looks: dict[int, "Look"] | None = None) -> dict[int, str]:
     """{figure id: reason} where the company's reports give different numbers for one metric and year.
 
     Two rows of one report with the same name and different numbers are the company and one of its parts (a segment, a
     country, the parent company alone), and a label alone does not say which. The number that another report repeats,
     or that stands on more pages, or whose label says "total" or "group" when the other's does not, is the company's;
     when nothing tells them apart neither is shown. Between reports the later one is the company's current statement,
-    unless the two are more than three times apart."""
-    settled = settled or {}
+    unless the two are more than three times apart. A thousand times apart is one number that lost its scale: the row
+    that prints the scale is right. The company alone and the company with its subsidiaries are not rivals."""
+    settled, looks = settled or {}, looks or {}
     out: dict[int, str] = {}
     groups: dict[tuple[str, int], list[dict]] = {}
     for r in rows:
@@ -618,8 +619,20 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None) ->
             # An unnamed Scope 2 can be the location- or the market-based one; a reading that says which settles both.
             named = [r["value"] for k in ("ghg_scope2_location", "ghg_scope2_market") for r in by_metric_year.get((k, year), [])]
             rs = [r for r in rs if not any(_near(r["value"], v, 0.02) for v in named)]
+        if any((r.get("boundary") or "").lower() == "consolidated" for r in rs):
+            rs = [r for r in rs if (r.get("boundary") or "").lower() != "standalone"]
         clusters = _clusters(rs, 1.3)
         if len(clusters) < 2:
+            continue
+        low, high = clusters[0], clusters[-1]
+        fold = high[0]["value"] / low[-1]["value"]
+        if len(clusters) == 2 and any(0.65 < fold / s < 1.5 for s in (1e3, 1e6)):
+            stated = [any(k and k.unit in ("row", "caption") for r in c if (k := looks.get(r["id"]))) for c in (low, high)]
+            lost = [low] if stated[1] and not stated[0] else [low, high]
+            for c in lost:
+                for r in c:
+                    out[r["id"]] = (f"Another row gives about {fold:,.0f} times this for {year}" + (" and prints its scale; this one lost it." if len(lost) == 1 else
+                                    ": one of the two has the wrong scale, and both print a unit."))
             continue
 
         def score(c: list[dict]) -> tuple:
@@ -730,7 +743,7 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if looks:
             for pid, hit in unproven_holds(live(), looks).items():
                 hold(pid, *hit)
-            for pid, why in rival_holds(live(), confirmations(live(), looks)).items():
+            for pid, why in rival_holds(live(), confirmations(live(), looks), looks).items():
                 hold(pid, "rivals", why)
         for metric in OFFICE_CEILING:
             for pid, why in sector_holds(points(metric), metric, sector).items():

@@ -190,6 +190,40 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
     return found
 
 
+_QUESTION = re.compile(r"^\s*(?:q\.?\s*)?\(?\d{1,2}\s*[.)]\s+[A-Z]")
+_STRESS = re.compile(r"\bwater[\s-]*stress|\bstressed\s+(?:area|region)|\bareas?\s+(?:of|with)\s+(?:high\s+)?(?:water\s+)?stress|\bwater[\s-]scarce", re.I)
+_ALL_ENERGY = re.compile(r"\(?\s*a\s*\+\s*b\s*\+\s*c\s*\+\s*d\s*\+\s*e\s*\+\s*f", re.I)
+_FIRST_THREE = re.compile(r"\(\s*a\s*\+\s*b\s*\+\s*c\s*\)", re.I)
+
+
+def stands_under(lines: list[str], i: int, label: str, metric: str, page_text: str) -> str | None:
+    """What the question or heading above the row says it is, when that is only part of the company.
+
+    The BRSR form asks for water twice in the same words: for the whole company, and again for "areas of water stress".
+    It also gives energy as (A+B+C) from renewable sources, (D+E+F) from the rest and (A+B+C+D+E+F) in all."""
+    if metric.startswith("water"):
+        for u in range(i, max(-1, i - 45), -1):
+            if _STRESS.search(lines[u]):
+                return "sites in water-stressed areas only"
+            if u < i and _QUESTION.match(lines[u]):
+                break
+    if metric == "energy_total" and _FIRST_THREE.search(label) and not _ALL_ENERGY.search(label) and _ALL_ENERGY.search(page_text):
+        return "the renewable part"
+    return None
+
+
+def beside_another(line_label: str, label: str) -> str | None:
+    """The words the number really stands beside, when they have nothing to do with the row's label: "Dividends paid to
+    shareholders 2,431 939 1,479", read as "Scope 1+2 greenhouse-gas emissions" from the next column."""
+    here = {w for w in words_of(line_label) if len(w) >= 3 and not w[0].isdigit()}
+    mine = {w for w in words_of(label) if len(w) >= 3}
+    if len(here) < 2 or here & mine or any(a.startswith(b[:5]) or b.startswith(a[:5]) for a in here for b in mine if len(a) >= 5 and len(b) >= 5):
+        return None
+    if all(w in _UNIT_WORDS or w in ("metric", "unit", "units") for w in here):
+        return None
+    return " ".join(line_label.split()[-8:])[:60]
+
+
 # ── units ──────────────────────────────────────────────────────────────────────────────────────
 _RATIO = re.compile(r"\bper\b|/\s*(?:€|\$|£|₹|[a-z])|\bintensity\b", re.I)
 _YEARISH = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
@@ -300,6 +334,20 @@ def year_above(lines: list[str], i: int, cells: list[str], position: int, reach:
     return None
 
 
+def both_ways(lines: list[str], i: int, cells: list[str], position: int, reach: int = 45) -> int | None:
+    """The year over a cell when the nearest heading has another number of columns than the row: counted from the left
+    and from the right, and only when both ways agree on it (or the heading's years outnumber nothing on either side)."""
+    for u in range(i - 1, max(-1, i - 1 - reach), -1):
+        cols = heading_columns(lines[u])
+        if len({c for c in cols if c is not None}) < 2:
+            continue
+        left = cols[position] if position < len(cols) else None
+        back = len(cells) - position
+        right = cols[-back] if back <= len(cols) else None
+        return left if left is not None and left == right else None
+    return None
+
+
 # ── the look itself ────────────────────────────────────────────────────────────────────────────
 _CELLS = re.compile(r"\s+")
 
@@ -377,9 +425,13 @@ def look(row: dict, page_text: str, *, company: str | None = None, doc_year: int
     if label:
         said = f"{label} {unit_cell}" if table else label
         out.left = left_over(said, metric, company)
-        if (says := contradiction(said, metric) or changed_by(label)) or is_part(label, metric):
+        says = contradiction(said, metric) or changed_by(label) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
+        if says or is_part(label, metric):
             out.label = "part"
             out.why["label"] = says or "one source, place or business"
+        elif table and line_row and (other := beside_another(line_row[0], said)):
+            out.label = "part"
+            out.why["label"] = f"another row: on the page this number stands beside \"{other}\""
         elif out.left:
             out.label = "extra"
             out.why["label"] = "words not accounted for: " + ", ".join(out.left[:6])
@@ -452,9 +504,13 @@ def look(row: dict, page_text: str, *, company: str | None = None, doc_year: int
             named = {y for y in heading_columns(re.sub(re.escape(raw), " ", lines[out.line])) if y} or {y for y in heading_columns(re.sub(re.escape(raw), " ", near)) if y}
             if named == {year}:
                 out.year = NEARBY
+            elif not named and len(_numbers(bare)) == 1 and doc_year == year and re.search(rf"(?<!\d){year}(?!\d)|(?<!\d){year - 1}\s*[-–/]\s*{str(year)[2:]}(?!\d)|\bFY\s?'?{str(year)[2:]}(?!\d)", page_text):
+                out.year = NEARBY            # the only figure of its row, on a page that names the report's year and no other near it
             elif named and year not in named and len(named) == 1:
                 out.year, out.fiscal_year = CONFLICT, next(iter(named))
                 out.why["year"] = f"the only year printed near it is {out.fiscal_year}"
+            elif not guessed and named_by_label and spots and both_ways(lines, out.line, bare, spots[0]) == year:
+                out.year = HEADING
             else:
                 out.year = INFERRED if guessed or not named_by_label else CLAIMED
     elif not guessed:

@@ -18,6 +18,7 @@ ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.
 n = collections.Counter()
 rules = collections.Counter()
 keep, lines = [], []
+cov = {"before": set(), "after": set()}
 for i in range(0, len(ids), 80):
     rows = db.audit_rows(conn, ids[i:i + 80])
     texts = db.page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
@@ -37,6 +38,10 @@ for i in range(0, len(ids), 80):
         for r in rs:
             was, now = r["held_reason"] is None, r["id"] not in checks
             n["rows"] += 1
+            if was:
+                cov["before"].add((cid, r["metric"], r["fiscal_year"]))
+            if now:
+                cov["after"].add((cid, r["metric"], r["fiscal_year"]))
             n["public before"] += was
             n["public after"] += now
             if now:
@@ -60,6 +65,8 @@ for i in range(0, len(ids), 80):
             qn = ("L" if "label" in why else "") + ("U" if "unit" in why else "") + ("Y" if "year" in why or "heading" in why or "column" in why else "") if rule == "unproven" else ""
             tail = f"{','.join(k.left[:5]) or (k.why.get('label') or '')[:40] if k else ''}|{k.unit if k else ''}{':' + k.why['unit'][-40:] if k and 'unit' in k.why else ''}|{k.year if k else ''}{':' + str(k.fiscal_year) if k and k.fiscal_year else ''}" if rule in ("unproven", "released", "label") else why[:90]
             lines.append(f"H {rule[:8]}{'/' + qn if qn else ''}|{rs[0]['name'][:22]}|{SH.get(metric, metric)}|r{rid}:{page}|{','.join(str(x['fiscal_year'])[2:] for x in xs[:5])}|{' '.join(format(float(x['value']), '.5g') for x in xs[:4])}|{r['raw_value']}|{r['raw_unit'] or ''}|{(r['quote'] or '').split(' | ')[0][:80] if ' | ' in (r['quote'] or '') else '~' + (r['quote'] or '')[:80]}|{tail}")
+for k, v in cov.items():
+    print("COV", k, "company-metric-years", len(v), "companies", len({c for c, _, _ in v}), "with scope 1 or 1+2", len({c for c, m, _ in v if m in ("ghg_scope1", "ghg_scope12_total")}), dict(collections.Counter(SH.get(m, m) for _, m, _ in v).most_common(12)))
 for k, v in sorted(n.items(), key=str):
     print("N", k, v)
 print("RULES", dict(rules), f"{time.time() - t0:.0f}s")
