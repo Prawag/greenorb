@@ -122,3 +122,19 @@ def test_labels_that_cover_more_or_less_than_they_seem_to():
     assert match_metric("Scope 2 (indirect) and Scope 3 (other)") is None
     assert match_metric("Total energy consumption from within the organization (non renewable)") is None
     assert match_metric("Total energy consumption (renewable and non-renewable)") == "energy_total"
+
+
+def test_a_table_for_each_business_under_its_name():
+    page = ["Oil Sands Mining and Upgrading", "Water consumption (million m3) 2017 2018 2019", "Fresh water consumption 70.3 73.6 59.1", "International Exploration and Production", "Water consumption (million m3) 2017 2018 2019", "Total water consumption1 16.4 16.8 23.7"]
+    k = see(page, "Total water consumption1 | 16.4 16.8 23.7", "16.8", 2018, "water_consumption", factor=1e6)
+    assert not k.whole and "International Exploration" in k.why["whole"]
+    one = ["Environmental Performance Data", "Water consumption (million m3) 2017 2018 2019", "Total water consumption 86.7 90.4 82.8", "Our People", "Employees 2017 2018 2019", "Total 10 11 12"]
+    assert see(one, "Total water consumption | 86.7 90.4 82.8", "90.4", 2018, "water_consumption", factor=1e6).whole
+
+
+def test_a_note_that_says_which_part_and_a_share_below():
+    page = ["Parameter FY 2022-23 (Current Financial Year) FY 2021-22 (Previous Financial Year)", "Total Waste generated (in metric tonnes)", "Total (A+B + C + D + E + F + G + H) 18.46* 5.307*", "*Data pertains to the Mumbai corporate office"]
+    assert see(page, "Total (A+B + C + D + E + F + G + H) | 18.46* 5.307*", "18.46*", 2023, "waste_generated").label == "part"
+    page = ["Metric 2019 2023 2024 2025", "Refrigerants emissions", "*Scope 1 and 2 market-based method Tonnes of CO2e 30,681 85,330 62,210 78,008", "% of total Scope 1 and 2 (market-based) emissions 3% 9% 7% 12%"]
+    k = see(page, "*Scope 1 and 2 market-based method | Tonnes of CO2e | 30,681 85,330 62,210 78,008", "85,330", 2023, "ghg_scope12_total")
+    assert k.label == "part" and "12% of the total" in k.why["label"]

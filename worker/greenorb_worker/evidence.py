@@ -19,7 +19,7 @@ from functools import lru_cache
 
 from .denominators import read_turnover
 from .columns import REACH, Place, by_change, join_percent, place, years_in
-from .labels import contradiction, left_over, words_of
+from .labels import _COMMON_WORDS, contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
 from .share import KEYS as SHARES, row_verdict, sentence_verdict
@@ -606,6 +606,58 @@ def title_of_part(lines: list[str], u: int, known: frozenset[str] = frozenset())
     return None
 
 
+_CAPITAL = re.compile(r"^[A-ZÀ-Þ]")
+
+
+def _own_title(lines: list[str], u: int, known: frozenset[str]) -> str | None:
+    """The line right above a table's heading, when it is a name and says nothing of what the table measures:
+    "International Exploration and Production | Water consumption (million m3) 2017 2018 2019"."""
+    if u < 1:
+        return None
+    line = lines[u - 1].strip()
+    words = line.split()
+    if not 1 <= len(words) <= 7 or _figures(line) or years_in(line) or re.search(r"[.;:]\s*$", line) or not all(_CAPITAL.match(w) or w.lower() in _LINKING or w in ("&", "–", "-") for w in words):
+        return None
+    said = [w for w in words_of(line) if len(w) > 2 and w not in _LINKING]
+    if not said or any(w in known or w in _ALSO_IN_TITLES or w in _UNIT_WORDS or w in _COMMON_WORDS or re.search(r"emission|energy|water|waste|carbon|climat|environ|sustainab|perform|report|appendix|indicator|esg", w) for w in said):
+        return None
+    return " ".join(line.split())
+
+
+def one_of_the_titled_tables(lines: list[str], u: int, label: str, known: frozenset[str] = frozenset()) -> str | None:
+    """The part of the company a table is for, where the page prints a table for each part under its name."""
+    mine = _own_title(lines, u, known)
+    if mine is None or _SUM_OF_PLACES.search(label.replace("Total", "").replace("total", "")):
+        return None
+    others = {t for v in range(1, len(lines)) if v != u and len(set(years_in(lines[v]))) >= 2 and (t := _own_title(lines, v, known)) and t != mine}
+    return mine if others else None
+
+
+_NOTE_OF_PART = re.compile(r"\bonly\b|\bpertain\w*|\brestricted\s+to\b|\blimited\s+to\b|\b(?:corporate|head|registered)\s+offices?\b", re.I)
+
+
+def note_of_part(lines: list[str], i: int, raw_printed: str) -> str | None:
+    """What the note to a marked figure says, when that is a part of the company: "18.46* ... *Data for the Mumbai
+    corporate office only"."""
+    m = re.search(rf"(?<![\w.,]){re.escape(_MARKS.sub('', raw_printed))}\s?([*†‡#^]+)", lines[i])
+    if not m:
+        return None
+    for line in lines[i + 1:]:
+        if re.match(rf"\s*{re.escape(m.group(1))}\s*[A-Za-z]", line) and (hit := _NOTE_OF_PART.search(line)) and not re.search(r"\bnot\s+(?:only|limited)|\bbut\s+not\s+limited", line, re.I):
+            return " ".join(line[max(0, hit.start() - 40): hit.end() + 10].split())
+    return None
+
+
+def share_below(lines: list[str], i: int) -> str | None:
+    """The line under the row prints its share of the total: "Tonnes of CO2e 30,681 85,330 | % of total Scope 1 and 2
+    emissions 3% 9%". The row is one of the parts."""
+    for line in lines[i + 1: i + 3]:
+        if re.match(r"\W*(?:%|percent\w*|share)\s+of\s+(?:the\s+)?(?:total|group|overall|all)\b", line, re.I):
+            shares = [float(x) for x in re.findall(r"(\d{1,3}(?:\.\d+)?)\s?%", line)]
+            return f"{max(shares):g}% of the total" if shares and max(shares) < 98 else None
+    return None
+
+
 _LINKING = frozenset("the of in from for and to by at on with as per our was were is are total amounted reported approximately about value unit units method approach basis equivalent equivalents".split())
 
 
@@ -808,6 +860,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
             out.why["scopes"] = f"the words under it say Scope {' and '.join(map(str, sorted(under)))}"
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
+        if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw)):
+            says = f"a part: \"{hit}\""
+        if not says and out.line is not None and (hit := share_below(lines, out.line)):
+            says = f"one of the parts: the page prints it as {hit}"
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
         if says or is_part(label, metric):
@@ -838,7 +894,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             if n and is_their_sum(lines, out.line, beside, raw, _name_words(company, aliases)):
                 n = 0
             spot = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
-            part = (title_of_part(lines, spot.line, _name_words(company, aliases)) or in_a_table_by_place(lines, spot.line, beside)) if spot and spot.line is not None else None
+            known = _name_words(company, aliases)
+            part = (title_of_part(lines, spot.line, known) or in_a_table_by_place(lines, spot.line, beside) or one_of_the_titled_tables(lines, spot.line, beside, known)) if spot and spot.line is not None else None
             like = rows_like(page_text, out.line, metric, raw) if not n else []
             if len(like) >= 3 and not (_WHOLE_COMPANY.search(beside) and not all(_WHOLE_COMPANY.search(x) for x in like)):
                 n = len(like)
