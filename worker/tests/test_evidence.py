@@ -863,7 +863,7 @@ def test_what_stands_under_a_total_as_its_parts():
 
 def test_notes_that_name_the_head_office():
     """China Zheshang Bank."""
-    page = ["Indicator Unit 2022 2021 2020", "Indirect GHG emissions(Scope 2) tons of CO2 equivalent 43,237.70 16,420.28 19,248.64",
+    page = ["(II) Greenhouse gas emissions and energy consumption15", "Indicator Unit 2022 2021 2020", "Indirect GHG emissions(Scope 2) tons of CO2 equivalent 43,237.70 16,420.28 19,248.64",
             "Note: 15.Greenhouse gas emissions and energy consumption indicators cover the Head Office and domestic tier-1 branches in 2022, and only cover the Head Office in 2020 and 2021. The electricity"]
     q = "Indirect GHG emissions(Scope 2) | tons of CO2 equivalent | 43,237.70 16,420.28 19,248.64"
     assert see(page, q, "16,420.28", 2021, "ghg_scope2").label == "part" and see(page, q, "19,248.64", 2020, "ghg_scope2").label == "part"
@@ -875,3 +875,10 @@ def test_notes_that_name_the_head_office():
     assert see(page, q, "23,718.70", 2019, "energy_total").label != "part"                  # the note of another table
     page[-1] = "9. The statistics cover the Head Office and all branches"
     assert see(page, q, "23,718.70", 2019, "energy_total").label != "part"
+    # China Resources Pharmaceutical: another table's note, and of 2019 only.
+    page = ["Environmental performance 2019 2020 2021", "Direct (Scope 1) carbon dioxide ton 131,000.10 125,000.20 121,763.87", "Note 3: The statistics in 2019 only covered the headquarters of CR Pharmaceutical. The main reason for the change"]
+    for year, raw in ((2021, "121,763.87"), (2019, "131,000.10")):
+        assert see(page, "Direct (Scope 1) carbon dioxide | ton | 131,000.10 125,000.20 121,763.87", raw, year).label != "part"
+    page[2] = page[2].replace("Note 3: ", "Note: ")
+    assert see(page, "Direct (Scope 1) carbon dioxide | ton | 131,000.10 125,000.20 121,763.87", "131,000.10", 2019).label == "part"
+    assert see(page, "Direct (Scope 1) carbon dioxide | ton | 131,000.10 125,000.20 121,763.87", "121,763.87", 2021).label != "part"

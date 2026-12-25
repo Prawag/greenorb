@@ -1050,6 +1050,9 @@ _THE_NOTE_SAYS_OFFICE = re.compile(r"(?:^|(?<=[.;]\s))\W*(?:notes?\W*)?(?:(?P<n>
                                    r"(?:head\s*office|headquarters)\b(?!\s*(?:,|and\b|&|as\s+well))", re.I)
 
 
+_NOTE_NUMBER = re.compile(r"(?:^\W*|(?<=[.;]\s)|\bnotes?\s*[:：]?\s*)(?:notes?\s*[:：]?\s*)?(\d{1,2})\s*[.:：)]\s*(?=[A-Z])", re.I | re.M)
+
+
 def of_the_office_only(lines: list[str], year: int, i: int | None = None) -> str | None:
     """A note for the whole page: "These indicators cover the operations of ADCB-Egypt's Head office building only". "FY
     2021-22 data is for corporate office only" says so of that year; a note that begins with a mark, of the marked figures."""
@@ -1064,14 +1067,17 @@ def of_the_office_only(lines: list[str], year: int, i: int | None = None) -> str
             years = set(years_in(sentence))
             if not re.match(r"[*†‡#^]", sentence) and (not years or year in years):
                 return " ".join(m.group(0).split())[-70:]
+        heading = next((x for x in reversed(lines[max(0, i - 20): i]) if not _figures(x) and re.search(r"[a-z)]\s?\d{1,2}$", x.strip(), re.I)), "") if i is not None else ""
+        numbered = lambda n: not n or bool(re.search(rf"[a-z)]\s?{int(n)}$", heading.strip(), re.I))  # noqa: E731,B023
         if (m := _ONLY_THE_OFFICE.search(both)) and m.end() > len(above):
-            years = set(years_in(m.group("when")))
-            if not years or year in years:
+            told = f"{above[:-1]}\n{line}"[: m.start()]
+            opened = list(_NOTE_NUMBER.finditer(told))               # "Note 3: The statistics in 2019 only covered the headquarters": of the table marked 3, and of 2019
+            clause = re.split(r"[.;]\s+(?=[A-Z])|,\s*and\b", told[opened[-1].end() if opened else 0:])[-1]
+            years = set(years_in(m.group("when"))) or set(years_in(clause))
+            if (not years or year in years) and numbered(opened[-1].group(1) if opened else None):
                 return " ".join(m.group(0).split())[:70]
-        if (m := _THE_NOTE_SAYS_OFFICE.search(line)):
-            heading = next((x for x in reversed(lines[max(0, i - 20): i]) if not _figures(x) and re.search(r"[a-z)]\s?\d{1,2}$", x.strip(), re.I)), "") if i is not None else ""
-            if not m.group("n") or re.search(rf"[a-z)]\s?{int(m.group('n'))}$", heading.strip(), re.I):
-                return " ".join(m.group(0).split())[:70]
+        if (m := _THE_NOTE_SAYS_OFFICE.search(line)) and numbered(m.group("n")):
+            return " ".join(m.group(0).split())[:70]
     return None
 
 

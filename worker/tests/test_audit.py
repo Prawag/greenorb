@@ -787,5 +787,23 @@ def test_the_year_before_a_restated_series():
     assert set(held_) == {old[1]["id"], old[2]["id"]} == set(overtaken)
     found = {i: ("rivals", why) for i, why in held_.items()}
     assert set(counted_the_old_way(old + new, found, overtaken)) == {old[0]["id"]}
-    another = y(_line(3, 12, 5, "ghg_scope2", "Scope 2 | 102,556", {2020: (102_556.0, "102,556")}), 2020)
-    assert not counted_the_old_way(old + new + another, found, overtaken)                                  # it stands on its own
+    first = y(_line(3, 12, 5, "ghg_scope2", "Scope 2 | 102,556", {2020: (102_556.0, "102,556")}), 2020)
+    assert set(counted_the_old_way(old + new + first, found, overtaken)) == {old[0]["id"], first[0]["id"]}    # the report of 2020 counts the same way
+    still = y(_line(4, 13, 5, "ghg_scope2", "Scope 2 | 102,556", {2020: (102_556.0, "102,556")}), 2023)
+    assert not counted_the_old_way(old + new + still, found, overtaken)                                       # a report as new as the other one still prints it
+
+
+def test_the_form_of_the_parent_company_beside_the_groups_table():
+    """Adani Enterprises: 167,163 t of Scope 2 for 2023 in its own report, 61,204 t in the next year's statutory form."""
+    from greenorb_worker.audit import counted_the_old_way, rival_holds
+    y = lambda rows, year: [{**r, "report_year": year} for r in rows]  # noqa: E731
+    group = y(_line(1, 10, 41, "ghg_scope2", "Scope 2 emissions (indirect) | 167,163 214,762", {2022: (214_762.0, "2,14,762"), 2023: (167_163.0, "1,67,163")}), 2023)
+    form = y(_line(2, 11, 32, "ghg_scope2", "Total Scope 2 emissions (Break-up of the GHG into CO2, CH4) | 57,543 61,204", {2023: (61_204.0, "61,204"), 2024: (57_543.0, "57,543")}), 2024)
+    overtaken = {}
+    held_ = rival_holds(group + form, overtaken=overtaken)
+    assert set(held_) == {form[0]["id"]}
+    out = counted_the_old_way(group + form, {i: ("rivals", why) for i, why in held_.items()}, overtaken)
+    assert set(out) == {form[1]["id"]} and "parent company alone" in out[form[1]["id"]]
+    # Two forms: the later one is the company's current statement, whichever is larger.
+    older = y(_line(3, 12, 26, "ghg_scope2", "Total Scope 2 emissions (Break-up of the GHG into CO2, CH4) | 167,163 214,762", {2022: (214_762.0, "2,14,762"), 2023: (167_163.0, "1,67,163")}), 2023)
+    assert set(rival_holds(older + form)) == {older[1]["id"]}
