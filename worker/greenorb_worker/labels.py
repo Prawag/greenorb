@@ -105,6 +105,7 @@ _CONTRADICTS = {
         (r"\btransmission\s+and\s+distribution\s+loss|\bdelivery\s+system\s+loss|\bsystem\s+losses\b", "one source"),
     ],
     "energy": [
+        (r"直接能|間接能|间接能|非?可再生", "a part"),
         (r"\bsent\s+out\b|\bsold\b|\bdeliver(?:ed|y)\b|\bexport", "energy supplied, not used"),
         (r"\bdegree[\s-]day|\bnormali[sz]ed\b|\blike[\s-]for[\s-]like\b", "an adjusted figure"),
         (r"\bfossil\s+sources?\b(?!.*\brenewable)|\bexcluding\b", "a part"),

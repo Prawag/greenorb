@@ -43,10 +43,13 @@ The checks, all on public figures only (company_checks runs them in this order):
 """
 from __future__ import annotations
 
+import csv
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
+from pathlib import Path
 from statistics import median
 
 from . import second
@@ -405,6 +408,23 @@ def scale_hold(row: dict) -> str | None:
             f"the stored value may be missing that scale.")
 
 
+@lru_cache(maxsize=1)
+def _read_ones() -> dict[tuple[int, str, int], dict[str, str]]:
+    """data/figure_reviews.csv: {(report, file, page): {measure or *: what the figure is}}."""
+    out: dict[tuple[int, str, int], dict[str, str]] = {}
+    with (Path(__file__).resolve().parent / "data" / "figure_reviews.csv").open(encoding="utf-8") as fh:
+        for r in csv.DictReader(line for line in fh if line.strip() and not line.startswith("#")):
+            out.setdefault((int(r["report"]), r["file"].strip().lower(), int(r["page"])), {})[r["metric"].strip()] = r["what_it_is"].strip()
+    return out
+
+
+def read_as_part(row: dict) -> str | None:
+    """Why a figure that somebody has read on its page is not the whole company's."""
+    found = _read_ones().get((int(row.get("report_id") or 0), str(row.get("file_name") or "").strip().lower(), int(row.get("page") or 0)))
+    what = found and (found.get(row["metric"]) or found.get("*"))
+    return f"Read on its page: {what}." if what else None
+
+
 def label_hold(row: dict) -> str | None:
     """Why a table row's own label, read with today's rules, is not this metric; None when it is (or cannot be told).
     The quote of a table reading is "label | unit | values", so the label that was matched is its first part."""
@@ -456,7 +476,7 @@ def number_hold(row: dict, separated: bool) -> str | None:
 def row_hold(row: dict, separated: bool = False) -> tuple[str, str] | None:
     """(rule, reason) for a figure that is wrong on its own, whatever the company's other figures say."""
     metric, value = row["metric"], row["value"]
-    if (why := label_hold(row)):
+    if (why := read_as_part(row) or label_hold(row)):
         return "label", why
     if (why := scale_hold(row)):
         return "scale", why
@@ -881,6 +901,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             hold(r["id"], *hit)
         elif r["metric"] in INTENSITY_RANGE and not INTENSITY_RANGE[r["metric"]][0] <= r["value"] <= INTENSITY_RANGE[r["metric"]][1]:
             hold(r["id"], "floor", f"{r['value']:,.3g} {METRICS[r['metric']].unit} is outside what any company reports: the unit printed beside it is probably wrong.")
+        elif r["metric"] == "ghg_scope3" and (own := max((o["value"] for o in rows if o["metric"] == "ghg_scope1" and abs(o["fiscal_year"] - r["fiscal_year"]) <= 1), default=0)) >= 50_000 and r["value"] < own / 10_000:
+            hold(r["id"], "floor", f"{r['value']:,.4g} t for the whole value chain of a company whose own chimneys emit {own:,.0f} t: its scale was lost.")
         elif r["metric"] == "revenue" and r["value"] < REVENUE_MIN:
             hold(r["id"], "floor", f"{r['value']:,.2f} crore rupees is less than any company that files a BRSR sells: another amount was read.")
 

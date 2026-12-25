@@ -406,6 +406,9 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
                 for row, k, strong in variants:
                     if len(row) == len(heading):
                         y = heading[k]
+                        if y is not None and heading.count(y) == 1 and (rest := _larger_group(heading, row, k)) is not None:
+                            parts = parts or Place("parts", None, u, "the heading has two groups of columns with years of their own, and in the years both have, this group is the smaller", pair=rest)
+                            continue
                         if y is not None and heading.count(y) > 1:
                             others = [abs(v) for j, h in enumerate(heading) if h == y and j != k and (v := _value(row[j])) is not None]
                             parts = parts or Place("parts", y if y == year else None, u, "each year stands over several columns, for parts of the company side by side", pair=max(others, default=None))
@@ -434,6 +437,26 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     if nearest.kind == "other" and (named := next((v for v, rs in above if any(year in r for r in rs)), None)) is not None:
         return Place("names", None, named)
     return nearest
+
+
+def _larger_group(heading: list[int | None], row: list[str], k: int) -> float | None:
+    """"Manufacturing 2020 2021 2022 2023 | Complete portfolio 2022 2023": a figure of 2020 stands in the first group, and
+    where both groups have a year (2022, 2023) the first is the smaller. The other group's figure for the nearest year."""
+    if any(y is None for y in heading) or len(set(heading)) == len(heading):
+        return None
+    groups, start = [], 0
+    for j in range(1, len(heading) + 1):
+        if j == len(heading) or heading[j] in heading[start:j]:
+            groups.append(range(start, j))
+            start = j
+    mine = next(g for g in groups if k in g)
+    if len(groups) != 2 or len(mine) < 2:
+        return None
+    other = groups[1] if mine is groups[0] else groups[0]
+    both = [(_value(row[a]), _value(row[b]), abs(heading[a] - heading[k])) for a in mine for b in other if heading[a] == heading[b]]
+    if len(both) < 2 or any(not x or not z or z <= 1.02 * x for x, z, _ in both):
+        return None
+    return min(both, key=lambda t: t[2])[1]
 
 
 def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, elsewhere: int | None, alone: bool = True) -> Place:

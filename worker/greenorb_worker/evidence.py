@@ -648,6 +648,53 @@ def note_of_part(lines: list[str], i: int, raw_printed: str) -> str | None:
     return None
 
 
+_BARE_TOTAL = re.compile(r"^\W*(?:sub\W?|grand\s+)?totals?\W*$", re.I)
+
+
+def total_of_another_scope(lines: list[str], i: int, own: str, wants: set[int]) -> str | None:
+    """A row called just "Total" closes the block above it, whatever the next line begins with: "Scope 1 | Gas 1,881 |
+    Coal 1,275 | Total 4,381 | Scope 2 | Purchased electricity 979"."""
+    if not _BARE_TOTAL.match(own):
+        return None
+    for u in range(i - 1, max(-1, i - 18), -1):
+        found = scopes_in(lines[u].split(":")[0])
+        if found and not _figures(lines[u]) and len(lines[u].split()) <= 9:
+            return f"the total of Scope {' and '.join(map(str, sorted(found)))}, whose rows stand above it" if found != wants else None
+        if _BARE_TOTAL.match(re.split(r"\d", lines[u], maxsplit=1)[0]) and _figures(lines[u]):
+            return None                   # the block above has its own total: this one is of more than that
+    return None
+
+
+_GROUP_TOTAL = re.compile(r"\b(?:group|grand|consolidated|company|overall)\s+total\b|\btotal\s+(?:group|consolidated)\b", re.I)
+
+
+def less_than_the_group(lines: list[str], i: int, label: str, raw: str) -> float | None:
+    """The figure of a row called "Group Total" right beside this one, with as many figures, each of them larger:
+    "Fujifilm Group Total 86,200 88,700 | Fujifilm 74,300 78,300"."""
+    values = lambda line: _numbers([t for t, k in zip(line.split(), _kinds(line.split())) if k == "n"])  # noqa: E731
+    mine, n = values(lines[i]), parse_number(raw, page_style("\n".join(lines)) or "us")
+    if len(mine) < 2 or n not in mine or _GROUP_TOTAL.search(lines[i]) or _GROUP_TOTAL.search(label):
+        return None
+    for j in range(max(0, i - 3), min(len(lines), i + 4)):
+        there = values(lines[j]) if j != i and _GROUP_TOTAL.search(re.split(r"\d", lines[j], maxsplit=1)[0]) else []
+        if len(there) == len(mine) and all(a < b <= 20 * a for a, b in zip(mine, there) if a) and any(mine):
+            return there[mine.index(n)]
+    return None
+
+
+_RATIO_UNIT = re.compile(r"\(?\bunits?\s*[:：]\s*[^()]{0,40}(?:/|\bper\b)\s*(?:€|\$|£|₹|[a-z])[^()]{0,40}\)?\s*$", re.I)
+
+
+def under_a_ratio(lines: list[str], i: int) -> str | None:
+    """The unit printed over the table is a ratio: "(Unit: tCO2e/Million TWD in revenue)"."""
+    for u in range(i - 1, max(-1, i - 10), -1):
+        if (m := _RATIO_UNIT.search(lines[u])) and not re.search(r"\bt\s?/\s?a\b|/\s*(?:year|yr|annum)\b", m.group(0), re.I):
+            return " ".join(m.group(0).strip("() ").split())
+        if re.search(r"\bunits?\s*[:：]", lines[u], re.I):
+            return None
+    return None
+
+
 def share_below(lines: list[str], i: int) -> str | None:
     """The line under the row prints its share of the total: "Tonnes of CO2e 30,681 85,330 | % of total Scope 1 and 2
     emissions 3% 9%". The row is one of the parts."""
@@ -670,6 +717,25 @@ def word_beside(line_label: str, label: str) -> str | None:
     if last in mine or any(m.startswith(last[:5]) or last.startswith(m[:5]) for m in mine if len(m) >= 5 and len(last) >= 5):
         return None
     return last
+
+
+def name_before(line: str, line_label: str, label: str, known: frozenset[str]) -> str | None:
+    """One or two capitalised words that the page prints in front of the row's label and that name neither the measure
+    nor the company: "Cement Total Scope 2 - Market-Based Approach 7,683"."""
+    first = words_of(label)[:1]
+    if not first or not line.strip().startswith(line_label.strip()[:12]):
+        return None
+    ahead = []
+    for w in line_label.split():
+        if words_of(w)[:1] == first:
+            break
+        ahead.append(w)
+    else:
+        return None
+    if not 1 <= len(ahead) <= 2 or not all(re.fullmatch(r"[A-ZÀ-Þ][A-Za-zÀ-ÿ&-]{2,}", w) for w in ahead):
+        return None
+    said = [w for w in words_of(" ".join(ahead)) if w not in _COMMON_WORDS and w not in _ALSO_IN_TITLES and w not in known and w not in _UNIT_WORDS]
+    return " ".join(ahead) if said and len(said) == len(ahead) else None
 
 
 _INTENSITY_TITLE = re.compile(r"(?<!and )(?<!& )(?<!, )\bintensity\b(?:\W+\w+){0,2}\W*$", re.I)      # "Emissions intensity | Units | 2018 2019"; not "Energy use and intensity"
@@ -862,6 +928,12 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw)):
             says = f"a part: \"{hit}\""
+        if not says and wants and line_row and out.line is not None:
+            says = total_of_another_scope(lines, out.line, line_row[0], wants)
+        if not says and out.line is not None and (hit := less_than_the_group(lines, out.line, label, raw)):
+            says = f"less than the group's total beside it ({hit:,.10g})"
+        if not says and family == "ghg" and out.line is not None and (hit := under_a_ratio(lines, out.line)):
+            says = f"an intensity: the table is in \"{hit[:60]}\""
         if not says and out.line is not None and (hit := share_below(lines, out.line)):
             says = f"one of the parts: the page prints it as {hit}"
         if not says and out.line is not None:
@@ -881,6 +953,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         elif metric == "ghg_scope3" and not _SAYS_SCOPE3.search(said):
             out.label = "extra"            # "Total value chain emissions" can include the company's own
             out.why["label"] = "the label does not say Scope 3"
+        elif table and line_row and (name := name_before(lines[out.line], line_row[0], label, _name_words(company, aliases))):
+            out.label = "extra"
+            out.left = [name.lower()]
+            out.why["label"] = f"on the page its row begins with \"{name}\""
         elif table and line_row and (word := word_beside(line_row[0], said)):
             out.label = "extra"
             out.left = [word]

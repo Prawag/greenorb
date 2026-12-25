@@ -138,3 +138,38 @@ def test_a_note_that_says_which_part_and_a_share_below():
     page = ["Metric 2019 2023 2024 2025", "Refrigerants emissions", "*Scope 1 and 2 market-based method Tonnes of CO2e 30,681 85,330 62,210 78,008", "% of total Scope 1 and 2 (market-based) emissions 3% 9% 7% 12%"]
     k = see(page, "*Scope 1 and 2 market-based method | Tonnes of CO2e | 30,681 85,330 62,210 78,008", "85,330", 2023, "ghg_scope12_total")
     assert k.label == "part" and "12% of the total" in k.why["label"]
+
+
+# ── found by reading the 1,059 rows whose page names something the rules did not know (25 Dec 2026) ───────────────────
+def test_a_bare_total_closes_the_block_above_it():
+    page = ["in thousand metric tons CO2e 2021 2022 2023", "Scope 1", "Gas 1,881 1,892 1,871", "Coal 1,275 1,127 926", "Total 4,381 4,221 3,842", "Scope 2", "Purchased electricity 979 905 801", "Total 1,916 1,757 1,537"]
+    assert see(page, "Total Scope 2 | 4,381 4,221 3,842", "4,381", 2021, "ghg_scope2", factor=1000.0).label == "part"
+    assert see(page, "Total Scope 2 | 1,916 1,757 1,537", "1,916", 2021, "ghg_scope2", factor=1000.0).label == "total"
+
+
+def test_the_company_alone_beside_its_groups_total():
+    page = ["Waste Generation Unit: ton", "FY2017 FY2018 FY2019", "Fujifilm Group Total 86,200 88,700 88,000", "A. Total waste", "generated Fujifilm 74,300 78,300 80,100", "FUJIFILM Business Innovation 11,900 10,400 7,900"]
+    assert see(page, "A. Total waste generated Fujifilm | 74,300 78,300 80,100", "78,300", 2018, "waste_generated", company="Fujifilm Holdings").label == "part"
+
+
+def test_two_groups_of_columns_with_years_of_their_own():
+    page = ["MANUFACTURING COMPLETE PORTFOLIO", "2020 2021 2022 2023 2022 2023", "Scope 1 (tCO2e) 50,269 58,342 62,073 64,126 80,618 79,541"]
+    row = "Scope 1 (tCO2e) | 50,269 58,342 62,073 64,126 80,618 79,541"
+    assert see(page, row, "50,269", 2020).label == "part"                             # manufacturing alone, though 2020 has one column
+    assert see(page, row, "64,126", 2023).label == "part"
+
+
+def test_an_intensity_by_the_unit_over_its_table_and_a_business_in_front_of_the_label():
+    page = ["(Unit: tCO2e/Million TWD in revenue)", "2021 2022 2023", "Direct GHG Emissions (Scope 1) 80.60 72.82 85.26"]
+    assert see(page, "Direct GHG Emissions (Scope 1) | 80.60 72.82 85.26", "80.60", 2021).label == "part"
+    page = ["2023 2024", "Cement Total Scope 2 – Market-Based Approach 7,683 5,803"]
+    assert see(page, "Total Scope 2 – Market-Based Approach | 7,683 5,803", "7,683", 2023, "ghg_scope2_market").label == "extra"
+    page = ["Unit 2022 2021", "Total Energy Consumption", "直接能源消耗量-非可再生能源來源 1,000 kWh 410,293 494,123"]
+    assert see(page, "Total Energy Consumption 直接能源消耗量-非可再生能源來源 | 1,000 kWh | 410,293 494,123", "494,123", 2021, "energy_total").label == "part"
+
+
+def test_figures_somebody_has_read():
+    from greenorb_worker.audit import read_as_part
+    row = {"report_id": 2071, "file_name": "CITIC_sustainability_report_2021.pdf", "page": 9, "metric": "ghg_scope2"}
+    assert "Advanced Intelligent Manufacturing" in read_as_part(row)
+    assert read_as_part({**row, "page": 10}) is None and read_as_part({**row, "file_name": "another.pdf"}) is None
