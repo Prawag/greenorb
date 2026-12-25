@@ -948,7 +948,7 @@ def named_after_its_year(rows: list[dict], newest: dict[int, int]) -> bool:
     return bool(noted) and all(newest[rid] == year for rid, year in noted.items())
 
 
-def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[str]]:
+def confirmations(rows: list[dict], looks: dict[int, "Look"], everyone: list[dict] | None = None) -> dict[int, set[str]]:
     """{figure id: which of "label", "unit" and "year" other readings settle} for one company.
 
     A figure's own page can leave a question open: a label shared with the next column, no unit in sight, a year taken
@@ -960,8 +960,8 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
       the energy        Scope 1 + 2 per MWh of the energy used is what fuel and grids emit, so no scale was lost
     """
     out: dict[int, set[str]] = {r["id"]: second.settles(r) for r in rows}        # a second, blind reading of the page (second.py)
-    newest = newest_year(rows, looks)
-    usual = named_after_its_year(rows, newest)
+    newest = newest_year(everyone or rows, looks)           # a table that lost a comparison still says which year its report covers
+    usual = named_after_its_year(everyone or rows, newest)
     for r in rows:
         k = looks.get(r["id"])
         if k and k.year in ("report", "cover") and (newest.get(r.get("report_id")) == r["fiscal_year"] or r.get("report_id") not in newest and usual and r["fiscal_year"] == r.get("report_year") and METRICS[r["metric"]].kind != "denominator"):
@@ -1061,9 +1061,9 @@ def open_questions(look: "Look", settled: set[str]) -> list[str]:
     return left
 
 
-def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tuple[str, str]]:
+def unproven_holds(rows: list[dict], looks: dict[int, "Look"], everyone: list[dict] | None = None) -> dict[int, tuple[str, str]]:
     """{figure id: (rule, reason)} for figures whose page leaves a question open that nothing else answers."""
-    settled = confirmations(rows, looks)
+    settled = confirmations(rows, looks, everyone)
     out: dict[int, tuple[str, str]] = {}
     for r in rows:
         look = looks.get(r["id"])
@@ -1111,8 +1111,15 @@ def _clusters(rows: list[dict], factor: float) -> list[list[dict]]:
     return out
 
 
+def _the_parents_form(c: list[dict], clusters: list[list[dict]]) -> bool:
+    """The rows of `c` are the statutory form's, and a table of the company's own gives at least 1.3 times as much: Adani
+    Enterprises' form for 2024 has 61,204 t of Scope 2 for 2023 (the parent alone), its report for 2023 had 167,163 t."""
+    law = lambda rs: all(_FORM_ROW.search(r.get("quote") or "") for r in rs)  # noqa: E731
+    return law(c) and any(o is not c and not law(o) and min(r["value"] for r in o) >= 1.3 * max(r["value"] for r in c) for o in clusters)
+
+
 def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, looks: dict[int, "Look"] | None = None, apart: dict[int, float] | None = None,
-                overtaken: dict[int, float] | None = None) -> dict[int, str]:
+                overtaken: dict[int, tuple[float, int]] | None = None) -> dict[int, str]:
     """{figure id: reason} where the company's reports give different numbers for one metric and year.
 
     Two rows of one report with the same name and different numbers are the company and one of its parts (a segment, a
@@ -1122,8 +1129,9 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
     unless the two are more than three times apart; where its row also gives the years after, however far apart. A thousand times apart is one number that lost its scale: the row
     that prints the scale is right. The company alone and the company with its subsidiaries are not rivals.
     `apart` is filled with the figures that are three times or more away from the one that is right (or, when nothing
-    tells which is, from the larger one), and by how much; `overtaken` with those that a later report's series replaces,
-    and how many times larger the newer figure is."""
+    tells which is, from the larger one), and by how much; `overtaken` with those that a later report's series replaces
+    (how many times larger the newer figure is, and that report's year), and with those of a statutory form for the parent
+    company alone, where the group's own table gives half as much again or more (and 0)."""
     settled, looks = settled or {}, looks or {}
     out: dict[int, str] = {}
     groups: dict[tuple[str, int], list[dict]] = {}
@@ -1169,6 +1177,8 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
             2025 has "Scope 1 1,547 1,467 1,496 1,751 1,695 1,397 1,808" for 2019 to 2025, where the older ones had 417 for
             2019 and 273 for 2022. The older numbers before the newer ones would read as a jump that never was."""
             before = max((r.get("report_year") or 0 for o in clusters if o is not c for r in o), default=0)      # noqa: B023
+            if _the_parents_form(c, clusters):                                                                   # noqa: B023
+                return False
             for r in c:
                 if (r.get("report_year") or 0) > before > 0 and " | " in (r.get("quote") or ""):
                     for x in rows_of.get((r["report_id"], r.get("page"), metric, r["quote"]), ()):                 # noqa: B023
@@ -1181,7 +1191,8 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
             papers = {(r.get("report_year") or r["report_id"], r.get("quote")) for r in c}
             reports = {r["report_id"] for r in c} if len(papers) > 1 else {next(iter(papers))}
             pages = {(r["report_id"], r.get("page")) for r in c} if len(papers) > 1 else {next(iter(papers))}
-            return (any(r.get("verified") for r in c), any(r.get("method") == "xbrl" for r in c), restated(c), c is by_law, len(reports),
+            return (any(r.get("verified") for r in c), any(r.get("method") == "xbrl" for r in c), restated(c),
+                    not _the_parents_form(c, clusters), c is by_law, len(reports),                                 # noqa: B023
                     len(pages), any(settled.get(r["id"], set()) & {"label", "whole"} for r in c),
                     any((_USED if metric in SHARES else _WHOLE).search((r.get("quote") or "").split(" | ")[0]) for r in c))
         ranked = sorted(clusters, key=score, reverse=True)
@@ -1210,7 +1221,10 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
                     for r in c:
                         out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
                         if overtaken is not None and restated(best):
-                            overtaken[r["id"]] = best[len(best) // 2]["value"] / r["value"]
+                            overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], since)
+                        elif overtaken is not None and _FORM_ROW.search(r.get("quote") or "") and not any(_FORM_ROW.search(b.get("quote") or "") for b in best) \
+                                and best[0]["value"] >= 1.5 * r["value"]:
+                            overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], 0)       # the statutory form counts the parent company alone
                         if apart is not None and (r.get("report_year") or 0) <= since and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
                             apart[r["id"]] = by
         else:
@@ -1284,25 +1298,38 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
 _FORM_ROW = re.compile(r"\(\s*A\s*\+\s*B|\bbreak-?\s*up\s+of\s+the\s+GHG|\(\s*i\s*\+\s*ii|\btotal\s+volume\s+of\s+water\s+(?:withdrawal|consumption)|\btotal\s+energy\s+consum\w+\s*\(\s*A", re.I)
 
 
-def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], overtaken: dict[int, float]) -> dict[int, str]:
-    """The years that only the older report has, in a row whose other years a later report prints anew, all of them larger or
-    all of them smaller: China Pacific Insurance's Scope 2 for 2020 (102,556 t) beside 99,993 t for 2021, which the next
-    report puts at 196,889 t. Kept, the change of counting reads as twice the emissions in one year."""
+def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], overtaken: dict[int, tuple[float, int]]) -> dict[int, str]:
+    """The years that only the replaced series has. China Pacific Insurance's Scope 2 for 2020 (102,556 t) stands beside
+    99,993 t for 2021, which the next report puts at 196,889 t: kept, the change of counting reads as twice the emissions
+    in one year. The same for the other years of a statutory form that counts the parent company alone. Two replaced years
+    have to say so, half as much again or more, or one, three times. A number that the newer report still prints stays."""
     row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
-    lost: dict[tuple, dict[int, float]] = {}
+    lost: dict[tuple, dict[int, tuple[float, int]]] = {}
     for r in rows:
         if r["id"] in overtaken:
             lost.setdefault(row_of(r), {})[r["fiscal_year"]] = overtaken[r["id"]]
-    out: dict[int, str] = {}
+    old: dict[tuple[str, int], list[tuple[float, dict[int, tuple[float, int]], int]]] = {}
     for r in rows:
         years = lost.get(row_of(r), {})
-        if r["id"] in found or r.get("verified") or r["fiscal_year"] in years or len(years) < 2 or not (min(years.values()) > 1 or max(years.values()) < 1):
+        by = [b for b, _ in years.values()]
+        if years and r["fiscal_year"] not in years and (min(by) > 1 or max(by) < 1) and max(median(by), 1 / median(by)) >= (1.5 if len(by) > 1 or not all(y for _, y in years.values()) else 3.0):
+            old.setdefault((r["metric"], r["fiscal_year"]), []).append((r["value"], years, max(y for _, y in years.values())))
+    out: dict[int, str] = {}
+    for r in rows:
+        if r["id"] in found or r.get("verified"):
             continue
-        if any(row_of(o) not in lost and o["id"] not in found and o["metric"] == r["metric"] and o["fiscal_year"] == r["fiscal_year"] and _near(o["value"], r["value"]) for o in rows):
-            continue
-        by = median(years.values())
-        out[r["id"]] = (f"A later report gives {' and '.join(map(str, sorted(years)))} anew, {max(by, 1 / by):,.1f} times {'higher' if by > 1 else 'lower'} than this row: "
-                        f"{r['fiscal_year']} is still counted the old way here, and would read as a jump.")
+        for value, years, newest in old.get((r["metric"], r["fiscal_year"]), ()):
+            mine = lost.get(row_of(r)) is years
+            if not (mine or newest and _near(r["value"], value, 0.001)):
+                continue                       # a parent's form taints its own row only
+            if newest and any(o["id"] not in found and o["metric"] == r["metric"] and o["fiscal_year"] == r["fiscal_year"] and (o.get("report_year") or 0) >= newest and _near(o["value"], r["value"]) for o in rows):
+                continue
+            by = median([b for b, _ in years.values()])
+            when = " and ".join(map(str, sorted(years)))
+            out[r["id"]] = (f"A later report gives {when} anew, {max(by, 1 / by):,.1f} times {'higher' if by > 1 else 'lower'} than the older one: {r['fiscal_year']} is still counted the old way here, and would read as a jump."
+                            if newest else
+                            f"The statutory form counts the parent company alone: for {when} the group's own table gives {by:,.1f} times as much.")
+            break
     return out
 
 
@@ -1457,16 +1484,17 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                     out[y] = r
         return out
 
+    read = lambda: [r for r in rows if found.get(r["id"], ("",))[0] not in ("owner", "company", "second", "year")]  # noqa: E731
     apart: dict[int, float] = {}
-    overtaken: dict[int, float] = {}
+    overtaken: dict[int, tuple[float, int]] = {}
     for _ in range(8):
         before = len(found)
         if looks:
-            for pid, hit in unproven_holds(live(), looks).items():
+            for pid, hit in unproven_holds(live(), looks, read()).items():
                 hold(pid, *hit)
             for pid, why in energy_too_small(live()).items():       # before the readings of a year are compared with each other
                 hold(pid, "energy", why)
-            for pid, why in rival_holds(live(), confirmations(live(), looks), looks, apart, overtaken).items():
+            for pid, why in rival_holds(live(), confirmations(live(), looks, read()), looks, apart, overtaken).items():
                 hold(pid, "rivals", why)
             for pid, why in counted_the_old_way(rows, found, overtaken).items():
                 hold(pid, "rivals", why)

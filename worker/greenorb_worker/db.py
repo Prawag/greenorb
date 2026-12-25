@@ -763,7 +763,7 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
                  FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
                 WHERE m.held_reason IS NOT NULL AND m.status = 'extracted' AND r.status <> 'misfiled'
                   -- What only lacks proof reads the same a second time: just the figures that contradict something are worth it.
-                  AND m.held_reason !~ '^(Not shown until it is confirmed|Waiting for its check|This report|None of the)'
+                  AND m.held_reason !~ '^(Not shown until it is confirmed|Waiting for its check|This report|None of the|This total counts|The same report prints|A later report|Another page of its reports|One of the parts)'
                 ORDER BY c.name, m.fiscal_year DESC"""
         ).fetchall()
     seen: set[int] = set()
