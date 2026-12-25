@@ -51,7 +51,7 @@ import csv
 import math
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -112,6 +112,7 @@ class Settled:
     metrics: dict[int, str]                      # really another measure
     years: dict[int, int]                        # really another year's
     reports: dict[int, int]                      # by report id: the year the report covers, where the one noted cannot be right
+    dated: set[int] = field(default_factory=set)      # those of `years` that only follow their report
 
 
 @dataclass(frozen=True)
@@ -1026,7 +1027,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"], everyone: list[dic
     usual = named_after_its_year(everyone or rows, newest)
     for r in rows:
         k = looks.get(r["id"])
-        if k and k.year in ("report", "cover") and (newest.get(r.get("report_id")) == r["fiscal_year"] or r.get("report_id") not in newest and usual and r["fiscal_year"] == r.get("report_year") and METRICS[r["metric"]].kind != "denominator"):
+        if k and k.year in ("report", "cover") and (r["fiscal_year"] in (newest.get(r.get("report_id")), r.get("headed")) or r.get("report_id") not in newest and usual and r["fiscal_year"] == r.get("report_year") and METRICS[r["metric"]].kind != "denominator"):
             out[r["id"]].add("year")
     good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]]))}      # filed data is its own proof
     for _ in range(2):
@@ -1193,7 +1194,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
     that prints the scale is right. The company alone and the company with its subsidiaries are not rivals.
     `apart` is filled with the figures that are three times or more away from the one that is right (or, when nothing
     tells which is, from the larger one), and by how much; `overtaken` with those that a later report's series replaces
-    (how many times larger the newer figure is, and that report's year), and with those of a statutory form for the parent
+    (how many times larger the newer figure is, and the year of the first report that has it), and with those of a statutory form for the parent
     company alone, where the group's own table gives half as much again or more (and 0)."""
     settled, looks = settled or {}, looks or {}
     out: dict[int, str] = {}
@@ -1278,13 +1279,13 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
             if not fuller and score(best) == score(next_):
                 newest = max((r.get("report_year") or 0, r["report_id"]) for r in rs)
                 best = next(c for c in clusters if any((r.get("report_year") or 0, r["report_id"]) == newest for r in c))
-            since = max(r.get("report_year") or 0 for r in best)
+            since, first = max(r.get("report_year") or 0 for r in best), min(r.get("report_year") or 0 for r in best)
             for c in clusters:
                 if c is not best:
                     for r in c:
                         out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
                         if overtaken is not None and restated(best):
-                            overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], since)
+                            overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], first)
                         elif overtaken is not None and best[0]["value"] >= 1.5 * r["value"] and (_the_parents_form(c, clusters) or (r.get("report_year") or 0) > since > 0):
                             overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], 0)       # the statutory form counts the parent company alone
                         if apart is not None and (r.get("report_year") or 0) <= since and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
@@ -1374,6 +1375,11 @@ def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], ove
     for r in rows:
         if r["id"] in overtaken:
             lost.setdefault(row_of(r), {})[r["fiscal_year"]] = overtaken[r["id"]]
+    # Another year of the old row that the newer reports print again: they corrected one year, not the way of counting (Adobe's
+    # waste of 2020, 1,802 t and then 803 t, with 1,850 t for 2019 in both).
+    kept = {row_of(r) for r in rows if (years := lost.get(row_of(r))) and r["fiscal_year"] not in years and (first := max(y for _, y in years.values()))
+            and any(o["metric"] == r["metric"] and o["fiscal_year"] == r["fiscal_year"] and (o.get("report_year") or 0) >= first and _near(o["value"], r["value"]) for o in rows)}
+    lost = {k: v for k, v in lost.items() if k not in kept}
     old: dict[tuple[str, int], list[tuple[float, dict[int, tuple[float, int]], int]]] = {}
     for r in rows:
         years = lost.get(row_of(r), {})
@@ -1569,7 +1575,7 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(pid, *hit)
             for pid, why in energy_too_small(live()).items():       # before the readings of a year are compared with each other
                 hold(pid, "energy", why)
-            for pid, why in turnover_holds(rows, found, {i for i, k in looks.items() if k.unit not in ("row", "caption", "page")}).items():
+            for pid, why in turnover_holds(rows, found, {i for i, k in looks.items() if k.unit not in ("row", "caption", "page")}, {i for i, k in looks.items() if k.label != "total" or not k.whole}).items():
                 hold(pid, "turnover", why)
             for pid, why in rival_holds(live(), confirmations(live(), looks, read()), looks, apart, overtaken).items():
                 hold(pid, "rivals", why)
@@ -1730,7 +1736,11 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         if k and k.metric and k.metric != r["metric"] and not r.get("verified"):
             r["metric"] = renamed[r["id"]] = k.metric
     years: dict[int, int] = {}
+    dated: set[int] = set()
     off = shifted_reports(rows, looks)
+    ends = headed_until(rows, looks, (today or date.today().year))
+    for r in rows:
+        r["headed"] = ends.get(r.get("report_id"))
     covers = true_report_years([{**r, "fiscal_year": year_fix(r, looks.get(r["id"])) or r["fiscal_year"]} for r in rows], looks, today or date.today().year)
     for r in rows:
         k = looks.get(r["id"])
@@ -1739,11 +1749,13 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
             noted, r["report_year"] = r.get("report_year"), covers[r["report_id"]]
             if not to and int(r["fiscal_year"]) == noted and not r.get("verified") and k and k.year in ("report", "cover", "inferred", "relative"):
                 to = r["report_year"]
+                dated.add(r["id"])
             elif not to and look_at:
                 looks[r["id"]] = look_at(r)             # its year may follow from the report's, which is another now
         if not to and r.get("report_id") in off and not r.get("verified") and (
                 METRICS[r["metric"]].kind == "denominator" or (k and k.year in ("relative", "report", "cover", "inferred") and re.search(r"current|previous|inferred|report", str(r.get("period_label") or ""), re.I))):
             to = int(r["fiscal_year"]) + off[r["report_id"]]
+            dated.add(r["id"])
         if to:
             r["fiscal_year"] = years[r["id"]] = to
             if look_at:
@@ -1782,7 +1794,7 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         fixes = {i: f for i, f in fixes.items() if i not in unfit}
         _, checks = checked(unfit)
     # Only a figure that is then shown is corrected: one that is held for its label or its year keeps what was read.
-    return Settled(checks, {i: f for i, f in fixes.items() if i not in checks}, renamed, {i: y for i, y in years.items() if i not in checks}, covers)
+    return Settled(checks, {i: f for i, f in fixes.items() if i not in checks}, renamed, {i: y for i, y in years.items() if i not in checks}, covers, dated)
 
 
 def company_holds(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, str]:

@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from math import log, log10
-from typing import Iterable
+from typing import Callable, Iterable
 
 SCOPE2 = ("ghg_scope2", "ghg_scope2_location", "ghg_scope2_market")
 AMOUNT_OF = {"intensity_energy_revenue": ("energy_total",), "intensity_water_revenue": ("water_consumption", "water_withdrawal"),
@@ -71,17 +71,22 @@ def slack(raw: object) -> float:
     return min(0.5, 0.5 * 10 ** -len(m.group(1) or "") / n) if n and m else 0.5
 
 
-def _own_amounts(r: dict, at: dict[tuple, list[dict]]) -> list[tuple[float, list[dict]]]:
+def _own_amounts(r: dict, at: dict[tuple, list[dict]], taken: Callable[[dict], bool] = lambda o: True) -> list[tuple[float, list[dict]]]:
     """[(amount, its rows)] printed with this intensity: on its page, or where the table runs over, on the one before or after.
-    Water per rupee is counted from what was consumed; what was withdrawn is taken only where the page gives nothing else."""
+    Water per rupee is counted from what was consumed; what was withdrawn is taken only where the page gives nothing else,
+    or next to nothing: "131" beside 5,387 withdrawn is a slip (Cartrade)."""
     for page in (r["page"], r["page"] - 1, r["page"] + 1):
-        rows = at.get((r["report_id"], page, r["fiscal_year"]), [])
-        of = lambda *ms: [o for o in rows if o["metric"] in ms and o["value"] > 0]      # noqa: B023, E731
+        rows = [o for o in at.get((r["report_id"], page, r["fiscal_year"]), []) if o["value"] > 0 and taken(o)]
+        of = lambda *ms: [o for o in rows if o["metric"] in ms]      # noqa: B023, E731
         if r["metric"] == "intensity_ghg_revenue":
             out = [(t["value"], [t]) for t in of("ghg_scope12_total")]
             out += [(a["value"] + b["value"], [a, b]) for a in of("ghg_scope1") for b in of(*SCOPE2)]
+        elif r["metric"] == "intensity_water_revenue":
+            drawn = max((o["value"] for o in of("water_withdrawal")), default=0.0)
+            used = [o for o in of("water_consumption") if o["value"] >= 0.05 * drawn]
+            out = [(o["value"], [o]) for o in used or of("water_withdrawal")]
         else:
-            out = next((got for m in AMOUNT_OF[r["metric"]] if (got := [(o["value"], [o]) for o in of(m)])), [])
+            out = [(o["value"], [o]) for o in of(*AMOUNT_OF[r["metric"]])]
         if out:
             return out
     return []
@@ -121,7 +126,7 @@ def _elsewhere(r: dict, rows: list[dict], found: dict[int, tuple[str, str]]) -> 
     return [(a[0]["value"] + b[0]["value"], [*a, *b])] if a and b else []
 
 
-def _voices(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int]) -> list[Voice]:
+def _voices(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int], other: set[int]) -> list[Voice]:
     at = _place(rows)
     rule = lambda r: found.get(r["id"], ("",))[0]       # noqa: E731
     out: list[Voice] = []
@@ -133,10 +138,9 @@ def _voices(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int
             out.append(Voice("printed", r.get("report_id"), r["fiscal_year"], (r["value"],), 0.0, r["id"]))
         elif r["metric"] in AMOUNT_OF and rule(r) in ("", *_SCALE_LOST) and r.get("page"):
             row = (r["report_id"], r["page"], r["metric"], r.get("quote"))
-            own = _own_amounts(r, at)
-            # "Total energy from non-renewable sources" beside the total: a part only where the page has nothing else.
-            whole = [a for a in own if not any(rule(p) == "label" for p in a[1])] or own
-            amounts = whole or _elsewhere(r, rows, found)
+            # A part of the company beside the total ("Total energy from renewable sources"), or a row that may be anything, says nothing.
+            own = _own_amounts(r, at, lambda o: rule(o) != "label" and (not rule(o) or o["id"] not in other))
+            amounts = own or _elsewhere(r, rows, found)
             if not amounts:
                 continue
             force = "far" if not own else "mild" if any(p["metric"] == "water_withdrawal" for _, parts in amounts for p in parts) else "own"
@@ -159,12 +163,12 @@ def _voices(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int
     return out
 
 
-def turnover_holds(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int] = frozenset()) -> dict[int, str]:
+def turnover_holds(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int] = frozenset(), other: set[int] = frozenset()) -> dict[int, str]:
     """{figure id: reason} for the intensities and the turnovers that do not go together. `unsure` are the figures whose
-    unit is in doubt."""
+    unit is in doubt, `other` those whose label is not surely the total's."""
     out: dict[int, str] = {}
     held = {r["id"] for r in rows if r["id"] in found or r.get("verified")}
-    every = _voices(rows, found, set(unsure))
+    every = _voices(rows, found, set(unsure), set(other))
     say = lambda v, o: f"{v.near(o):,.0f}"        # noqa: E731
     gone = lambda v: v.id in out                  # noqa: E731
 

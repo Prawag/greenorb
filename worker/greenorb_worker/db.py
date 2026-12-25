@@ -763,7 +763,7 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
                  FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
                 WHERE m.held_reason IS NOT NULL AND m.status = 'extracted' AND r.status <> 'misfiled'
                   -- What only lacks proof reads the same a second time: just the figures that contradict something are worth it.
-                  AND m.held_reason !~ '^(Not shown until it is confirmed|Waiting for its check|This report|None of the|This total counts|The same report prints|A later report|Another page of its reports|One of the parts)'
+                  AND m.held_reason !~ '^(Not shown until it is confirmed|Waiting for its check|This report|None of the|This total counts|The same report prints|A later report|Another page of its reports|One of the parts|Another turnover|It is the turnover|With the (amount|water)|The company''s own intensities|The same row''s figure|It is worked out|Too (small|large) for this year''s emissions|This report counts|The form''s second)'
                 ORDER BY c.name, m.fiscal_year DESC"""
         ).fetchall()
     seen: set[int] = set()
@@ -1025,7 +1025,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
                       misfiled={rid: o.reason() for rid, o in misfiled.items()})
         checks, fixes = done.holds, done.values
         named.extend((metric, rid) for rid, metric in done.metrics.items())
-        moved.extend((year, f"FY{year} (its column's heading)", rid) for rid, year in done.years.items())
+        moved.extend((year, f"FY{year} (report year)" if rid in done.dated else f"FY{year} (its column's heading)", rid) for rid, year in done.years.items())
         dated.extend((year, rid) for rid, year in done.reports.items())
         out["renamed"] += len(done.metrics)
         out["moved"] += len(done.years)

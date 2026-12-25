@@ -285,7 +285,7 @@ for i in range(0, len(ids), 80):
                 r["value"] = fixes[r["id"]][0]
             r["metric"] = renamed.get(r["id"], r["metric"])
             if r["id"] in done.years:
-                r["fiscal_year"], r["period_label"] = done.years[r["id"]], f"FY{done.years[r['id']]} (its column's heading)"
+                r["fiscal_year"], r["period_label"] = done.years[r["id"]], f"FY{done.years[r['id']]} ({'report year' if r['id'] in done.dated else 'its column heading'})"
             r["report_year"] = done.reports.get(r["report_id"], r["report_year"])
             r["held_reason"] = checks[r["id"]][1] if r["id"] in checks else None
         if after:
