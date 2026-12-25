@@ -770,7 +770,7 @@ def test_a_scope_1_row_beside_a_goal_for_both_scopes():
             "emissions by 2030 1 Total Scope 1 emissions - including 299 329 N/A n Y vs (2020 baseline) fugitive emissions (thousand tonnes)", "Carbon neutral by Total Scope 2 CO2e emissions 95 113 170 n Y",
             "emissions) Total Scope 1 and Scope 2 CO2e 362 420 495 n N", "emissions (thousand tonnes)"]
     k = see(page, "Scope 1 and 2 CO2e (thousand tonnes) emissions by 2030 1 Total Scope 1 emissions - including | 299 329 N/A", "329", 2022, "ghg_scope12_total", factor=1000.0)
-    assert k.label == "part" and "about Scope 1" in k.why["label"]
+    assert k.label == "part" and "Scope 1" in k.why["label"]
     assert see(page, "emissions) Total Scope 1 and Scope 2 CO2e emissions (thousand tonnes) | 362 420 495", "420", 2022, "ghg_scope12_total", factor=1000.0).label != "part"
 
 
@@ -882,3 +882,26 @@ def test_notes_that_name_the_head_office():
     page[2] = page[2].replace("Note 3: ", "Note: ")
     assert see(page, "Direct (Scope 1) carbon dioxide | ton | 131,000.10 125,000.20 121,763.87", "131,000.10", 2019).label == "part"
     assert see(page, "Direct (Scope 1) carbon dioxide | ton | 131,000.10 125,000.20 121,763.87", "121,763.87", 2021).label != "part"
+
+
+def test_the_group_of_a_row_and_the_row():
+    """Airbus: the first column says "Scope 1 & 2", the row "Total Scope 1 GHG emissions 555 570 585"."""
+    page = ["GRI KPI Unit 2022 2021 2020", "Total Scope 1 + Scope 2 CO2 emissions (location based) ktons CO2e 857 889 935", "Scope 1 & 2 EN16 Total Scope 1 GHG emissions (1) ktons CO2e 555 570 585"]
+    k = see(page, "Scope 1 & 2 EN16 Total Scope 1 GHG emissions (1) | ktons CO2e | 555 570 585", "555", 2022, "ghg_scope12_total", factor=1000.0)
+    assert k.label == "part" and "Scope 1 alone" in k.why["label"]
+    assert see(page, "Total Scope 1 + Scope 2 CO2 emissions (location based) | ktons CO2e | 857 889 935", "857", 2022, "ghg_scope12_total", factor=1000.0).label != "part"
+    page = ["2022 2021", "Scope 1 & 2: Total Scope 1 and Scope 2 emissions (t CO2e) 857 889"]
+    assert see(page, "Scope 1 & 2: Total Scope 1 and Scope 2 emissions (t CO2e) | 857 889", "857", 2022, "ghg_scope12_total").label != "part"
+
+
+def test_what_a_bank_finances_is_one_category():
+    from greenorb_worker.labels import contradiction
+    assert contradiction("Scope 3 emissions from financing Million TonCO2eq", "ghg_scope3")                 # Bank Mandiri
+    assert not contradiction("Total Scope 3 emissions (tCO2e)", "ghg_scope3")
+
+
+def test_fresh_water_under_the_total():
+    from greenorb_worker.labels import contradiction
+    assert contradiction("Total Water Withdrawn Freshwater", "water_withdrawal")                              # AES: 742.88 of 2,758.67 million m3
+    assert not contradiction("Total water withdrawal (fresh water and sea water)", "water_withdrawal")
+    assert not contradiction("Total water withdrawal", "water_withdrawal")

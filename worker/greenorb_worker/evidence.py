@@ -551,6 +551,8 @@ def method_above(lines: list[str], i: int) -> str | None:
 
 
 _ONE_SCOPE_WHOLE = re.compile(r"\bscope\s*[123]\s+(?:(?:co2e?|ghg|greenhouse\s+gas|carbon)\s+)?emissions?\b(?!\s*(?:and|&|\+|,)\s*(?:scope\s*)?[123]\b)(?!.*\bscope)", re.I)      # "Total Scope 1 emissions - including | fugitive emissions"
+# "Scope 1 & 2 | EN16 | Total Scope 1 GHG emissions (1)": the group of the row, then the row (Airbus).
+_THEN_ONE_SCOPE = re.compile(r"\bscopes?\s*1\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?2\b.*\b(?:total|gross)\s+scope\s*(?P<n>[123])\b(?!\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?[123]\b)(?!.*\bscope)", re.I)
 _SCOPES_GO_ON = re.compile(r"\bscopes?\b.*(?:\band|&|\+|,)\s*$", re.I)
 _SCOPE_1_AND = re.compile(r"\bscopes?\s*1\s*(?:and|&|\+)\s*$", re.I)
 
@@ -1589,6 +1591,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.why.pop("scopes", None)
         if wants and beside and (beside - wants or not beside & wants or (table and len(wants) == 2 and beside != wants and (_ends_there(lines, out.line, line_row[0]) or _ONE_SCOPE_WHOLE.search(line_row[0])))):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
+        if wants and len(wants) == 2 and (one := _THEN_ONE_SCOPE.search(label)):
+            out.why["scopes"] = f"the row itself is \"{one.group(0)[-40:].strip()}\": Scope {one.group('n')} alone"
         if wants and 1 not in wants and out.line and not after and (cut := _SCOPE_1_AND.search(lines[out.line - 1])):
             out.why["scopes"] = f"the label begins on the line above: \"{cut.group(0).strip()}\""          # "GHG Emissions - Total Scope 1 and | 70,660 50,409 48,454 Scope 2 (Market-Based)" (FIS)
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
