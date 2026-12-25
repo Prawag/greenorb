@@ -201,8 +201,10 @@ def stands_under(lines: list[str], i: int, label: str, metric: str, page_text: s
 
     The BRSR form asks for water twice in the same words: for the whole company, and again for "areas of water stress".
     It also gives energy as (A+B+C) from renewable sources, (D+E+F) from the rest and (A+B+C+D+E+F) in all."""
-    if metric.startswith("water"):
+    if metric.startswith("water") and re.search(r"total\s+volume\s+of\s+water", label, re.I):
         for u in range(i, max(-1, i - 45), -1):
+            if re.search(r"\(\s*i\s*\+\s*ii\s*\+", lines[u], re.I):
+                break                     # the main table's own formula: (i + ii + iii + iv + v)
             if _STRESS.search(lines[u]):
                 return "sites in water-stressed areas only"
             if u < i and _QUESTION.match(lines[u]):
@@ -399,7 +401,7 @@ def _lost_scale(raw_unit: str | None, unit: UnitMatch, where: str, value: float,
     return power or where == ROW
 
 
-def look(row: dict, page_text: str, *, company: str | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
+def look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
     """Ask the three questions of one stored figure. `row` has metric, fiscal_year, value, raw_value, raw_unit, quote,
     method and period_label; `style` is how the report prints numbers ("us" or "eu") when that is known."""
     metric, quote, raw = row["metric"], row.get("quote") or "", str(row.get("raw_value") or "").strip()
@@ -424,7 +426,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, doc_year: int
             label = f"{lines[out.line - back].strip()} {label}"
     if label:
         said = f"{label} {unit_cell}" if table else label
-        out.left = left_over(said, metric, company)
+        out.left = left_over(said, metric, company, aliases)
         says = contradiction(said, metric) or changed_by(label) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if says or is_part(label, metric):
             out.label = "part"

@@ -850,7 +850,7 @@ def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -
     return conn.execute(
         f"""SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
-                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page, m.boundary,
+                  c.name, c.country, c.aliases, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page, m.boundary,
                   r.file_name, r.fiscal_year AS report_year, r.page_count, {whose_}
              FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id LEFT JOIN esg.reports r ON r.id = m.report_id
             WHERE (m.held_reason IS NOT NULL OR r.status = 'misfiled' OR m.id IN (SELECT id FROM esg.public_metrics))
@@ -908,6 +908,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | list[int] | None =
 
 def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: bool) -> None:
     from .audit import VERSION, settle
+    from .directory import aliases_of
     from .evidence import look
     rows = audit_rows(conn, ids)
     texts = page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
@@ -919,8 +920,10 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
         by_company.setdefault(r["company_id"], []).append(r)
     changes, fixed = [], []
     for cid, rs in by_company.items():
-        def look_at(r: dict, name: str = rs[0]["name"]):
-            return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, doc_year=r.get("report_year"))
+        also = [*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])]
+
+        def look_at(r: dict, name: str = rs[0]["name"], also: list[str] = also):
+            return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, aliases=also, doc_year=r.get("report_year"))
         checks, fixes = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
                                misfiled={rid: o.reason() for rid, o in misfiled.items()})
         for r in rs:

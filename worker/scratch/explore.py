@@ -7,6 +7,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from greenorb_worker import db
 from greenorb_worker.audit import settle
+from greenorb_worker.directory import aliases_of
 from greenorb_worker.evidence import look
 
 SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
@@ -31,7 +32,7 @@ for i in range(0, len(ids), 80):
         seen = {}
 
         def look_at(r):
-            seen[(r["id"], float(r["value"]))] = k = look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], doc_year=r.get("report_year"))
+            seen[(r["id"], float(r["value"]))] = k = look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year"))
             return k
         checks, fixes = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
         groups = collections.OrderedDict()

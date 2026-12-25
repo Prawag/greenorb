@@ -35,7 +35,8 @@ break-up breakup break up breakdown if available applicable whether please speci
 assured verified externally limited reasonable assurance third-party-assured
 sites site facilities facility locations location premises
 line lines rows row above below shown
-gri sasb brsr esrs issb tcfd cdp sdg ungc a.1 quantitative accounting
+gri sasb brsr esrs issb tcfd cdp sdg ungc a.1 quantitative accounting sbti
+brake-up matric environmental footprint particulars para
 amounted amount totalled totaled totaling totalling stood came reached equal equals equalled equaled we have had has been this it they generated emitted recorded measured estimated estimate estimates approximately about around
 co2eq tco 2e
 """
@@ -44,7 +45,7 @@ _VOCABULARY = {
 scope scopes one two three direct indirect other relevant ghg ghgs greenhouse gas gases emission emissions emitted carbon dioxide co co2 co2e
 equivalent equivalents equiv equivalence equivalente eq e t te tq teq tonne tonnes ton tons tco2 tco2e tco2eq tco2-e tco2-eq mt mts mtco2 mtco2e mtco2eq
 mtpa kg kgs kt kts ktco2 ktco2e ktco2eq kton ktons ktonnes ktonne kilotonne kilotonnes kiloton kilotons kilo gg mmt mmtco2 mmtco2e mm mn mio
-million millions thousand thousands hundred ten billion
+million millions thousand thousands hundred ten billion 000s 000t mtco tonco2 tonco2e tonco2eq co2equivalent equivalen ghg-dir-abs ghg-indir-abs plus
 location market location-based market-based locationbased marketbased location-basis market-basis lb mb based dual
 energy energy-related purchased purchase imported acquired bought electricity electric heat heating steam cooling chilled power consumption consumed
 use used usage generation generated
@@ -59,7 +60,7 @@ air pollutants pollution
 energy consumption consumed consume use used usage demand total primary final comprehensive
 gj tj pj mj kj kwh mwh gwh twh gigajoule gigajoules terajoule terajoules petajoule petajoules megajoule megajoules joule joules
 kilowatt megawatt gigawatt terawatt hour hours kilowatt-hours megawatt-hours gigawatt-hours watt toe ktoe mtoe tce mmbtu btu btus mbtu oil coal standard equivalent ce
-million millions thousand thousands billion ten hundred multiples giga tera peta mega kilo
+million millions thousand thousands billion trillion ten hundred multiples giga tera peta mega kilo 000s
 renewable non-renewable nonrenewable non renewables sources source fuel fuels electricity electric direct indirect purchased heat heating cooling steam power
 natural gas diesel lpg fossil nuclear biomass solar wind self-generated
 high climate impact sectors activities activity
@@ -133,7 +134,7 @@ _SOURCE_WORDS = frozenset().union(*_SOURCE_GROUPS)
 
 _COMMON_WORDS = frozenset(_COMMON.split())
 _WORDS = {f: _COMMON_WORDS | frozenset(w.split()) for f, w in _VOCABULARY.items()}
-_CODE = re.compile(r"^(?:30[1-6]|e[1-5]|a[1-3]|if|em|rt|cg|tc|hc|rr|sv|fn|tr|fb)[-–.][\w\-.]*$", re.I)        # GRI 305-1, ESRS E1-6, SASB EM-EP-110a.1, HKEX A1.2
+_CODE = re.compile(r"^(?:g4-?)?en\d{1,2}$|^(?:30[1-6]|e[1-5]|a[1-3]|if|em|rt|cg|tc|hc|rr|sv|fn|tr|fb)[-–.][\w\-.]*$", re.I)        # GRI 305-1, ESRS E1-6, SASB EM-EP-110a.1, HKEX A1.2
 _FORMULA = re.compile(r"^[a-z](?:\d)?(?:[+\-–/&,][a-z]\d?)+$", re.I)                                           # A+B+C, i+ii+iii
 _NUMBER = re.compile(r"^[-–(]?[\d][\d.,/\-–]*[)%]?$")
 _SUPERSCRIPT = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹ᵃᵇᶜᵈᵉ†‡§*#^]+")
@@ -144,6 +145,8 @@ def words_of(label: str) -> list[str]:
     """The label's words in plain lower case, with footnote marks, punctuation and digits glued to words removed."""
     t = unicodedata.normalize("NFKC", re.sub(r"[‐‑‒–—−]", "-", _SUPERSCRIPT.sub(" ", label))).lower()
     t = re.sub(r"\bco\s*[₂2]\b", "co2", t).replace("co₂", "co2")
+    t = re.sub(r"\bgreen\s+house\b", "greenhouse", t)
+    t = re.sub(r"[\u2e80-\u9fff\uf900-\ufaff\uac00-\ud7af\u3000-\u30ff、。Δδ∆✔✓⚫◆■□▪]+", " ", t)      # the same words again in another script, and marks
     t = re.sub(r"\b(ch|n|sf|nf)\s+([2346])\s*(o?)\b", r"\1\2\3", t)
     t = re.sub(r"[()\[\]{}:;,\"“”'’‘`|►●•·_=<>?!®™★~≈]", " ", t)
     t = re.sub(r"(?<!\w)[-/&+.]+|[-/&+.]+(?!\w)", " ", t)
@@ -172,13 +175,25 @@ def _lists_sources(text: str) -> bool:
     return len(found) >= 2 and len(set().union(*found)) >= 2
 
 
-def left_over(label: str, metric: str, company: str | None = None) -> list[str]:
+_GLUED_MARK = re.compile(r"^(.{3,}?)(?:\d{1,2}|[a-e]|note|notes|la|ra|[ivx]{1,4})$")
+
+
+def _known(w: str, known: frozenset[str]) -> bool:
+    """In the vocabulary, or there once a footnote mark printed against it is taken off ("ghg3", "consumptiona",
+    "totalla" for limited assurance, "methodiv")."""
+    if w in known:
+        return True
+    m = _GLUED_MARK.match(w)
+    return bool(m and m.group(1) in known)
+
+
+def left_over(label: str, metric: str, company: str | None = None, aliases: list[str] | None = None) -> list[str]:
     """The words of a label that the metric's own vocabulary does not account for."""
     family = METRICS[metric].family
     known = _WORDS.get(family)
     if known is None:
         return []
-    names = names_of(company)
+    names = names_of(" ".join([company or "", *(aliases or [])]))
     out = []
     words = words_of(label)
     if family == "ghg":
@@ -187,11 +202,11 @@ def left_over(label: str, metric: str, company: str | None = None) -> list[str]:
         if not (set(words_of(spelled)) & _SOURCE_WORDS) or _lists_sources(spelled):
             known = known | _SOURCE_WORDS
     for w in words:
-        if w in known or w in names or _NUMBER.match(w) or _CODE.match(w) or _FORMULA.match(w):
+        if _known(w, known) or w in names or _NUMBER.match(w) or _CODE.match(w) or _FORMULA.match(w):
             continue
         if re.fullmatch(r"(?:fy|cy|py)\d{2,4}(?:-\d{2,4})?", w) or len(w) <= 1:
             continue
-        if "-" in w and all(p in known or _NUMBER.match(p) or len(p) <= 1 for p in w.split("-")):
+        if "-" in w and all(_known(p, known) or p in names or _NUMBER.match(p) or len(p) <= 1 for p in w.split("-")):
             continue
         out.append(w)
     return out
