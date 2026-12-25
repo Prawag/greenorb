@@ -108,6 +108,11 @@ def _product_row(row: Row) -> tuple[int, Cell | None, Cell, float | None, str | 
     return None
 
 
+# The heading of the table next door, and a note under the table, that ran into a product's name.
+_HEAD_BEFORE = re.compile(r"^description\s+of\s+(?:the\s+)?(?:main|business)\s+activit(?:y|ies)\s+(?=\S)", re.I)
+_NOTE_AFTER = re.compile(r"\s*\*+\s*(?:percentage|note|as\s+(?:per|on|a)|based|includ\w*|this|the|these|%)\b.*$", re.I)
+
+
 def extract_products(doc: Document, *, max_rows: int = 45) -> list[Product]:
     """Products/services table of a BRSR, with continuation lines joined to the right product."""
     for page in doc.pages:
@@ -184,6 +189,7 @@ def _read_table(page: Page, start: int, max_rows: int) -> list[Product]:
         name = " ".join(t for _, t in sorted(p._parts))
         name = re.sub(r"\s+", " ", name).strip(" .;:-–")
         name = re.sub(r"^(?:\d{1,2}[.)]?\s+)", "", name)
+        name = _NOTE_AFTER.sub("", _HEAD_BEFORE.sub("", name)).strip(" .;:-–*")
         if not (2 <= len(name) <= 400):
             continue
         p.name, p.ord = name, i

@@ -178,7 +178,7 @@ export default function Directory() {
           </button>
         }
       >
-        Latest reported figures per company. Emissions are in tonnes of CO₂-equivalent; open a company to see the source page for each figure.
+        Latest reported figures per company, in tonnes of CO₂-equivalent. This list shows them rounded; open a company for the exact figure and the page it was printed on.
       </PageHead>
       <ErrorNotice error={error || saveError} onRetry={error ? reload : undefined} />
 

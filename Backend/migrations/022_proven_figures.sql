@@ -327,6 +327,11 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- The heading of the table next door, and a note under the table, that ran into a product's name.
+UPDATE esg.products
+   SET name = regexp_replace(regexp_replace(name, '^description\s+of\s+(the\s+)?(main|business)\s+activit(y|ies)\s+', '', 'i'), '\s*\*+\s*(percentage|note|as (per|on)|based)\y.*$', '', 'i')
+ WHERE name ~* '^description\s+of\s+(the\s+)?(main|business)\s+activit(y|ies)\s+\S' OR name ~* '\S\s*\*+\s*(percentage|note|as (per|on)|based)\y';
+
 -- A report filed under the wrong company moves to its own, with everything that was read from it. Nothing moves when
 -- that company has the same PDF already. Both companies go through the checks again.
 CREATE OR REPLACE FUNCTION esg.move_report(p_report BIGINT, p_to BIGINT) RETURNS BOOLEAN AS $$
