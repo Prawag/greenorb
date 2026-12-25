@@ -40,7 +40,8 @@ _OTHER = [(re.compile(p, re.I), why) for p, why in (
 _AIM = re.compile(
     r"\b(?:targets?|goals?|aims?|aiming|aspir\w+|commit\w*|ambitions?|pledg\w+|intend\w*|plan(?:s|ned|ning)?|objectives?|roadmap|re100|"
     r"will|should|by\s*$|to\s+(?:reach|achieve|increase|source|use|meet|power|obtain|cover|raise|expand|switch|transition)|transition\w*|by\s+(?:the\s+end\s+of\s+)?(?:fy\s?)?'?(?:20)?[2-5]\d|on\s+(?:a|the|our)\s+path)\b", re.I)
-_DONE = re.compile(r"%\s*achieved|\bachieved\b|\bprogress\b|\bresults?\b|\bactual\b|\bstatus\b|\bperformance\b|\bmaintain\w*|\bsourced\b|\bas\s+of\b", re.I)
+_ORDER = re.compile(r"^\W*(?:achieve|use|source|power|reach|procure|obtain|meet|run|increase)\s", re.I)        # "Power our operations with 25% of renewable electricity"
+_DONE = re.compile(r"%\s*achieved|\bachieved\b|\bprogress\b|\bresults?\b|\bactual\b|\bstatus\b|\bperformance\b|\bmaintain\w*|\bsourc(?:ed|ing)\b|\bas\s+of\b", re.I)
 _CHANGE = re.compile(r"\b(?:increas\w+|grew|rose|up|decreas\w+|fell|improv\w+)\b[^.;]{0,25}\bby\s*$", re.I)
 
 _ROW_WORDS = frozenset("""
@@ -50,7 +51,7 @@ consumed consumption consume consumes consuming supply supplied sourced sourcing
 self-generation self-produced produced onsite on-site offsite off-site incl including include includes included inclusive rec recs irec irecs i-recs certificates certificate guarantees guarantee origin ppa ppas
 contracts contract percent percentage percentages pct proportion portion share shares rate ratio quota part covered covering matched match certified
 renewable renewables renewwable renewbale re green energy energies electricity electric electrical power heat steam cooling mix kpi kpis indicator indicators unit units terms term fy cy year years
-achieved progress result results actual actuals performance maintain maintained achieve achieving met status current level resources resource primary final thereof amount quantity basis
+index code codes contracted-for achieved progress result results actual actuals performance maintain maintained achieve achieving met status current level resources resource primary final thereof amount quantity basis
 mwh kwh gwh gj tj pj value values data figure figures note i ii iii reporting reported period disclosure gri sasb esrs metric metrics category topic number no our
 related across within over estimated approximately sites facilities manufacturing office offices business activities organization organisation
 """.split())
@@ -90,7 +91,8 @@ def row_verdict(label: str, raw: str, values: str = "", around: str = "") -> tup
     for pat, why in _OTHER:
         if pat.search(label):
             return None, why
-    if _POWER_MIX.search(around):
+    label = re.sub(r"%\s?age\b", "percentage", label, flags=re.I)
+    if _POWER_MIX.search(around) and not re.search(r"\bconsum\w+|\buse[ds]?\b|\bpurchas\w+|\bprocure\w*|\bown\s+operations", label, re.I):
         return None, "a mix of power plants, not the energy the company uses"
     basis = basis_of(label)
     if basis is None:
@@ -98,10 +100,10 @@ def row_verdict(label: str, raw: str, values: str = "", around: str = "") -> tup
     goal = re.sub(r"\([^()]*\)", " ", label)
     hundred = re.search(r"(?<!\d)100\s?%", label)
     several = len(re.findall(r"\d+(?:[.,]\d+)?\s?%?", values)) >= 2
-    if _AIM.search(goal) and not _DONE.search(label) and not (hundred and several):
+    if (_AIM.search(goal) or _ORDER.search(goal)) and not _DONE.search(label) and not (hundred and several):
         return None, "a goal, not what was reached"
-    if hundred and re.fullmatch(r"\D*100(?:[.,]0+)?\D*", raw) and not several and not _DONE.search(label):
-        return None, "the 100% of the goal's own name"
+    if hundred and not _DONE.search(label) and (not several or re.fullmatch(r"\D*(?:100|0)(?:[.,]0+)?\D*", raw)):
+        return None, "the row is named after its goal of 100%, and what was reached cannot be told from it"
     plain = " ".join(w for w in re.sub(r"\d+(?:[.,]\d+)?\s?%", " ", label).split() if not _FORMULA.match(w))
     left = [w for w in words_of(plain) if w not in _ROW_WORDS and not re.search(r"\d", w) and len(w) > 1
             and not all(p in _ROW_WORDS or len(p) <= 1 for p in w.split("-"))]
@@ -123,7 +125,9 @@ def sentence_verdict(text: str, at: int, end: int) -> tuple[str | None, str | No
     near = head if _RENEWABLE.search(head) else tail if _RENEWABLE.search(tail) else ""
     if not near:
         return None, "the sentence does not tie it to renewable energy"
-    both = f"{head} {tail}"
+    # Only the clause that holds the number and the word "renewable", with a little on either side, says what it is.
+    m = _RENEWABLE.search(near)
+    both = f"{head[max(0, m.start() - 60):]} {tail[:45]}" if near is head else f"{head[-60:]} {tail[:m.end() + 60]}"
     for pat, why in _OTHER:
         if pat.search(both):
             return None, why
@@ -131,5 +135,7 @@ def sentence_verdict(text: str, at: int, end: int) -> tuple[str | None, str | No
         return None, "a goal, not what was reached"
     if _CHANGE.search(head):
         return None, "a change, not the share"
-    basis = basis_of(both) or basis_of(near)
+    if re.search(r"\bpercentage\s+renew\w*(?:\s*wable)?\b(?!\s+(?:electric|power))", near, re.I):
+        return ENERGY, None                 # SASB: "(1) total energy consumed, (2) percentage grid electricity, (3) percentage renewable"
+    basis = basis_of(both)
     return (basis, None) if basis else (None, "the sentence does not say energy or electricity")

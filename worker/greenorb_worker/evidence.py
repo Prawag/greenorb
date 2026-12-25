@@ -25,7 +25,7 @@ from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, scale_l
 VERSION = 1          # raise when the questions change: stored answers are then asked again
 
 ROW, CAPTION, SIBLING, PAGE, NONE, CONFLICT = "row", "caption", "sibling", "page", "none", "conflict"
-HEADING, NEARBY, RELATIVE, REPORT, INFERRED, CLAIMED = "heading", "nearby", "relative", "report", "inferred", "claimed"
+HEADING, NEARBY, RELATIVE, REPORT, COVER, INFERRED, CLAIMED = "heading", "nearby", "relative", "report", "cover", "inferred", "claimed"
 
 
 @dataclass
@@ -35,7 +35,7 @@ class Look:
     whole: bool = True                      # False: other rows or columns of the page look just like this one, for parts of the company
     left: list[str] = field(default_factory=list)
     unit: str = NONE                        # row | caption | sibling | page | none | conflict
-    year: str = NONE                        # heading | nearby | relative | report (the page's only year) | inferred | claimed (not seen again) | none | conflict
+    year: str = NONE                        # heading | nearby | relative | report (the page's only year) | cover (the report's year) | inferred | claimed (not seen again) | none | conflict
     value: float | None = None              # what the value would be with the printed unit, when that differs
     near: bool = False                      # that unit stands in the row, or in the heading block right above it
     fiscal_year: int | None = None          # the year printed over the column, when that differs
@@ -349,7 +349,8 @@ def year_above(lines: list[str], i: int, cells: list[str], position: int, reach:
         years = [c for c in cols if c is not None]
         if len(set(years)) < 2:
             continue
-        for option in (cols, years):
+        # "Key performance indicator for 2020 | Unit | 2016 2017 2018 2019 2020": the title's year is not a column.
+        for option in (cols, years, *([years[1:]] if years[0] in years[1:] else []), *([years[:-1]] if years[-1] in years[:-1] else [])):
             if len(option) == len(cells) and len({y for y in option if y is not None}) == len([y for y in option if y is not None]):
                 return option[position], u, option
         # Percentages of change printed without a heading of their own stand at the end of the row.
@@ -594,8 +595,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     table = row.get("method") in ("table", "table+llm") and " | " in quote
     parts = quote.split(" | ")
     if metric in SHARES:
-        _share_label(out, row, lines, raw, table, parts, row_in_line(lines[out.line], raw) if out.line is not None else None)
-        _look_at_year(out, row, lines, page_text, raw, table, parts, row_in_line(lines[out.line], raw) if out.line is not None else None, doc_year)
+        here = lines[out.line] if out.line is not None else ""
+        line_row = next((x for r in dict.fromkeys((raw, raw.rstrip("% "), f"{raw.rstrip('% ')}%")) if (x := row_in_line(here, r))), None) if here else None
+        _share_label(out, row, lines, raw, table, parts, line_row)
+        _look_at_year(out, row, lines, page_text, raw, table, parts, line_row, doc_year)
         return out
 
     # The label: the row's own words, before its first number.
@@ -743,8 +746,9 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
                     out.why["year"] = f"the text after it says {out.fiscal_year}"
             elif named == {year} and (doc_year is None or doc_year - 3 <= year <= doc_year):
                 out.year = NEARBY
-            elif not named and len(_numbers(bare)) == 1 and doc_year == year and re.search(rf"(?<!\d){year}(?!\d)|(?<!\d){year - 1}\s*[-–/]\s*{str(year)[2:]}(?!\d)|\bFY\s?'?{str(year)[2:]}(?!\d)", page_text):
-                out.year = REPORT            # the only figure of its row, on a page that names the report's year and no other near it
+            elif not named and len(_numbers([c.rstrip("%") for c in bare])) == 1 and doc_year == year:
+                # The only figure of its row, with no year near it: the report's year, if the page or the report's tables say so.
+                out.year = REPORT if re.search(rf"(?<!\d){year}(?!\d)|(?<!\d){year - 1}\s*[-–/]\s*{str(year)[2:]}(?!\d)|\bFY\s?'?{str(year)[2:]}(?!\d)", page_text) else COVER
             elif named and year not in named and len(named) == 1:
                 out.year, out.fiscal_year = CONFLICT, next(iter(named))
                 out.why["year"] = f"the only year printed near it is {out.fiscal_year}"

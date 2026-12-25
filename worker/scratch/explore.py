@@ -18,7 +18,7 @@ t0 = time.time()
 ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
 n = collections.Counter()
 rules = collections.Counter()
-keep, lines = [], []
+keep, lost, lines = [], [], []
 cov = {"before": set(), "after": set()}
 for i in range(0, len(ids), 80):
     rows = db.audit_rows(conn, ids[i:i + 80])
@@ -51,6 +51,8 @@ for i in range(0, len(ids), 80):
                 cov["after"].add((cid, r["metric"], r["fiscal_year"]))
             n["public before"] += was
             n["public after"] += now
+            if was and not now and checks[r["id"]][0] == "unproven":
+                lost.append(r["id"])
             if now:
                 keep.append(r["id"])
                 n["company-metric-years after", ] += 0
@@ -79,6 +81,8 @@ for k, v in sorted(n.items(), key=str):
 print("RULES", dict(rules), f"{time.time() - t0:.0f}s")
 for x in lines:
     print(x)
+for i in range(0, len(lost), 400):
+    print("L", " ".join(map(str, lost[i:i + 400])))
 for i in range(0, len(keep), 400):
     print("K", " ".join(map(str, keep[i:i + 400])))
 conn.close()

@@ -506,7 +506,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
     newest = newest_year(rows, looks)
     for r in rows:
         k = looks.get(r["id"])
-        if k and k.year == "report" and newest.get(r.get("report_id"), r["fiscal_year"]) == r["fiscal_year"]:
+        if k and k.year in ("report", "cover") and newest.get(r.get("report_id"), r["fiscal_year"] if k.year == "report" else None) == r["fiscal_year"]:
             out[r["id"]].add("year")
     good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]]))}      # filed data is its own proof
     for _ in range(2):
@@ -601,12 +601,15 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
                        "only another row of the table prints a unit" if look.unit == "sibling" else "no unit is printed near it")
         if "year" in left:
             newest = newest_year(rows, looks).get(r.get("report_id"))
-            say.append(look.why.get("year") or (f"no year is printed with it, and the report's own tables end in {newest}" if look.year == "report" and newest else "the year is not printed over it"))
+            say.append(look.why.get("year") or (f"no year is printed with it, and the report's own tables end in {newest}" if look.year in ("report", "cover") and newest else "the year is not printed over it"))
         out[r["id"]] = ("unproven", _WAITING + "; ".join(say) + ".")
     return out
 
 
 _WHOLE = re.compile(r"\b(?:total|group|consolidated|overall|company[\s-]?wide|global|gross)\b", re.I)
+
+
+_USED = re.compile(r"\bconsum\w+|\buse[ds]?\b|\busage\b", re.I)      # a share of what was used, before a share of what was bought
 
 
 def _clusters(rows: list[dict], factor: float) -> list[list[dict]]:
@@ -645,7 +648,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
             rs = [r for r in rs if not any(_near(r["value"], v, 0.02) for v in named)]
         if any((r.get("boundary") or "").lower() == "consolidated" for r in rs):
             rs = [r for r in rs if (r.get("boundary") or "").lower() != "standalone"]
-        clusters = _clusters(rs, 1.3)
+        clusters = _clusters(rs, 1.02 if metric in SHARES else 1.3)
         if len(clusters) < 2:
             continue
         low, high = clusters[0], clusters[-1]
@@ -663,7 +666,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
             reports = {r["report_id"] for r in c}
             return (any(r.get("verified") for r in c), any(r.get("method") == "xbrl" for r in c), len(reports),
                     len({(r["report_id"], r.get("page")) for r in c}), any(settled.get(r["id"], set()) & {"label", "whole"} for r in c),
-                    any(_WHOLE.search((r.get("quote") or "").split(" | ")[0]) for r in c))
+                    any((_USED if metric in SHARES else _WHOLE).search((r.get("quote") or "").split(" | ")[0]) for r in c))
         ranked = sorted(clusters, key=score, reverse=True)
         best, next_ = ranked[0], ranked[1]
         same_report = {r["report_id"] for r in best} & {r["report_id"] for c in ranked[1:] for r in c}
@@ -700,6 +703,16 @@ def same_table_holds(rows: list[dict], found: dict[int, tuple[str, str]]) -> dic
     shown = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] not in found}
     return {r["id"]: "It stands in the same table as a water figure that is only a part of the company's." for r in rows
             if r["metric"].startswith("water") and r["id"] not in found and r.get("page") and (r.get("report_id"), r.get("page")) in partial & shown}
+
+
+def lost_shares(rows: list[dict]) -> dict[int, str]:
+    """A renewable share of nil between years of real shares is a blank cell or another row, not a year without any."""
+    out: dict[int, str] = {}
+    for metric in SHARES:
+        mine = [r for r in rows if r["metric"] == metric]
+        level = median([r["value"] for r in mine if r["value"] > 0] or [0])
+        out.update({r["id"]: f"Nil, while this company's other years are around {level:.0f}%." for r in mine if r["value"] == 0 and level >= 2 and not r.get("verified")})
+    return out
 
 
 REVENUE_MIN = 10.0        # INR crore: nothing that files a BRSR sells less; a sum spent on a project does look like this
@@ -898,6 +911,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             break
     for pid, why in intensity_holds(live()).items():
         hold(pid, "ratio", why)
+    for pid, why in lost_shares(live()).items():
+        hold(pid, "floor", why)
     return found
 
 
