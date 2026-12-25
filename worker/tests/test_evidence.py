@@ -681,9 +681,20 @@ def test_a_label_of_two_lines_above_its_figures():
     assert method_below(page, 8) is None and method_below(page, 10) is None
     page = ["2018 2019", "(metric tons)", "Absolute indirect GHG Emissions 808,169 808,272", "(Scope 2 – Market Based)", "Absolute indirect GHG Emissions 815,627 806,232", "(Scope 2 – Location Based)"]
     assert method_below(page, 2) == "market" and method_below(page, 4) == "location"
+    page = ["Total Energy Consumption (Scope 1 and 2)1 Terajoules 5,217", "Scope 1 Direct CO2e Emissions MT CO2e 202,300", "Scope 2 Indirect Purchased Energy Location Based", "CO2e Emissions MT CO2e 155,100",
+            "Scope 2 Indirect Purchased Energy Market Based CO2e", "Emissions MT CO2e 161,900"]                                                    # Bristol Myers Squibb
+    k = see(page, "Scope 2 Indirect Purchased Energy Location Based CO2e Emissions | MT CO2e | 155,100", "155,100", 2022, "ghg_scope2_market", company="BMS")
+    assert k.metric == "ghg_scope2_location"
 
 
 def test_changes_against_a_milestone_say_nothing_about_the_year():
     page = ["Retrospective Milestones and target years", "2015 2024 2025 2030 2035", "Scope 1 + Scope 2 market-based GHG emissions ktCO2eq 1,080 524 509 -3%"]             # Airbus
     k = see(page, "Scope 1 + Scope 2 market-based GHG emissions | ktCO2eq | 524", "524", 2024, "ghg_scope12_total", factor=1000, doc=2024, company="Airbus")
     assert k.year != "conflict"
+
+
+def test_the_method_in_the_unit_cell():
+    page = ["2024 2023", "Energy indirect (Scope 2) GHG emissions:", "Location-Based (MT CO2e) 75,108 83,823", "Market-Based (MT CO2e) 44,329 59,340"]                       # Bath & Body Works
+    assert see(page, "Energy indirect (Scope 2) GHG emissions: | Location-Based (MT CO2e) | 75,108 83,823", "75,108", 2024, "ghg_scope2", company="BBW").metric == "ghg_scope2_location"
+    page = ["footprint (Scope 1 and tCO2 (Location based) 5,253.81", "Scope 2) Total Scope 2 emissions tCO2e (Market based) 5,216.16"]                                      # Adani Power
+    assert see(page, "Scope 2) Total Scope 2 emissions | tCO2e (Market based) | 5,216.16", "5,216.16", 2024, "ghg_scope2_location", company="Adani Power").metric == "ghg_scope2_market"

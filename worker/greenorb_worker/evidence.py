@@ -505,6 +505,8 @@ def method_below(lines: list[str], i: int) -> str | None:
         return found.pop() if len(found) == 1 else None
     if _METHOD.search(lines[i]) or not named(i + 1) or _titled_above(lines, i, named):
         return None
+    if re.search(r"\bscope\b", lines[i + 1], re.I) and not re.match(r"\s*\(", lines[i + 1]):
+        return None                       # "... Location Based | CO2e Emissions 155,100 | Scope 2 Indirect Purchased Energy Market Based": the next row's label
     top = i
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
         top -= 2                          # figures, method, figures, method: which of the two comes first?
@@ -1584,7 +1586,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.metric = f"ghg_scope2_{after[1]}" if metric != f"ghg_scope2_{after[1]}" else None
         elif below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
-        elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None)
+        elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None) or (method_word(unit_cell) if table and not re.search(r"\b(?:location|market)\b", label, re.I) else None)
                                                                            or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):
             out.metric = f"ghg_scope2_{stated}" if metric != f"ghg_scope2_{stated}" else None
         elif metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
