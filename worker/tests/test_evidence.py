@@ -386,6 +386,23 @@ def test_the_unit_of_a_ratio_is_not_the_units_of_the_page():
     assert see(["Emissions (tons CO2 equivalent)", *page[:2]], "Total scope 1 and 2 GHG emissions | 561 998 1002 1,026", "1,026", 2017, "ghg_scope12_total", company="ABB").unit != "none"
 
 
+def test_an_amount_in_the_next_column_is_no_unit():
+    """Associated British Foods: a sentence of the left column stands on the row of the table in the right one."""
+    page = ["GHG emissions – by scope", "‘000 tonnes CO2e", "2016 2017 2018 2019 2020", "Scope 1 3,397 3,217 3,228 3,162 2,797", "market-based method, we are reporting 783,000 tonnes of Scope 3 807 814 813 753 764"]
+    row = "Scope 3 | market-based method, we are reporting 783,000 tonnes of | 807 814 813 753 764"
+    assert see(page, row, "807", 2016, "ghg_scope3", company="Associated British Foods").unit == "conflict"          # 807 t is stored: the page says thousands
+    assert see(page, row, "807", 2016, "ghg_scope3", factor=1000.0, company="Associated British Foods").unit == "caption"
+
+
+def test_a_unit_printed_over_and_under_the_row():
+    page = ["Emissions Units 2016 2017 2018", "1,000 Metric", "Indirect (Scope 2) GHG Emissions42 53 48 50", "Tonnes CO2e", "Other Indirect (Scope 3) 1,000 Metric"]
+    row = "Indirect (Scope 2) GHG Emissions42 | Tonnes CO2e | 53 48 50"
+    assert see(page, row, "53", 2016, "ghg_scope2", company="Canadian Pacific Railway").unit == "conflict"
+    assert see(page, row, "53", 2016, "ghg_scope2", factor=1000.0, company="Canadian Pacific Railway").unit == "row"
+    page[1] = "Emissions of the year"
+    assert see(page, row, "53", 2016, "ghg_scope2", company="Canadian Pacific Railway").unit == "row"
+
+
 def test_titles_that_name_a_part():
     page = ["Indicators Unit 2024 2023 2022", "Greenhouse Gas (GHG) Emissions from the Company (Bank Only)", "Direct GHG Emissions (Scope 1) ton CO2e 46,741 43,077 42,698"]
     assert see(page, "Direct GHG Emissions (Scope 1) | ton CO2e | 46,741 43,077 42,698", "46,741", 2024, company="Bank Mandiri").label == "part"
@@ -436,3 +453,20 @@ def test_a_table_whose_columns_are_ratios():
     assert see(page, "Total energy consumption (MWh) | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
     page = ["kWh per sqm", "2022 2021 2020", "Energy consumption (MWh)", "Electricity 90 104 110", "Total energy consumption 157 178 164"]
     assert see(page, "Total energy consumption | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
+
+
+def test_how_a_page_prints_its_numbers():
+    from greenorb_worker.evidence import page_style
+    assert page_style("E-waste Tons 1.986 1.162\nRecovered 1.300 1.039\nIncineration 0.496\nLandfill 0.190 0.123") == "us"            # Capri Global: 1.986 t was "corrected" to 1,986 t
+    assert page_style("Scope 1 274 1,2\n% Scope 2 8,053 7,270 8,961 11%\nTotal 8,327 7,549 9,233\nMarket 8,157 7,602 9,078") == "us"     # one pair of footnotes is no decimal comma
+    assert page_style("Scope 1 8.053 7.270 8.961\nTotal 8.327 7.549 9.233, 12,5 %") == "eu"
+    assert page_style("Gesamt 0,496 und 1,3 % sowie 12,4 %") == "eu"
+    assert page_style("Water 12.9 12.7 11.5\nEnergy 14.1 13.5 13.8\nScope 3 1,994 1,675") == "us"
+
+
+def test_a_unit_that_cannot_be_this_rows():
+    """BMW's "642,885" stands under another table's "in million t"; CRISIL-like forms print "(in Joules)" over gigajoules."""
+    page = ["CO2 emissions in million t", "", "2020 2019", "Scope 1 642,885 642,259", "Scope 2 84,257 302,574"]
+    assert see(page, "Scope 1 | 642,885 642,259", "642,885", 2020, company="BMW").unit == "none"
+    page = ["Water withdrawal by source (in Lakh kilolitres)", "Parameter FY2023 FY2022", "Total volume of water consumption (in kilolitres) 5841.37 5750.74"]
+    assert see(page, "Total volume of water consumption (in kilolitres) | 5841.37 5750.74", "5841.37", 2023, "water_consumption", company="Coal India").unit == "conflict"

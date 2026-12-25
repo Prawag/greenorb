@@ -508,3 +508,28 @@ def test_a_part_that_two_reports_repeat_beside_the_whole():
     assert set(rival_holds(rows)) == {rows[2]["id"]}
     rows = [s3(300, 1, 77, "ghg_scope2"), s3(300, 2, 77, "ghg_scope2"), s3(9000, 2, 77, "ghg_scope2")]      # market- and location-based
     assert set(rival_holds(rows)) == {rows[2]["id"]}
+
+
+def test_a_total_whose_parts_were_restated():
+    """Bajaj Finance, 2023: 51,636 t in one report, 36,278 t in the next."""
+    from greenorb_worker.audit import restated_since
+    r = lambda metric, value, report, year=2023: fig(metric, 2023, value, report_id=report, page=30, quote="q", report_year=year)  # noqa: E731
+    rows = [r("ghg_scope1", 14_843.11, 1), r("ghg_scope2", 36_793.03, 1), r("ghg_scope12_total", 51_636.15, 1), r("ghg_scope1", 11_648.51, 2, 2024), r("ghg_scope2", 24_629.48, 2, 2024)]
+    found = {rows[0]["id"]: ("rivals", ""), rows[1]["id"]: ("rivals", "")}
+    assert set(restated_since(rows, found)) == {rows[2]["id"]}
+    rows[3]["value"], rows[4]["value"] = 14_843.11, 36_793.03                                     # the same again: nothing changed
+    assert not restated_since(rows, found)
+    rows = [r("ghg_scope1", 100.0, 1), r("ghg_scope2_market", 900.0, 1), r("ghg_scope12_total", 1_000.0, 1), r("ghg_scope1", 100.0, 2, 2024), r("ghg_scope2_location", 2_900.0, 2, 2024)]
+    assert not restated_since(rows, {})                                                          # the other method, not another figure
+
+
+def test_a_second_report_with_the_same_slip_settles_no_scale():
+    """Coal India prints lakhs of kilolitres under "(in kilolitres)" every year: 5,841 for 584 million."""
+    from greenorb_worker.audit import confirmations
+    from greenorb_worker.evidence import Look
+    w = lambda report, page: fig("water_consumption", 2023, 5841.37, report_id=report, page=page, quote="Total volume of water consumption (in kilolitres) | 5841.37", report_year=2022 + report)  # noqa: E731
+    rows = [w(1, 27), w(2, 29)]
+    looks = {rows[0]["id"]: Look(line=1, label="total", unit="conflict", year="heading"), rows[1]["id"]: Look(line=1, label="total", unit="row", year="heading", firm=True)}
+    assert "unit" not in confirmations(rows, looks)[rows[0]["id"]]
+    looks[rows[0]["id"]].unit = "none"
+    assert "unit" in confirmations(rows, looks)[rows[0]["id"]]
