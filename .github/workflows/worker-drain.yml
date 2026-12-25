@@ -63,6 +63,7 @@ jobs:
           case "$PART" in
             why:*) python scratch/why.py "${PART#why:}";;
             second:*) A="${PART#second:}"; python scratch/second_try.py "${A%%:*}" "${A##*:}";;
+            rehearse) bash scratch/rehearse.sh;;
             owners) python scratch/owners.py;;
             node) cd ../Backend && npm ci --omit=dev --ignore-scripts >/dev/null 2>&1; NODE_ENV=test node ../worker/scratch/node_check.mjs;;
             *) python scratch/release.py audit;;
