@@ -71,6 +71,7 @@ if part == "owner":
                 print(f"O {o.verdict:6}|{cname[have[rid]][:34]}|fy{title[rid][2]}|r{rid}|n{counts[rid]}|own {o.own} weak {o.weak} of {o.pages}|{', '.join(f'{a[:26]} {b}' for a, b in o.others[:3])}|{(title[rid][0] or '')[:50]}")
     print(verdicts, f"{time.time() - t0:.0f}s")
 if part == "names":
+    WANT = set([149, 171, 182, 189, 208, 209, 210, 211, 252, 253, 266, 268, 269, 270, 272, 313, 363, 364, 366, 377, 431, 432, 461, 481, 482, 547, 665, 685, 725, 727, 756, 757, 790, 835, 836, 948, 949, 964, 1006, 1056, 1057, 1059, 1062, 1098, 1126, 1155, 1156, 1157, 1159, 1160, 1162, 1217, 1218, 1219, 1248, 1249, 1258, 1262, 1283, 1426, 1505, 1506, 1507, 1545, 1546, 1592, 1644, 1647, 1801, 1819, 1820, 1821, 1822, 1847, 1848, 1850, 1949, 1953, 1954, 1965, 2038, 2127, 2128, 2188, 2218, 2229, 2297, 2314, 2480, 2483, 2504, 2547, 2614, 2622, 2623, 2635, 2636, 2637, 2641, 2643, 2658, 2660, 2661, 2664, 2735, 2787, 2858, 2859, 2865, 2870, 2891, 2892, 2894, 2895, 2897, 3030, 3042, 3197, 3206, 3207, 3208, 3251, 3262, 3267, 3306, 3312, 3331])
     import math
     import re
     names = conn.execute("SELECT id, name, aliases FROM esg.companies").fetchall()
@@ -104,7 +105,7 @@ if part == "names":
         own = core(cname[have[rid]]).split()
         initials = "".join(w[0] for w in own if w not in ("of", "and", "the"))
         ok = any(b[1].lower() in own or b[1].lower().replace("-", "") in own or b[1].lower() == initials or any(len(o) > 3 and o in b[1].lower() for o in own if lowdf.get(o, 0) < 0.06 * N) for b in best[:4])
-        if not ok:
+        if rid in WANT:
             shown += 1
             print(f"N {cname[have[rid]][:30]}|fy{title[rid][2]}|r{rid}|n{counts[rid]}|p{pages}|{', '.join(f'{b[1]}:{b[2]:.0f}' for b in best[:6])}|{(title[rid][0] or '')[:36]}")
     print("shown", shown, "of", len(ids), f"{time.time() - t0:.0f}s")
