@@ -330,6 +330,11 @@ def test_the_title_above_a_block_wins_over_the_next_title():
     assert see(page, "Absolute indirect GHG emissions | 815,627 806,232", "815,627", 2023, "ghg_scope2").metric == "ghg_scope2_location"
 
 
+def test_total_waste_under_the_hong_kong_kpi_for_one_kind():
+    page = ["KPIs Unit 2022 2021 2020", "A1.4 Total non-hazardous waste produced and intensity", "Full-time Person 53,016 56,997 53,975", "Total waste Tonne 114.49 2,570.66 2,317.09 Employment type"]
+    assert see(page, "Total waste | Tonne | 114.49 2,570.66 2,317.09", "114.49", 2022, "waste_generated", company="China Taiping Insurance").label == "part" or not see(page, "Total waste | Tonne | 114.49 2,570.66 2,317.09", "114.49", 2022, "waste_generated").whole
+
+
 def test_a_note_that_belongs_to_the_label():
     page = ["Established Emaar Energy Management process Units delivered in 2022 Waste segregation rate* 34%", "Total energy consumed* 650.42 GWh Co-products and Leisure Total water consumption* 3,035,938 kL",
             "*All figures mentioned are for UAE #DXB interact ^Attributable to Owners"]
@@ -339,6 +344,15 @@ def test_a_note_that_belongs_to_the_label():
     assert see_it([*page[:2], "*Restated for 2021", "^ The figure mentioned is for UAE only"]) == "total"
     page = ["Total energy consumption^: 896.92 GWh Commercial Leasing, and Renewable energy consumption^: 17.90 GWh", "* The figure mentioned is on a consolidated basis ^ The figure mentioned is for UAE only district cooling^: 101,690 MTCO2"]
     assert see(page, "Total energy consumption^: 896.92 GWh", "896.92", 2023, "energy_total", factor=1000.0, method="text", company="Emaar Properties").label == "part"
+
+
+    # What a total is made of is no restriction.
+    page = ["Particulars FY24 FY23", "Total Scope 1 Emission (tCO2e) * 124.29 144.51", "* Our Scope 1 includes emissions from company-owned vehicles, emissions from diesel used in DG sets in our Head Office, HVAC systems (fugitive"]
+    assert see(page, "Total Scope 1 Emission (tCO2e) * | 124.29 144.51", "124.29", 2024, company="CreditAccess Grameen").label == "total"
+    page = ["Parameter FY 2022-23 FY 2021-22", "Total volume of water withdrawal (in kilolitres)* 5,19,556.74 6,61,889.30", "*Water withdrawal includes city water & ground water only Recycled water is part of others (v)"]
+    assert see(page, "Total volume of water withdrawal (in kilolitres)* | 5,19,556.74 6,61,889.30", "5,19,556.74", 2023, "water_withdrawal", company="Escorts Kubota").label == "total"
+    page[2] = "*Data covers the corporate office only"
+    assert see(page, "Total volume of water withdrawal (in kilolitres)* | 5,19,556.74 6,61,889.30", "5,19,556.74", 2023, "water_withdrawal", company="Escorts Kubota").label == "part"
 
 
 def test_carbon_dioxide_beside_scopes_in_all_gases():

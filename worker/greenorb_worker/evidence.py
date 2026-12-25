@@ -628,6 +628,7 @@ _BY_ROWS = re.compile(r"^\W*(?:country|region|site|plant|entity|subsidiary|segme
 _MEASURE = re.compile(r"\bemissions?\b|\bghg\b|\benergy\b|\bwater\b|\bwaste\b|\bco\s?2|\bfootprint\b", re.I)
 _ENERGY_BLOCK = re.compile(r"\benergy\b.{0,40}\b(?:[gtpm]j|[kmgt]wh|(?:tera|giga|mega|peta)joules?|(?:kilo|mega|giga)watt)", re.I)
 _ONE_WASTE = re.compile(r"\bnon[\s-]?hazardous\b|\bhazardous\b", re.I)
+_WASTE_KPI = re.compile(r"\W*(?:KPI\s*)?A\s?1\.[34]\b", re.I)          # Hong Kong's list: A1.3 hazardous, A1.4 non-hazardous waste
 
 
 _VERB = re.compile(r"\b(?:is|are|was|were|has|have|had|been|being|which|we|installed|implemented|covered|covers)\b", re.I)
@@ -659,7 +660,7 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
         if family == "ghg" and _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
             return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
         kinds = {k.lower().replace(" ", "").replace("-", "") for k in _ONE_WASTE.findall(line)}
-        if re.search(r"\bwaste\b", line, re.I) and len(kinds) == 1 and not _ONE_WASTE.search(own) and re.search(r"\btotal\b", own, re.I) and line.upper() == line:
+        if re.search(r"\bwaste\b", line, re.I) and len(kinds) == 1 and not _ONE_WASTE.search(own) and re.search(r"\btotal\b", own, re.I) and (line.upper() == line or _WASTE_KPI.match(line)):
             return " ".join(line.split())[:60]        # "NON-HAZARDOUS WASTE AT OWNED LOCATIONS | Total waste generated 9,577"
         return None
     return None
@@ -789,6 +790,9 @@ _NOTE_OF_PLACE = re.compile(r"\b(?:figures?|data|numbers?|values?|information|co
                             r"(?:UAE|United\s+Arab\s+Emirates|Saudi\s+Arabia|Egypt|Qatar|Kuwait|Bahrain|Oman|Hong\s+Kong|(?:mainland\s+)?China|Taiwan|Singapore|Japan|(?:South\s+)?Korea|India|Malaysia|Thailand|Indonesia|Vietnam|Philippines|Australia|New\s+Zealand|"
                             r"South\s+Africa|Canada|Mexico|Brazil|Chile|Colombia|Argentina|Peru|Spain|France|Germany|Italy|Portugal|Switzerland|Austria|Poland|Turkey|Türkiye|Ireland|UK|United\s+Kingdom|US|USA|United\s+States|Netherlands|Belgium|Sweden|Norway|Finland|"
                             r"Denmark|Greece|Israel|EU|Europe)\b(?!\s*(?:and|&|,|\+|law|act|gaap))")
+# "* Our Scope 1 includes emissions from company-owned vehicles, diesel used in DG sets in our Head Office, HVAC systems",
+# "*Water withdrawal includes city water & ground water only": what the total is made of.
+_WHAT_IS_IN = re.compile(r"\b(?:includ\w+|compris\w+|consist\w*|constitut\w+)\b[^.;]{0,160}(?:\b(?:corporate|head|registered)\s+offices?(?!\s+only)|\b(?:water|gas|fuels?|electricity|diesel|petrol)\s+only\b)", re.I)
 _NOT_ONLY = re.compile(r"\bnot\s+(?:only|limited)|\bnot\s+be\s+limited", re.I)
 
 
@@ -801,8 +805,9 @@ def note_of_part(lines: list[str], i: int, raw_printed: str) -> str | None:
     for mark in {m.group(1) for m in (after, before) if m}:
         for line in lines[i + 1:]:
             for m in re.finditer(rf"(?:^|(?<=\s)){re.escape(mark)}\s?(?=[A-Za-z])([^*†‡#^]{{4,220}})", line):
-                if (hit := _NOTE_OF_PART.search(m.group(1)) or _NOTE_OF_PLACE.search(m.group(1))) and not _NOT_ONLY.search(m.group(1)):
-                    return " ".join(m.group(1)[max(0, hit.start() - 40): hit.end() + 10].split())
+                note = m.group(1)
+                if (hit := _NOTE_OF_PART.search(note) or _NOTE_OF_PLACE.search(note)) and not _NOT_ONLY.search(note) and not _WHAT_IS_IN.search(note):
+                    return " ".join(note[max(0, hit.start() - 40): hit.end() + 10].split())
     return None
 
 
