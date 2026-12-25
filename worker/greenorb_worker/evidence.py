@@ -1554,8 +1554,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         # Tonnes are named somewhere else on the page. A total this short is as likely in thousands (Fresenius: "Scope 1 537").
         where, unit = NONE, None
         out.why["unit"] = "the page names tonnes only elsewhere, and a number this short may be in thousands"
-    if family == "ghg" and unit is not None and unit.factor == 1.0 and numbers and max(numbers) < 1_000 and "." in raw and at is not None and re.search(r"\bmt\s?-?co\s?2|\(\s*mt\s*\)", f"{unit_cell} {label} {lines[at]}", re.I) \
-            and not re.search(r"\bmetric\s+(?:tonnes?|tons?)", page_text, re.I):
+    if family == "ghg" and unit is not None and unit.factor == 1.0 and numbers and max(numbers) < 1_000 and "." in raw and at is not None \
+            and re.search(r"\bmt\s?-?[Cc][Oo]\s?2|\(\s*mt\s*\)", f"{unit_cell} {label} {lines[at]}") and not re.search(r"\bmetric\s+(?:tonnes?|tons?)", page_text, re.I) \
+            and not any(f >= 5_000 for _, _, m, figures in _named_rows(page_text) if m.startswith("ghg_scope") for f in figures):
         out.why["unit"] = "\"mt\" is metric tonnes in some reports and million tonnes in others, and the number is short"
         where, unit = NONE, None
     if unit is not None and numbers:

@@ -20,6 +20,9 @@ with live.transaction():
     here.execute("SET session_replication_role = replica")
     for table in (*CORE, "chunks"):
         cols = [c for c in _columns(here, table) if c in _columns(live, table) and c != "embedding"]
+        if not cols:
+            print(f"{table:14} not there yet")
+            continue
         left = [c for c in _columns(live, table) if c not in cols]
         names = sql.SQL(", ").join(map(sql.Identifier, cols))
         t0 = time.time()
