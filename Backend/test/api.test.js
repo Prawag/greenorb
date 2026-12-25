@@ -284,10 +284,15 @@ describe('derived intensity', () => {
   });
   it('prefers a reported Scope 1 + 2 total and refuses mismatched boundaries or missing revenue', () => {
     const tata = deriveIntensity({ revenue: [p(2025, 2024, 'INR crore', 8)], ghg_scope12_total: [p(2025, 84000000, 'tCO2e', 48)], intensity_ghg_revenue: [p(2025, 400, 'tCO2e/INR crore', 48)] });
-    expect(tata[0].points[0]).toMatchObject({ mismatch: true }); // revenue misread as 2,024 crore
-    const total = deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3)], ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)], ghg_scope1: [p(2025, 1, 'tCO2e', 9)] });
+    expect(tata).toEqual([]); // revenue misread as 2,024 crore: the company's own intensity does not give it back
+    const own = { intensity_energy_revenue: [p(2025, 40, 'MWh/INR crore', 9)], energy_total: [p(2025, 4010, 'MWh', 9)] };
+    const total = deriveIntensity({ ...own, revenue: [p(2025, 100, 'INR crore', 3)], ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)], ghg_scope1: [p(2025, 1, 'tCO2e', 9)] });
     expect(total[0].points[0].value).toBe(5);
-    expect(deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3, 'standalone')], waste_generated: [p(2025, 50, 't', 9, 'consolidated')] })).toEqual([]);
+    expect(deriveIntensity({ ...own, revenue: [p(2025, 100, 'INR crore', 3, 'standalone')], waste_generated: [p(2025, 50, 't', 9, 'consolidated')] }).find((d) => d.key.includes('waste'))).toBeUndefined();
+    // DLF's form: the parent's turnover of 3,243 crore, and emissions the company itself divides by the group's 6,375.
+    expect(deriveIntensity({ revenue: [p(2024, 3242.58, 'INR crore', 8)], ghg_scope12_total: [p(2024, 357016, 'tCO2e', 40)], intensity_ghg_revenue: [p(2024, 56, 'tCO2e/INR crore', 40)], waste_generated: [p(2024, 244362, 't', 41)] })).toEqual([]);
+    // Nothing the company prints says what it divides by.
+    expect(deriveIntensity({ revenue: [p(2025, 100, 'INR crore', 3)], ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)] })).toEqual([]);
     expect(deriveIntensity({ ghg_scope12_total: [p(2025, 500, 'tCO2e', 9)] })).toEqual([]);
     expect(deriveIntensity({ revenue: [p(2025, 0, 'INR crore', 3)], waste_generated: [p(2025, 50, 't', 9)] })).toEqual([]);
   });

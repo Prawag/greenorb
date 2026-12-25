@@ -47,7 +47,7 @@ const ROWS = [
   { label: 'Waste generated', keys: ['waste_generated'] },
   { group: 'Size of the business', optional: true },
   { label: 'Revenue (turnover)', keys: ['revenue'], optional: true, neutral: true },
-  { label: 'Employees', keys: ['employees_total'], optional: true, neutral: true },
+  { label: 'Employees (without workers)', keys: ['employees_total'], optional: true, neutral: true },
   { group: 'Intensity per revenue', optional: true },
   { label: 'Scope 1 + 2 per ₹ crore', keys: ['intensity_ghg_revenue', 'derived_ghg_intensity_revenue'], optional: true },
   { label: 'Energy per ₹ crore', keys: ['intensity_energy_revenue', 'derived_energy_intensity_revenue'], optional: true },

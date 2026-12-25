@@ -126,7 +126,7 @@
     },
     {
       "key": "employees_total",
-      "label": "Employees",
+      "label": "Employees (without workers)",
       "family": "count",
       "unit": "people",
       "kind": "denominator"

@@ -33,6 +33,8 @@ UPDATE esg.metric_defs d SET ord = n.ord
   FROM (VALUES ('water_withdrawal', 9), ('water_consumption', 10), ('waste_generated', 11), ('intensity_ghg_revenue', 12), ('intensity_energy_revenue', 13),
                ('intensity_water_revenue', 14), ('intensity_waste_revenue', 15), ('revenue', 16), ('employees_total', 17)) AS n(key, ord)
  WHERE d.key = n.key AND d.ord <> n.ord;
+-- India's form counts "employees" and "workers" apart: Coal India's 15,138 employees stand beside more than 200,000 workers.
+UPDATE esg.metric_defs SET label = 'Employees (without workers)' WHERE key = 'employees_total';
 
 ALTER TABLE esg.reports DROP CONSTRAINT IF EXISTS reports_status_check;
 ALTER TABLE esg.reports ADD CONSTRAINT reports_status_check

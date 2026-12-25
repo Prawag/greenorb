@@ -74,8 +74,12 @@ export function buildSeries(points, { kind = 'absolute', restated = new Set() } 
  * It is always labelled "derived" and carries both sources. Where the report prints its own intensity
  * for that year, `reported` holds it, and the reported figure is the one to show first.
  *
+ * India's form states the parent company's turnover in one place and the group's emissions in another, so a turnover
+ * is divided by only when one of the intensities the company prints for that year, of any measure, gives it back.
+ *
  * @param byKey Map or object: metric key -> points [{ fiscal_year, value, unit, boundary, source }]
  */
+const SAME_TURNOVER = 0.05;
 const SCOPE2_ORDER = ['ghg_scope2_market', 'ghg_scope2_location', 'ghg_scope2'];
 const DERIVED = [
   { key: 'derived_ghg_intensity_revenue', label: 'Scope 1 + 2 per revenue (derived)', unit: 'tCO2e/INR crore', reported: 'intensity_ghg_revenue', of: 'ghg' },
@@ -87,25 +91,28 @@ const DERIVED = [
 export function deriveIntensity(byKey) {
   const get = (k) => (byKey instanceof Map ? byKey.get(k) : byKey[k]) || [];
   const at = (k, fy) => get(k).find((p) => p.fiscal_year === fy && p.value != null) || null;
+  const partsOf = (d, fy) => {
+    if (d.of !== 'ghg') return at(d.of[0], fy) ? [at(d.of[0], fy)] : null;
+    const total = at('ghg_scope12_total', fy);
+    const s1 = at('ghg_scope1', fy);
+    const s2 = SCOPE2_ORDER.map((k) => at(k, fy)).find(Boolean);
+    return total ? [total] : s1 && s2 ? [s1, s2] : null;
+  };
+  const sum = (parts) => parts.reduce((a, p) => a + p.value, 0);
+  const divided = (fy, rev) => DERIVED.some((d) => {
+    const printed = at(d.reported, fy);
+    const parts = printed?.value > 0 ? partsOf(d, fy) : null;
+    return Boolean(parts) && Math.abs(sum(parts) / printed.value / rev.value - 1) <= SAME_TURNOVER;
+  });
   const out = [];
   for (const d of DERIVED) {
     const points = [];
     for (const rev of get('revenue')) {
-      if (!(rev.value > 0)) continue;
       const fy = rev.fiscal_year;
-      let parts;
-      if (d.of === 'ghg') {
-        const total = at('ghg_scope12_total', fy);
-        const s1 = at('ghg_scope1', fy);
-        const s2 = SCOPE2_ORDER.map((k) => at(k, fy)).find(Boolean);
-        parts = total ? [total] : s1 && s2 ? [s1, s2] : null;
-      } else {
-        const p = at(d.of[0], fy);
-        parts = p ? [p] : null;
-      }
+      const parts = rev.value > 0 && divided(fy, rev) ? partsOf(d, fy) : null;
       // Revenue is the consolidated or standalone turnover the filing states; a numerator on another stated boundary is not divided by it.
       if (!parts || parts.some((p) => comparable(p, { ...rev, unit: p.unit }))) continue;
-      const numerator = parts.reduce((a, p) => a + p.value, 0);
+      const numerator = sum(parts);
       const reported = at(d.reported, fy);
       points.push({
         fiscal_year: fy,

@@ -62,6 +62,7 @@ from .evidence import Look
 from .metrics import METRICS, _BRSR_WASTE_TOTAL, _OTHER_BASIS, match_intensity, match_metric, not_a_figure, reads_as_sentence
 from .numbers import parse_number
 from .share import KEYS as SHARES
+from .turnover import second_water_table, turnover_holds, with_their_amounts
 from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
 
 VERSION = 1                  # raise when a check changes: every company is then checked again by the next scheduled run
@@ -72,6 +73,7 @@ TOTAL_FACTOR = 1.5           # one Scope 2 reading known: the total may use the 
 TOTAL_FACTOR_BOTH = 1.10     # location- and market-based both known: the total must be near one of the sums
 ROW_FACTOR = 20.0            # further than this no company moves within a year: a slip in its own table ("10.79 0.22")
 SCOPE3_FACTOR = 100.0        # Scope 3 grows many-fold as categories are added; a hundred-fold is another unit
+HEADS_FACTOR = 3.0           # the form's "employees" can lose four fifths in a year when a company files most of its people as "workers" (Eicher)
 GRID_MAX = 1.5               # tCO2e per MWh: above the dirtiest grids (about 1.0 to 1.2)
 SCOPE1_PER_MWH_MAX = 3.0     # with Scope 2 also too high for the energy, the energy figure is the wrong one
 NO_ZERO = ("energy_total", "water_withdrawal", "waste_generated")
@@ -723,8 +725,10 @@ def year_fix(row: dict, look: "Look | None") -> int | None:
 
 def true_report_years(rows: list[dict], looks: dict[int, "Look"], today: int) -> dict[int, int]:
     """{report id: the year it covers} where the year noted for a report cannot be right: later than this year ("Vision
-    2047" on the cover), or earlier than a year its own tables report on ("Companies Act, 2013")."""
-    newest = newest_year(rows, looks)
+    2047" on the cover), earlier than a year its own tables report on ("Companies Act, 2013"), or one year behind the
+    headings of its tables: a file called "..._2024.pdf" that is India's form for 2024-25, with 2023-24 beside it. Its
+    turnover, its head count and whatever else takes its year from the report would be filed a year too early."""
+    newest, headed = newest_year(rows, looks), headed_until(rows, looks, today)
     seen: dict[int, int] = {}
     noted: dict[int, int | None] = {}
     for r in rows:
@@ -734,7 +738,8 @@ def true_report_years(rows: list[dict], looks: dict[int, "Look"], today: int) ->
             k = looks.get(r["id"])
             if k and k.year in ("heading", "relative") and r["fiscal_year"] == newest.get(rid):
                 seen[rid] = seen.get(rid, 0) + 1
-    return {rid: newest[rid] for rid, y in noted.items() if y and rid in newest and seen.get(rid, 0) >= 2 and newest[rid] <= today and (y > today or y < newest[rid])}
+    out = {rid: newest[rid] for rid, y in noted.items() if y and rid in newest and seen.get(rid, 0) >= 2 and newest[rid] <= today and (y > today or y < newest[rid])}
+    return {**{rid: top for rid, top in headed.items() if (y := noted.get(rid)) and y < top <= y + 2}, **out}
 
 
 def shifted_reports(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
@@ -929,6 +934,21 @@ def _as_printed(r: dict, o: dict) -> bool:
     return a == b or bool(a and b) and abs(a - b) <= 1.01 * 10 ** (math.floor(math.log10(max(a, b))) - n + 1)
 
 
+def headed_until(rows: list[dict], looks: dict[int, "Look"], today: int | None = None) -> dict[int, int]:
+    """{report id: the latest year in the headings of its tables}, where nearly all of them say so. The figures of that
+    year itself may be missing: a report filed a year too early was read without them."""
+    heads: dict[int, dict[tuple, int]] = {}
+    for r in rows:
+        if r.get("report_id") is not None and (k := looks.get(r["id"])) and k.newest:
+            heads.setdefault(r["report_id"], {})[(r.get("page"), r["metric"], r.get("quote"))] = k.newest
+    out = {}
+    for rid, of in heads.items():
+        top = max(of.values())
+        if top <= (today or date.today().year) and sum(1 for y in of.values() if y == top) >= max(2, 0.8 * len(of)):
+            out[rid] = top
+    return out
+
+
 def newest_year(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
     """{report id: the latest year its own tables have a column for}. A "2024 Global Impact Report" can end in 2023; then
     a figure without a year of its own is 2023's, whatever the cover says."""
@@ -937,6 +957,8 @@ def newest_year(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
         k = looks.get(r["id"])
         if k and k.year in ("heading", "relative") and k.label != "part" and r.get("report_id") is not None:
             out[r["report_id"]] = max(out.get(r["report_id"], 0), int(r["fiscal_year"]))
+    for rid, year in headed_until(rows, looks).items():
+        out[rid] = max(out.get(rid, 0), year)
     return out
 
 
@@ -1303,9 +1325,9 @@ _FORM_LIKE = re.compile(_FORM_ROW.pattern + r"|\btotal\s+scope\s*[123]\s+emissio
 def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], overtaken: dict[int, tuple[float, int]]) -> dict[int, str]:
     """The years that only the replaced series has. China Pacific Insurance's Scope 2 for 2020 (102,556 t) stands beside
     99,993 t for 2021, which the next report puts at 196,889 t: kept, the change of counting reads as twice the emissions
-    in one year. The same for the other years of a statutory form that counts the parent company alone. Two replaced years
-    have to say so, half as much again or more, or one, three times. A number that the newer report still prints stays, and
-    so does one that makes no jump beside the newer figure of the year next to it."""
+    in one year. The same for the other years of a statutory form that counts the parent company alone. The replaced years
+    have to be half as much again apart, or more. A number that the newer report still prints stays, and so does one that
+    makes no jump beside the newer figure of the year next to it: then the older report had only that one year wrong."""
     row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
     lost: dict[tuple, dict[int, tuple[float, int]]] = {}
     for r in rows:
@@ -1315,7 +1337,7 @@ def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], ove
     for r in rows:
         years = lost.get(row_of(r), {})
         by = [b for b, _ in years.values()]
-        if years and r["fiscal_year"] not in years and (min(by) > 1 or max(by) < 1) and max(median(by), 1 / median(by)) >= (1.5 if len(by) > 1 or not all(y for _, y in years.values()) else 3.0):
+        if years and r["fiscal_year"] not in years and (min(by) > 1 or max(by) < 1) and max(median(by), 1 / median(by)) >= 1.5:
             near = min(years, key=lambda y: abs(y - r["fiscal_year"]))                               # noqa: B023
             next_ = next(o["value"] for o in rows if row_of(o) == row_of(r) and o["fiscal_year"] == near and o["id"] in overtaken) * years[near][0]
             if max(r["value"], next_) < 1.4 * min(r["value"], next_):
@@ -1477,6 +1499,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         elif r["metric"] == "revenue" and r["value"] < REVENUE_MIN:
             hold(r["id"], "floor", f"{r['value']:,.2f} crore rupees is less than any company that files a BRSR sells: another amount was read.")
 
+    for pid, why in second_water_table(rows, found).items():
+        hold(pid, "label", why)
+
     def points(metric: str) -> list[Point]:
         return [Point(r["id"], r["fiscal_year"], r["value"], bool(r.get("verified")), tuple(r.get("rank") or ()),
                       (r.get("report_id"), r.get("page"), r["quote"]) if r.get("quote") and r.get("page") else None, bool(looks and (k := looks.get(r["id"])) and k.proven and k.firm))
@@ -1501,6 +1526,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(pid, *hit)
             for pid, why in energy_too_small(live()).items():       # before the readings of a year are compared with each other
                 hold(pid, "energy", why)
+            for pid, why in turnover_holds(rows, found, {i for i, k in looks.items() if k.unit not in ("row", "caption", "page")}).items():
+                hold(pid, "turnover", why)
             for pid, why in rival_holds(live(), confirmations(live(), looks, read()), looks, apart, overtaken).items():
                 hold(pid, "rivals", why)
             for pid, why in counted_the_old_way(rows, found, overtaken).items():
@@ -1516,6 +1543,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(pid, "label", why)
         for pid, why in one_year_twice(live()).items():
             hold(pid, "year", why)
+        for pid, why in with_their_amounts(rows, found).items():
+            hold(pid, "amount", why)
         for pid, why in all_three_scopes([r for r in rows if r["id"] in found or not r.get("verified")]).items():
             hold(pid, "label", why)
         for check, rule in ((far_from_the_other_method, "scale"), (beside_a_larger_total, "label"), (less_than_its_total, "label")):
@@ -1537,7 +1566,7 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             hold(pid, "series", why)
         for metric, mode in {**SERIES_METRICS, "ghg_scope3": "both"}.items():
             # A figure already ruled out must not set the level the other years are judged against.
-            for pid, why in series_holds(points(metric), mode, SCOPE3_FACTOR if metric == "ghg_scope3" else FACTOR).items():
+            for pid, why in series_holds(points(metric), mode, {"ghg_scope3": SCOPE3_FACTOR, "employees_total": HEADS_FACTOR}.get(metric, FACTOR)).items():
                 hold(pid, "series", why)
             if mode == "high":
                 for pid, why in scale_step_holds(points(metric)).items():
