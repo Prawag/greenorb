@@ -438,7 +438,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 break
             trailing.append(t)
         context = " ".join([" ".join(c.text for c in units), below, *trailing])
-        if not intensity and mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)) and metric != "energy_renewable_pct":
+        if not intensity and mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)):
             if not re.search(r"break-?up", own + label_text, re.I):
                 continue
 

@@ -14,7 +14,7 @@ second reading would be. audit.py decides what to do about it.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from .denominators import read_turnover
@@ -240,6 +240,29 @@ def rows_like(page_text: str, i: int, metric: str, raw: str) -> list[str]:
         if j != i and not own & set(figures) and contradiction(label, metric) is None and not _PER_UNIT.search(label) and not _ONE_GAS.search(label):
             seen.setdefault(figures, label)
     return list(seen.values()) if n is not None and any(max(f) > n for f in seen) else []
+
+
+_SOURCE = re.compile(r"\bgrid\b|\belectricity\b|\bpower\b|\bdiesel\b|\bfuels?\b|\bpetrol\b|\bgasoline\b|\bgas\b|\bsteam\b|\bheat\w*|\bcooling\b|\bcoal\b|\brefrigerants?\b|\blpg\b|\bfugitive\b|\bcombustion\b", re.I)
+
+
+def adds_to_a_total(lines: list[str], i: int, label: str, raw: str) -> bool:
+    """A row named after one source whose table goes on to a larger total: "Scope 2 | Grid electricity 58,447 | Electricity
+    bought from the exchange 39,499 | Total 97,947"."""
+    values = lambda line: _numbers([t for t, k in zip(line.split(), _kinds(line.split())) if k == "n"])  # noqa: E731
+    n = parse_number(raw, "us")
+    here = values(lines[i])
+    if not n or n not in here or not _SOURCE.search(re.sub(r"\([^()]*\)", " ", label)):
+        return False
+    at = here.index(n)
+    for line in lines[i + 1: i + 9]:
+        words = re.split(r"\d", line, maxsplit=1)[0]
+        if re.match(r"\W*(?:sub[\s-]*)?total\b", words, re.I) and len(words.split()) <= 6:
+            there = values(line)
+            k = at - (len(here) - len(there)) if len(there) < len(here) else at        # "Total 97,947 90,354" under a row that also has the year before
+            return 0 <= k < len(there) and there[k] > 1.001 * n and not (scopes_in(words) - scopes_in(label))
+        if scopes_in(words) - scopes_in(label):
+            return False
+    return False
 
 
 def only_carbon_dioxide(page_text: str, i: int, metric: str, said: str, raw: str) -> bool:
@@ -646,12 +669,20 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             like = rows_like(page_text, out.line, metric, raw) if not n else []
             if len(like) >= 3 and not (_WHOLE_COMPANY.search(beside) and not all(_WHOLE_COMPANY.search(x) for x in like)):
                 n = len(like)
+            mine = parse_number(raw, "us")
+            if spot and spot.kind == "parts" and spot.pair and mine:
+                if abs(spot.pair - mine) <= 0.005 * mine:
+                    spot = replace(spot, kind="names")            # the same number for the parent and for the group: either way it is the company's
+                elif spot.pair > mine and metric not in ("ghg_scope2", "ghg_scope2_location", "ghg_scope2_market", "ghg_scope12_total"):
+                    out.label, out.why["label"] = "part", f"beside it, under the same year, the page prints {spot.pair:,.6g}: this is the smaller of two columns, the parent company's or a part's"
             why = (f"{n + 1} rows of the page carry this label with different numbers" if n else spot.why if spot and spot.kind == "parts" else
                    f"the table is headed \"{part}\"" if part else None)
             if why:
                 out.whole = False
                 out.why["whole"] = why
 
+        if out.label == "total" and out.line is not None and adds_to_a_total(lines, out.line, label, raw):
+            out.label, out.why["label"] = "part", "one source: the table adds it to others in a larger total"
         if out.label == "total" and family == "ghg" and out.line is not None and only_carbon_dioxide(page_text, out.line, metric, said, raw):
             out.label, out.why["label"] = "part", "carbon dioxide only: the page also prints all greenhouse gases"
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
@@ -728,6 +759,20 @@ _STANDARD = re.compile(r"\b(?:GRI|ISO|SASB|ESRS|IFRS|HKEX|AA1000\w*|ISAE|SBTi?|E
 _YEAR_BEFORE = re.compile(r"(?<![\d.,/-])((?:19|20)\d\d)\)?\s*[:=]\s*$")
 
 
+_CURRENT = re.compile(r"\b(?:current|this|reporting)\s+(?:financial\s+|fiscal\s+|reporting\s+)?(?:year|period)|\bCY\b|\bcurrent\b", re.I)
+_PREVIOUS = re.compile(r"\b(?:previous|prior|preceding|last|comparative)\s+(?:financial\s+|fiscal\s+|reporting\s+)?(?:year|period)|\bPY\b|\bprevious\b", re.I)
+
+
+def under_relative_years(lines: list[str], i: int, reach: int = REACH) -> bool:
+    """A heading above the row says "Current year | Previous year". A sentence that compares with the prior year is none."""
+    for u in range(i, max(-1, i - reach), -1):
+        if _PREVIOUS.search(lines[u]):
+            near = " ".join(lines[max(0, u - 2): u + 3])
+            if _CURRENT.search(near) and not re.search(r"\b(?:compar(?:ing|ed)|versus|than|against)\b", lines[u], re.I):
+                return True
+    return False
+
+
 def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: str, table: bool, parts: list[str], line_row, doc_year: int | None) -> None:
     """The year: the heading over this column, counted."""
     label_of_year = str(row.get("period_label") or "")
@@ -757,7 +802,9 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
             out.counted = spot.kind == "exact"
             out.why["year"] = f"the heading over this number says {spot.year}" if spot.year else spot.why or "it stands under a change or target column"
     elif relative:
-        out.year = RELATIVE
+        out.year = RELATIVE if under_relative_years(lines, out.line) else CLAIMED
+        if out.year == CLAIMED:
+            out.why["year"] = "no heading above it says current year and previous year"
     elif table and not guessed and not named_by_label:
         out.year = INFERRED
     elif table and not guessed and total is None:                # the table reader saw the heading over the column: is it there?

@@ -246,16 +246,30 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
     return 0
 
 
-def cmd_audit(settings: Settings, apply: bool) -> int:
-    """Cross-check every company's figures against its own other years and hold the ones that disagree
-    (see audit.py). A dry run by default; holds are lifted again when the figures agree."""
+def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
+    """Check every figure against its own page and the company's other figures (audit.py), correct what the page settles
+    and hold what nothing proves. A dry run by default, over all companies. With --apply only companies that have not been
+    through the current checks are read from the database; --all reads every company again."""
+    from .directory import tidy
     conn = _connect(settings)
-    if not db.has_column(conn, "metrics", "held_reason"):
-        print("The API has not applied migration 018 yet; nothing to cross-check.")
+    if not db.checks_ready(conn):
+        print("The API has not applied migration 022 yet; nothing to check.")
         return 0
-    res = db.audit_company(conn, None, apply=apply)
-    print(f"Cross-checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
-          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied.")
+    todo = tidy(conn, apply=apply, force=not apply)
+    if todo and any(todo[k] for k in ("country", "aliases", "merge")):
+        print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['aliases'])} other names, {len(todo['merge'])} double entries merged.")
+        for keep, name, _dup, other in todo["merge"][:100]:
+            print(f"  {other} is {name}")
+    ids = db.stale_companies(conn) if apply and not everything else None
+    if ids is not None and not ids:
+        print("Every company's figures have been through the current checks.")
+        conn.close()
+        return 0
+    res = db.audit_company(conn, ids, apply=apply)
+    print(f"Checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
+          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied, "
+          f"{res['moved']:,} moved to the year over their column, {res['renamed']:,} given the measure their label names, "
+          f"{res['years']:,} reports with a corrected year, {len(res['misfiled']):,} reports that are not the company's own.")
     if res["by_rule"]:
         print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}

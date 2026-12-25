@@ -205,7 +205,8 @@ def _match(label: str, page_context: str = "") -> str | None:
     if _S3.search(t) and not _SCOPE3_CATEGORY.search(t) and not re.search(r"\+\s*scope\s*3", t, re.I):
         return "ghg_scope3"
     if _RENEWABLE_PCT.search(t):
-        return "energy_renewable_pct"
+        from .share import ENERGY, basis_of      # a share of electricity is not a share of all energy
+        return basis_of(t) or ENERGY
     plain = re.sub(r"\([^()]*\)", " ", t)   # what the brackets say is detail, not what the row is
     if _ENERGY_TOTAL.search(t) and not _ENERGY_EXCL.search(t) and not (_ENERGY_ONE_SOURCE if _ENERGY_USED.search(plain) else _ENERGY_NOT_USED).search(plain):
         return "energy_total"

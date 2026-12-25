@@ -110,6 +110,7 @@ def test_near_the_limit_only_cited_page_text_is_stored(monkeypatch, brsr_pdf):
     monkeypatch.setattr(dbm, "load_file", lambda conn, rid: brsr_pdf)
     monkeypatch.setattr(dbm, "load_report", lambda conn, rid: {"id": rid, "company_id": 1, "company_name": "Test Co", "company_slug": "test-co", "company_sector": None, "source_type": "upload", "source_url": None, "fiscal_year": None, "company_country": None, "file_name": None})
     monkeypatch.setattr(dbm, "history", lambda conn, cid, rid: {})
+    monkeypatch.setattr(dbm, "checks_ready", lambda conn: False)
     monkeypatch.setattr(dbm, "save_results", lambda conn, report, result, store_file=None: saved.update(result) or {"metrics": 0, "flags": 0, "chunks": 0})
     monkeypatch.setattr(dbm, "job_succeeded", lambda *a, **k: None)
     monkeypatch.setattr(dbm, "job_log", lambda *a, **k: None)

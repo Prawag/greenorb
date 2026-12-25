@@ -109,6 +109,11 @@ class Owner:
     def theirs(self) -> bool:
         return self.verdict in ("own", "unknown")
 
+    @property
+    def hidden(self) -> bool:
+        """The report is known to be somebody else's, or a part's: it is not listed as the company's."""
+        return self.verdict in ("other", "part")
+
     def reason(self) -> str | None:
         """Why figures from this report are not shown; None when they may be."""
         if self.verdict == "other":

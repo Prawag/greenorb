@@ -205,6 +205,7 @@ class Place:
     line: int | None = None      # the heading's line
     why: str = ""
     title: str = ""              # the words in front of the years
+    pair: float | None = None    # parts: the figure in the other of two columns under the same year
 
 
 # ── the change a row prints ────────────────────────────────────────────────────────────────────
@@ -396,7 +397,7 @@ def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, e
             return Place("agrees" if years[at // 2] == year else "names", year if years[at // 2] == year else None, u) if own else Place("share", years[at // 2], u)
         both = [(x, y) for x, y, p, q in zip(a, b, values[0::2], values[1::2]) if p is not None or q is not None]      # "- -": neither had any that year
         if both and all(min(x, y) >= 10 and 0.2 <= x / y <= 5 for x, y in both):
-            return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)")
+            return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)", pair=values[at + 1 if at % 2 == 0 else at - 1])
     count = min(len(figures), elsewhere) if elsewhere else len(figures)
     if len(years) > len(distinct) and count > len(distinct) and years.count(year) != 1:
         return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")

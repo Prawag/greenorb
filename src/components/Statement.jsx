@@ -41,6 +41,7 @@ const ROWS = [
   { group: 'Energy, water and waste' },
   { label: 'Energy consumed', keys: ['energy_total'] },
   { label: 'Renewable share of energy', keys: ['energy_renewable_pct'], goodWhenUp: true },
+  { label: 'Renewable share of electricity', keys: ['electricity_renewable_pct'], optional: true, goodWhenUp: true },
   { label: 'Water withdrawn', keys: ['water_withdrawal'] },
   { label: 'Water consumed', keys: ['water_consumption'] },
   { label: 'Waste generated', keys: ['waste_generated'] },

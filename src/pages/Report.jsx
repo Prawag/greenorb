@@ -12,7 +12,7 @@ import { ProductsPanel } from '../components/Products.jsx';
 import { Assurance, Basis, Empty, ErrorNotice, Notice, Panel, Skel, Source, StatusTag } from '../components/ui.jsx';
 import { fmtDate, fmtFull, fmtUnit, timeAgo } from '../format.js';
 
-const ORDER = ['ghg_scope1', 'ghg_scope2_location', 'ghg_scope2_market', 'ghg_scope2', 'ghg_scope3', 'ghg_scope12_total', 'energy_total', 'energy_renewable_pct', 'water_withdrawal', 'water_consumption', 'waste_generated'];
+const ORDER = ['ghg_scope1', 'ghg_scope2_location', 'ghg_scope2_market', 'ghg_scope2', 'ghg_scope3', 'ghg_scope12_total', 'energy_total', 'energy_renewable_pct', 'electricity_renewable_pct', 'water_withdrawal', 'water_consumption', 'waste_generated'];
 const STAGES = { starting: 'Starting', fetch: 'Downloading', parse: 'Reading pages', extract: 'Extracting figures', validate: 'Checking for issues', index: 'Indexing text', store: 'Saving', done: 'Finished' };
 
 export function JobProgress({ job }) {

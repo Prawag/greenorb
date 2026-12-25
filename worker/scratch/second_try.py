@@ -18,7 +18,15 @@ n_held, n_kept = (int(x) for x in (sys.argv[1] if len(sys.argv) > 1 else "30,15"
 s = Settings.from_env()
 conn = db.connect(s.database_url)
 client = LLMClient(s)
-print("providers", client.check())
+first = sys.argv[3] if len(sys.argv) > 3 else ""
+if first == "gemini":
+    client.providers.sort(key=lambda p: p.name != "gemini")
+    g = client.providers[0]
+    if len(sys.argv) > 4:
+        g.fallbacks = [m for m in [g.model, *g.fallbacks] if m != sys.argv[4]]
+        g.model = sys.argv[4]
+    client.http.timeout = 45
+print("order", [(p.name, p.model) for p in client.providers])
 random.seed(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
 ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
 random.shuffle(ids)

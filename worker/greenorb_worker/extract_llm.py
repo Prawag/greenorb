@@ -32,7 +32,8 @@ INSTRUCTIONS = """Extract ABSOLUTE company-wide totals for these metrics, for ev
 - ghg_scope3: total Scope 3 emissions (not single categories)
 - ghg_scope12_total: a reported Scope 1+2 total
 - energy_total: total energy consumption
-- energy_renewable_pct: share of energy from renewable sources, in percent
+- energy_renewable_pct: share of ALL energy used that is renewable, in percent
+- electricity_renewable_pct: share of the ELECTRICITY used that is renewable, in percent
 - water_withdrawal, water_consumption: total volumes
 - waste_generated: total waste generated
 
@@ -117,6 +118,7 @@ _LABEL = {
     "ghg_scope12_total": r"scope\s*[-–]?\s*(?:1|i)\b.{0,24}(?:2|ii)\b|\btotal\b",
     "energy_total": r"energy",
     "energy_renewable_pct": r"renewable",
+    "electricity_renewable_pct": r"renewable|green\s+(?:electricity|power)",
     "water_withdrawal": r"withdraw",
     "water_consumption": r"consum",
     "waste_generated": r"waste",

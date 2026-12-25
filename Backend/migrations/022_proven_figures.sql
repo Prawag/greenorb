@@ -14,15 +14,49 @@
 --   companies.audit_version     the version of the worker's checks this company's figures last went through. The
 --                               scheduled run used to read every figure of every company from the database every
 --                               30 minutes (about 13 GB a month); now it reads only companies that need it.
--- Figures without proof are held with a reason, as before (metrics.held_reason, migration 018).
--- Nothing is deleted and no table is rewritten: both columns are new and have constant or no defaults.
+-- Figures without proof are held with a reason, as before (metrics.held_reason, migration 018), and a new figure is held
+-- until it has been checked. Nothing is deleted and no table is rewritten: both columns are new and have constant or no
+-- defaults.
 
 ALTER TABLE esg.reports ADD COLUMN IF NOT EXISTS owner JSONB;
 ALTER TABLE esg.companies ADD COLUMN IF NOT EXISTS audit_version INT NOT NULL DEFAULT 0;
 
+-- Two measures stood under one name: the renewable share of all energy, and of electricity. A company that buys only
+-- green electricity and burns gas has 100% of one and perhaps 30% of the other. Each now has its own row.
+INSERT INTO esg.metric_defs (key, label, family, unit, kind, ord) VALUES
+  ('electricity_renewable_pct', 'Renewable electricity share', 'pct', '%', 'share', 8)
+ON CONFLICT (key) DO UPDATE SET label = EXCLUDED.label, family = EXCLUDED.family, unit = EXCLUDED.unit, kind = EXCLUDED.kind, ord = EXCLUDED.ord;
+UPDATE esg.metric_defs d SET ord = n.ord
+  FROM (VALUES ('water_withdrawal', 9), ('water_consumption', 10), ('waste_generated', 11), ('intensity_ghg_revenue', 12), ('intensity_energy_revenue', 13),
+               ('intensity_water_revenue', 14), ('intensity_waste_revenue', 15), ('revenue', 16), ('employees_total', 17)) AS n(key, ord)
+ WHERE d.key = n.key AND d.ord <> n.ord;
+
 ALTER TABLE esg.reports DROP CONSTRAINT IF EXISTS reports_status_check;
 ALTER TABLE esg.reports ADD CONSTRAINT reports_status_check
   CHECK (status IN ('queued', 'processing', 'processed', 'failed', 'legacy', 'misfiled'));
+
+-- A figure becomes public only after the current checks have passed it. New figures wait for them, and only a worker that
+-- knows these checks may lift a hold (it sets esg.checks for its transaction). Without this, an older copy of the worker,
+-- on a laptop that has not been updated, would publish again what the new checks hold. A reviewer's decision (status
+-- 'verified', method 'manual') is not touched.
+CREATE OR REPLACE FUNCTION esg.keep_until_checked() RETURNS trigger AS $$
+BEGIN
+  IF NEW.held_reason IS NULL AND NEW.status <> 'verified' AND NEW.method NOT IN ('legacy', 'manual')
+     AND coalesce(current_setting('esg.checks', true), '') = '' THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.held_reason := 'Waiting for its check.';
+      UPDATE esg.companies SET audit_version = 0 WHERE id = NEW.company_id AND audit_version <> 0;
+    ELSE
+      NEW.held_reason := OLD.held_reason;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS metrics_keep_until_checked ON esg.metrics;
+CREATE TRIGGER metrics_keep_until_checked BEFORE INSERT OR UPDATE OF held_reason ON esg.metrics
+  FOR EACH ROW EXECUTE FUNCTION esg.keep_until_checked();
 
 -- As in migration 018, without the figures of somebody else's report.
 CREATE OR REPLACE VIEW esg.public_metrics AS
@@ -159,6 +193,36 @@ LEFT JOIN pivot p ON p.company_id = c.id
 LEFT JOIN latest_report lr ON lr.company_id = c.id
 LEFT JOIN open_flags f ON f.company_id = c.id
 LEFT JOIN report_counts rc ON rc.company_id = c.id;
+
+-- As in migration 020, but a figure that is held, or read from somebody else's report, is only the company's primary
+-- figure for a metric and year when there is no other.
+CREATE OR REPLACE FUNCTION esg.recompute_primary(p_company_id BIGINT) RETURNS void AS $$
+DECLARE
+  best BIGINT[];
+BEGIN
+  SELECT coalesce(array_agg(t.id), '{}') INTO best FROM (
+    SELECT DISTINCT ON (x.metric, x.fiscal_year) x.id
+      FROM esg.metrics x
+      JOIN esg.reports r ON r.id = x.report_id
+     WHERE x.company_id = p_company_id AND x.status <> 'rejected' AND x.value IS NOT NULL
+     ORDER BY x.metric, x.fiscal_year,
+       (x.status = 'verified') DESC,
+       (r.status = 'misfiled') ASC,
+       (x.held_reason IS NULL) DESC,
+       (x.method = 'manual') DESC,
+       (x.method = 'xbrl') DESC,
+       (x.method = 'legacy') ASC,
+       CASE lower(coalesce(x.boundary, '')) WHEN 'consolidated' THEN 0 WHEN '' THEN 1 ELSE 2 END,
+       r.fiscal_year DESC NULLS LAST,
+       x.grounded DESC,
+       x.confidence DESC,
+       x.id DESC) t;
+  -- Two steps, because only one row per metric and year may be primary at any moment; and only rows whose answer
+  -- changes are written, because this runs for every company after a check.
+  UPDATE esg.metrics SET is_primary = false WHERE company_id = p_company_id AND is_primary AND NOT (id = ANY(best));
+  UPDATE esg.metrics SET is_primary = true WHERE id = ANY(best) AND NOT is_primary;
+END;
+$$ LANGUAGE plpgsql;
 
 -- One organisation listed twice ("BASF" and "BASF SE", "Adani Transmission" and "Adani Energy Solutions").
 -- esg.merge_company moves everything of one entry to the other. Until now only entries whose names differ by a legal

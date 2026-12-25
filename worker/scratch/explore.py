@@ -36,6 +36,33 @@ for i in range(0, len(ids), 80):
             return k
         done = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
         checks, fixes, renamed = done.holds, done.values, done.metrics
+        # A second run on what the first one leaves must change nothing.
+        after = [dict(r) for r in rs]
+        for r in after:
+            if r["id"] in fixes:
+                r["value"] = fixes[r["id"]][0]
+            r["metric"] = renamed.get(r["id"], r["metric"])
+            if r["id"] in done.years:
+                r["fiscal_year"], r["period_label"] = done.years[r["id"]], f"FY{done.years[r['id']]} (its column's heading)"
+            r["report_year"] = done.reports.get(r["report_id"], r["report_year"])
+            r["held_reason"] = checks[r["id"]][1] if r["id"] in checks else None
+        best = {}
+        for r in sorted(after, key=lambda r: (r["held_reason"] is None, {"consolidated": 2, "": 1}.get((r["boundary"] or "").lower(), 0), r["report_year"] or 0, float(r["confidence"] or 0), r["id"])):
+            best[(r["metric"], r["fiscal_year"])] = r["id"]
+        for r in after:
+            r["rank"] = [int(best[(r["metric"], r["fiscal_year"])] == r["id"]), *r["rank"][1:]]
+        if after:
+            two = settle(after, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], misfiled={k: o.reason() for k, o in mis.items()},
+                         look_at=lambda r: look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year")))
+            for r in after:
+                new = two.holds.get(r["id"], (None, None))[1]
+                if (new is None) != (r["held_reason"] is None) or r["id"] in two.values or r["id"] in two.metrics or r["id"] in two.years:
+                    n["second pass"] += 1
+                    lines.append(f"2 {rs[0]['name'][:22]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|{r['raw_value']}|{(r['held_reason'] or 'public')[:70]} -> {(new or 'public')[:90]}|{two.values.get(r['id'], '')}|{two.metrics.get(r['id'], '')}|{two.years.get(r['id'], '')}")
+                elif new != r["held_reason"]:
+                    n["second pass, other words"] += 1
+            for rid, y in two.reports.items():
+                n["second pass report years"] += 1
         for rid, y in done.reports.items():
             lines.append(f"Y r{rid} {rs[0]['name'][:24]} noted {next(r['report_year'] for r in rs if r['report_id'] == rid)} covers {y}")
         for r in rs:
