@@ -39,7 +39,7 @@ for rs in by.values():
         if r["id"] not in want:
             continue
         k = seen.get(r["id"])
-        print(f"W #{r['id']} {rs[0]['name'][:20]}|{r['metric']}|stored {before[r['id']][0]} now {r['fiscal_year']}|{r['raw_value']}={r['value']:.6g}|r{r['report_id']}:{r['page']}|{r.get('method')}|label={k.label} unit={k.unit} year={k.year} fy={getattr(k, 'fiscal_year', None)} whole={k.whole}|settled={sorted(settled.get(r['id'], ()))}|left={open_questions(k, settled.get(r['id'], set()))}|hold={done.holds.get(r['id'])}")
+        print(f"W #{r['id']} {rs[0]['name'][:20]}|{r['metric']}|stored {before[r['id']][0]} now {r['fiscal_year']}|{r['raw_value']}={r['value']:.6g}|r{r['report_id']}:{r['page']}|{r.get('method')}|label={k.label} unit={k.unit} year={k.year} firm={k.firm} fy={getattr(k, 'fiscal_year', None)} whole={k.whole}|settled={sorted(settled.get(r['id'], ()))}|left={open_questions(k, settled.get(r['id'], set()))}|hold={done.holds.get(r['id'])}")
         for o in rs:
             if o is not r and _kind(o["metric"]) == _kind(r["metric"]) and _near(o["value"], r["value"]):
                 q = seen.get(o["id"])

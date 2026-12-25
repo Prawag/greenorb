@@ -560,7 +560,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
     newest = newest_year(rows, looks)
     for r in rows:
         k = looks.get(r["id"])
-        if k and k.year in ("report", "cover") and newest.get(r.get("report_id"), r["fiscal_year"] if k.year == "report" else None) == r["fiscal_year"]:
+        if k and k.year in ("report", "cover") and newest.get(r.get("report_id")) == r["fiscal_year"]:
             out[r["id"]].add("year")
     good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]]))}      # filed data is its own proof
     for _ in range(2):
@@ -569,16 +569,31 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
             if r["id"] in good:
                 proven.setdefault((_kind(r["metric"]), r["fiscal_year"]), []).append(r)
         place = lambda r: (r.get("report_id"), r.get("page"))  # noqa: E731
-        twin = {r["id"]: any(place(o) != place(r) and _near(o["value"], r["value"]) and (o["metric"] == r["metric"] or r["metric"] == "ghg_scope2" or o["metric"] == "ghg_scope2")
-                             for o in proven.get((_kind(r["metric"]), r["fiscal_year"]), [])) for r in rows}
+        twins = {r["id"]: [o for o in proven.get((_kind(r["metric"]), r["fiscal_year"]), []) if place(o) != place(r) and _near(o["value"], r["value"])
+                           and (o["metric"] == r["metric"] or r["metric"] == "ghg_scope2" or o["metric"] == "ghg_scope2")] for r in rows}
+        twin = {i: bool(t) for i, t in twins.items()}
         in_row: dict[tuple, list[dict]] = {}
         for r in rows:
             in_row.setdefault((*place(r), r["metric"], r.get("quote")), []).append(r)
         for r in rows:
             if twin[r["id"]]:
-                out[r["id"]] |= {"label", "unit", "year", "whole"}
+                out[r["id"]] |= {"label", "unit", "year"}
+                # Next year's report repeats the segment's row as well: "Sugar | Scope 2 | 142". Only one that says so is the group's.
+                if any(o.get("method") == "xbrl" or _WHOLE.search((o.get("quote") or "").split(" | ")[0]) for o in twins[r["id"]]):
+                    out[r["id"]].add("whole")
             elif any(twin[o["id"]] for o in in_row[(*place(r), r["metric"], r.get("quote"))] if o is not r):
                 out[r["id"]] |= {"label", "unit"}
+        # A year that is only seen above the row is settled when another year's report gives the same number for it, or
+        # when others confirm two figures of the row: then its columns were read in the right places.
+        for r in rows:
+            k = looks.get(r["id"])
+            if k is None or k.firm or k.year not in ("heading", "nearby"):
+                continue
+            if any(o.get("report_year") and o.get("report_year") != r.get("report_year") and _near(o["value"], r["value"], 0.0005) and o["fiscal_year"] == r["fiscal_year"]
+                   and _kind(o["metric"]) == _kind(r["metric"]) and (q := looks.get(o["id"])) and q.year in ("heading", "nearby") for o in rows if o is not r):
+                out[r["id"]].add("year")
+            elif sum(1 for o in in_row[(*place(r), r["metric"], r.get("quote"))] if o is not r and twin[o["id"]]) >= 2:
+                out[r["id"]].add("year")
         # Scope 1 + Scope 2 = the total, within one report.
         by_year: dict[tuple, dict[str, list[dict]]] = {}
         for r in rows:
@@ -596,7 +611,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
                         settled = {"label"}
                         if any(k and k.unit in ("row", "caption", "page") for k in three):
                             settled.add("unit")
-                        if any(k and k.year in ("heading", "nearby") for k in three):
+                        if any(k and k.year in ("heading", "nearby") and k.firm for k in three):
                             settled.add("year")
                         for x in (t, a, b):
                             out[x["id"]] |= settled
@@ -626,7 +641,9 @@ def open_questions(look: "Look", settled: set[str]) -> list[str]:
         left.append("label")
     if look.unit not in ("row", "caption", "page") and "unit" not in settled:
         left.append("unit")
-    if look.year not in ("heading", "nearby", "relative") and "year" not in settled:
+    # Seen somewhere above the row is not enough: until 25 Dec 2026 a figure that slipped one column to the left kept its
+    # wrong year that way ("Scope 3 - 76,923,524 78,263,847": the dash is a year's cell as well).
+    if (look.year not in ("heading", "nearby", "relative") or not look.firm) and "year" not in settled:
         left.append("year")
     return left
 
@@ -658,7 +675,8 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
                        "only another row of the table prints a unit" if look.unit == "sibling" else "no unit is printed near it")
         if "year" in left:
             newest = newest_year(rows, looks).get(r.get("report_id"))
-            say.append(look.why.get("year") or (f"no year is printed with it, and the report's own tables end in {newest}" if look.year in ("report", "cover") and newest else "the year is not printed over it"))
+            say.append(look.why.get("year") or (f"no year is printed with it, and the report's own tables end in {newest}" if look.year in ("report", "cover") and newest else
+                                                "its column could not be counted, so its year is not certain" if look.year in ("heading", "nearby") else "the year is not printed over it"))
         out[r["id"]] = ("unproven", _WAITING + "; ".join(say) + ".")
     return out
 
@@ -851,7 +869,7 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if (why := (misfiled or {}).get(r.get("report_id"))):
             hold(r["id"], "owner", why)
     for r in live():
-        if r.get("method") != "xbrl" and (why := second.objection(r)):
+        if r.get("method") != "xbrl" and (why := second.objection(r, looks.get(r["id"]) if looks else None)):
             hold(r["id"], "second", why)
     foreign = parent_reports(rows, country)
     for r in live():
