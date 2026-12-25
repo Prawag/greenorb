@@ -748,3 +748,17 @@ def test_a_reduction_beside_the_emissions_themselves():
     page = ["GHG emissions (tCO2e) 2022 2023 2024", "Emission reductions (tCO2e) 1,200 1,300 1,400", "Scope 1 10,000 11,000 12,000", "Scope 2 5,000 5,100 5,200", "Total 15,000 16,100 17,200", "Total reduction 1,400"]
     assert see(page, "Scope 1 | 10,000 11,000 12,000", "12,000", 2024, doc=2024).label == "total"
     assert see(page, "Scope 2 | 5,000 5,100 5,200", "5,200", 2024, "ghg_scope2", doc=2024).label == "total"
+
+
+def test_ten_thousand_cut_in_two():
+    page = ["Emissions (ten", "thousand tons)", "Scope and method of", "Fiscal Fiscal Fiscal", "2019 2020 2021", "GHG emissions - 2 811 2 622 2 372", "Scope 1 (direct emissions) - 25 24 14.1"]          # NTT, as quoted by ITU
+    k = see(page, "Scope 1 (direct emissions) | - 25 24 14.1", "14.1", 2021, factor=1000.0)
+    assert k.unit == "conflict" and k.value == 141_000
+    assert see(page, "Scope 1 (direct emissions) | - 25 24 14.1", "14.1", 2021, factor=10_000.0).unit == "caption"
+
+
+def test_a_scope_that_was_taken_for_the_first_figure():
+    page = ["2020 2019 2018 2017", "Total Scope 1 and Scope 2 (market) 73,757 637,798 655,167 675,073", "Total emissions: Scope 1, 2 (market) and 3 109,926 818,802 831,524 862,092"]          # JPMorgan Chase
+    k = see(page, "Total emissions: Scope 1, 2 (market) and | 3 109,926 818,802 831,524 862,092", "818,802", 2019, "ghg_scope12_total")
+    assert k.label == "part" and "and 3" in k.why["label"]
+    assert see(page, "Total Scope 1 and Scope 2 (market) | 73,757 637,798 655,167 675,073", "637,798", 2019, "ghg_scope12_total").label == "total"

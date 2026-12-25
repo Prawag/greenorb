@@ -633,3 +633,13 @@ def test_the_year_in_a_reports_name_is_worth_what_the_companys_other_reports_say
     assert "year" not in confirmations(rows, looks)[2]                          # the report named 2022 ends in 2021
     rows = [r(1, 11, 2024, 2023, 500.0), r(2, 11, 2024, 2024, 610.0)]
     assert "year" not in confirmations(rows, looks)[2]                          # 3M: its own tables end the year before
+
+
+def test_every_report_on_the_owner_list_stands_there_once():
+    import csv
+    from collections import Counter
+    from greenorb_worker.owner import DATA
+    with (DATA / "report_owners.csv").open(encoding="utf-8") as fh:
+        rows = list(csv.DictReader(line for line in fh if line.strip() and not line.startswith("#")))
+    assert [k for k, n in Counter(r["report"] for r in rows).items() if n > 1] == []
+    assert all(r["whose"].strip() and (r["whose"].strip() != "own" or not (r["entry"] or "").strip()) for r in rows)

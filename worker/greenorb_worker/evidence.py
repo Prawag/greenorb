@@ -548,6 +548,7 @@ def method_above(lines: list[str], i: int) -> str | None:
     return None
 
 
+_SCOPES_GO_ON = re.compile(r"\bscopes?\b.*(?:\band|&|\+|,)\s*$", re.I)
 _SCOPE_1_AND = re.compile(r"\bscopes?\s*1\s*(?:and|&|\+)\s*$", re.I)
 
 
@@ -737,8 +738,14 @@ def _named_scale(word: str) -> tuple[float, str]:
     return (1e6, "million tonnes") if word.lower().startswith("m") else (1e3, "thousand tonnes")
 
 
+_TIMES = re.compile(r"\b(ten|10|hundred|100)\s*$", re.I)
+
+
 def _with_open_scale(lines: list[str], u: int, unit: UnitMatch, family: str) -> UnitMatch:
     """Plain tonnes on line u, with the scale in a bracket that opened up to three lines before."""
+    if u and unit.factor > 1.0 and re.match(r"\W*(?:thousands?|millions?)\b", lines[u], re.I) and (m := _TIMES.search(lines[u - 1])):
+        k = 10 if m.group(1).lower() in ("ten", "10") else 100          # "Emissions (ten | thousand tons)"
+        return UnitMatch(unit.factor * k, unit.canonical, f"{'ten' if k == 10 else 'hundred'} {unit.label}")
     if family not in ("ghg", "waste") or unit.factor != 1.0:
         return unit
     m = next((m for v in range(u, max(-1, u - 4), -1) if (m := _OPEN_SCALE.search(lines[v]))), None)
@@ -1503,6 +1510,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.why["scopes"] = f"the label begins on the line above: \"{cut.group(0).strip()}\""          # "GHG Emissions - Total Scope 1 and | 70,660 50,409 48,454 Scope 2 (Market-Based)" (FIS)
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
             out.why["scopes"] = f"the words under it say Scope {' and '.join(map(str, sorted(under)))}"
+        if wants and _SCOPES_GO_ON.search(label) and (first := re.match(r"\s*([1-3])(?=\s)", parts[-1] if table else "")) and int(first.group(1)) not in wants:
+            out.why["scopes"] = f"the label goes on: \"{label[-40:]} {first.group(1)}\""          # "Total emissions: Scope 1, 2 (market) and | 3 109,926 818,802" (JPMorgan Chase)
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw, metric, f"{line_row[0]} {line_row[2]}" if line_row else "")):
             says = f"a part: \"{hit}\""
