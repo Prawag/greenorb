@@ -335,6 +335,13 @@ def test_total_waste_under_the_hong_kong_kpi_for_one_kind():
     assert see(page, "Total waste | Tonne | 114.49 2,570.66 2,317.09", "114.49", 2022, "waste_generated", company="China Taiping Insurance").label == "part" or not see(page, "Total waste | Tonne | 114.49 2,570.66 2,317.09", "114.49", 2022, "waste_generated").whole
 
 
+def test_titles_that_name_a_part():
+    page = ["Indicators Unit 2024 2023 2022", "Greenhouse Gas (GHG) Emissions from the Company (Bank Only)", "Direct GHG Emissions (Scope 1) ton CO2e 46,741 43,077 42,698"]
+    assert see(page, "Direct GHG Emissions (Scope 1) | ton CO2e | 46,741 43,077 42,698", "46,741", 2024, company="Bank Mandiri").label == "part"
+    page = ["Origin 2022 2023 2024", "Consumed Energy (GJ) - mobile sources", "TOTAL ENERGY CONSUMED 26,096 25,117 28,983"]
+    assert not see(page, "TOTAL ENERGY CONSUMED | 26,096 25,117 28,983", "25,117", 2023, "energy_total", factor=0.277777778, company="Banco Bradesco").label == "total"
+
+
 def test_a_note_that_belongs_to_the_label():
     page = ["Established Emaar Energy Management process Units delivered in 2022 Waste segregation rate* 34%", "Total energy consumed* 650.42 GWh Co-products and Leisure Total water consumption* 3,035,938 kL",
             "*All figures mentioned are for UAE #DXB interact ^Attributable to Owners"]

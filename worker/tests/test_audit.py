@@ -477,3 +477,22 @@ def test_one_source_a_targets_part_and_a_table_of_countries():
     assert not _see(page, "ghg_scope12_total", "4330", 2020, "Total of Scope 1+2 | 4840 4590 4330 3870 3270").proven
     assert not _see(page, "ghg_scope1", "5100", 2022, "Scope 1 | 1810 1910 1840 4900 5100").proven
     assert _see(page, "ghg_scope1", "9100", 2022, "Total group Scope 1 | 9810 9910 9840 9900 9100").whole
+
+
+def test_the_other_years_of_a_row_that_lost_the_comparison():
+    """Bradesco prints the energy of its cars and planes under "Total energy consumed", next to the bank's own table."""
+    from greenorb_worker.audit import beside_a_loser, rival_holds
+    fleet, bank, twin = "TOTAL ENERGY CONSUMED | 26,096 25,117 28,983", "Total energy consumption | 1,871,000 1,363,317", "Energy | 8,050.8"
+    e = lambda year, value, quote, report, page, **kw: fig("energy_total", year, value, quote=quote, report_id=report, page=page, report_year=2024, **kw)  # noqa: E731
+    rows = [e(2022, 7249.0, fleet, 1, 50), e(2023, 6977.0, fleet, 1, 50), e(2024, 8050.8, fleet, 1, 50), e(2022, 378_699.0, bank, 2, 44)]
+    apart = {}
+    lost = rival_holds(rows, apart=apart)
+    assert set(lost) == {rows[0]["id"], rows[3]["id"]} and set(apart) == {rows[0]["id"]}          # nothing says which: the smaller one is the odd one
+    found = {i: ("rivals", why) for i, why in lost.items()}
+    assert set(beside_a_loser(rows, found, apart)) == {rows[1]["id"], rows[2]["id"]}
+    rows.append(e(2024, 8051.0, twin, 3, 12))                                                    # another table gives the same number
+    assert set(beside_a_loser(rows, found, apart)) == {rows[1]["id"]}
+    close = [e(2022, 7249.0, fleet, 1, 50), e(2023, 6977.0, fleet, 1, 50), e(2022, 11_000.0, bank, 2, 44)]
+    apart = {}
+    found = {i: ("rivals", why) for i, why in rival_holds(close, apart=apart).items()}
+    assert found and not apart and not beside_a_loser(close, found, apart)                         # half as much again is a restatement

@@ -623,7 +623,7 @@ _SUM_OF_PLACES = re.compile(r"\b(?:group|global|consolidated|overall|grand\s+tot
 _SOME = re.compile(r"\bcommon\s+areas?\b|\bowned\s+(?:locations|sites|properties|buildings)\b|\bseparate\s+(?:financial\s+statements|basis)\b"
                    r"|\bmanufacturing\s+(?:facilit(?:y|ies)|sites?|plants?|locations?)\b(?!\s*(?:and|&|\+|,))|\b(?:at|for|in|of)\s+(?:our\s+|the\s+|its\s+)?(?:[\w-]+\s+){0,4}head\s*(?:offices?|quarters?)\b"
                    r"|\bdomestic\s+(?:operations|sites|workplaces)\b(?!\s*(?:and|&|\+))|\bdata\s+cent(?:re|er)s?\s+(?:energy|electricity|water|emissions|ghg|consumption)\b"
-                   r"|\b(?:plants?|sites?|offices?|operations|facilit(?:y|ies)|manufacturing|production)\s+only\b|\bEU\s+(?:ghg|co2|emissions|operations|sites)\b", re.I)
+                   r"|\b(?:plants?|sites?|offices?|operations|facilit(?:y|ies)|manufacturing|production|bank|parent|company)\s+only\b|\b(?:mobile|stationary)\s+sources?\b|\bEU\s+(?:ghg|co2|emissions|operations|sites)\b", re.I)
 _BY_ROWS = re.compile(r"^\W*(?:country|region|site|plant|entity|subsidiary|segment|business\s+(?:unit|area|segment)|name\s+of\s+(?:the\s+)?(?:company|plant|site))\b", re.I)
 _MEASURE = re.compile(r"\bemissions?\b|\bghg\b|\benergy\b|\bwater\b|\bwaste\b|\bco\s?2|\bfootprint\b", re.I)
 _ENERGY_BLOCK = re.compile(r"\benergy\b.{0,40}\b(?:[gtpm]j|[kmgt]wh|(?:tera|giga|mega|peta)joules?|(?:kilo|mega|giga)watt)", re.I)
