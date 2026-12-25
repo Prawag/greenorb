@@ -27,7 +27,7 @@ TOTALS = [
     (EN, "Total energy consumption (A+B+C+D+E+F)", None), (EN, "Total energy consumed (A+B+C+D+E+F) (Giga Joules - GJ)", None),
     (EN, "Total energy consumption within the organization", None), (EN, "Total energy consumption (MWh) (calculated as the sum of lines 6, 7 and 11)", None),
     (EN, "Total Energy Consumed (fuel + natural gas + power) (MWh)", None), (EN, "Total energy consumption top Amadeus", "Amadeus top"),
-    (EN, "Total energy consumption from activities in high climate impact sectors", None), (EN, "Total energy consumed (A+B+C+D+E+F)", None),
+    (EN, "Total energy consumed (A+B+C+D+E+F)", None),
     (WW, "Total volume of water withdrawal (in kilolitres) (i + ii + iii + iv + v)", None), (WW, "Total Water Withdrawal from all Areas", None),
     (WC, "Total volume of water consumption (in kilolitres)", None), (WC, "303-5 Water consumption Total water consumption from all areas in megaliters", None),
     (WS, "Total (A+B + C + D + E + F + G + H)", None), (WS, "Total waste generated (hazardous + non-hazardous)", None), (WS, "Total waste output (short tons)", None),

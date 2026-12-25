@@ -102,10 +102,16 @@ _CONTRADICTS = {
         (r"\bscope\s*3\b\W*other\b(?!\s+(?:indirect|energy|ghg|relevant))|\bother\s+scope\s*3\b(?!\s*\)?\s*(?:indirect|ghg))", "a part of Scope 3"),
         (r"\bby\s+(?:emissions?\s+)?(?:sources?|constituents?(?:\s+gas(?:es)?)?|gas(?:es)?|fuels?(?:\s+types?)?|activit(?:y|ies)|processe?s?)\b[^a-z]{0,6}"
          r"(?!(?:total|sum|all|overall|scopes?|and|or|for|in|of|the|as|ghg|co2\w*|t|mt|kt|tco2\w*|mtco2\w*|tonnes?|tons?|metric|million|thousand|units?|emissions?|\d)\b)[a-z]{3,}", "one source of it"),
+        (r"\bfrom\s+(?:(?:other|stationary|mobile|fuel|on-?site)\s+)?(?:combustion|flar\w+|(?:other\s+)?vent\w+|process(?:es)?\b(?!\s+(?:and|&))|fugitive)", "one source"),
+        (r"\(\s*(?:steel|mining|cement|upstream|downstream|refining|chemicals?|retail|logistics|power|agriculture|manufacturing|non-?\s*manufacturing)\s*\)", "one business"),
+        (r"\bwaste\s+(?:disposal|generated)\s+in\s+operations", "one category of Scope 3"),
         (r"\btransmission\s+and\s+distribution\s+loss|\bdelivery\s+system\s+loss|\bsystem\s+losses\b", "one source"),
     ],
     "energy": [
         (r"直接能|間接能|间接能|非?可再生", "a part"),
+        (r"\bhigh[\s-]+climate[\s-]+impact\b", "the part in sectors with a high climate impact"),
+        (r"\bfuel\s+consumption\b(?!.*\b(?:electricity|purchased|and\s+energy)\b)", "fuel only"),
+        (r"\bfrom\s+non[\s-]*renewable", "the non-renewable part"),
         (r"\bsent\s+out\b|\bsold\b|\bdeliver(?:ed|y)\b|\bexport", "energy supplied, not used"),
         (r"\bdegree[\s-]day|\bnormali[sz]ed\b|\blike[\s-]for[\s-]like\b", "an adjusted figure"),
         (r"\bfossil\s+sources?\b(?!.*\brenewable)|\bexcluding\b", "a part"),
@@ -119,6 +125,7 @@ _CONTRADICTS = {
         (r"\bstress(?:ed)?\b|\bwater\s+risk\b|\bscar(?:ce|city)\b|\bhigh(?:ly)?\s+(?:or\s+extremely\s+)?high\b", "sites in water-stressed areas only"),
         (r"\bdischarg(?!e\s*$)|\brecycl(?:ed|ing)\b(?!\s+and\s+fresh)|\breus", "another flow"),
         (r"\beach\s+facility\b|\bper\s+(?:employee|unit|tonne)", "one site or a ratio"),
+        (r"\bfor\s+other\s+(?:uses?|purposes?)\b", "one use"),
         (r"\brate\b|%", "a percentage"),
     ],
     "waste": [

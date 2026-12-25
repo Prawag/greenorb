@@ -469,7 +469,7 @@ def test_an_objection_needs_two_readers(monkeypatch):
 def test_one_source_a_targets_part_and_a_table_of_countries():
     page = "INDICATOR 2022 2021 2020\nScope 1 GHG emissions [tonnes CO2e] 6,568 4,911 9,598\nScope 1 GHG emissions from combustion of natural gas and diesel [tonnes CO2e] 4,815 3,469 7,534"
     k = _see(page, "ghg_scope1", "7,534", 2020, "Scope 1 GHG emissions from combustion of natural gas and diesel | [tonnes CO2e] | 4,815 3,469 7,534")
-    assert k.label == "part" and "9,598" in k.why["label"]
+    assert k.label == "part"
     assert _see(page, "ghg_scope1", "9,598", 2020, "Scope 1 GHG emissions | [tonnes CO2e] | 6,568 4,911 9,598").label == "total"
     page = "GHG Emissions (tonnes CO2e) 2020 2021\nGross Scope 3 Emissions, Total 2,601 2,561\nGross Scope 3 Emissions, SBTi Boundary 2,400 2,370"
     assert _see(page, "ghg_scope3", "2,370", 2021, "Gross Scope 3 Emissions, SBTi Boundary | 2,400 2,370").label == "part"

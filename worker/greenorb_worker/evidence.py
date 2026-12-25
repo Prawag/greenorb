@@ -243,6 +243,10 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
     alone = bool(here) and not words_of(here[0])            # its label stands on a line of its own, with the first figure of the row
     n0 = parse_number(raw, "us") or 0.0
     found = 0
+    if len(mine) and (text := " ".join(mine[0].split())) and len(text.split()) >= 2:
+        # "Total energy 3 TJ | Total energy 150 TJ": two tables side by side, one line.
+        each = re.findall(rf"(?<![a-z]){re.escape(text)}\W{{0,3}}(\d[\d.,]*)", " ".join(lines[i].lower().split()))
+        found += 1 if len({x.rstrip(".,") for x in each}) >= 2 else 0
     for j, line in enumerate(lines):
         if j == i or mine[0] not in line.lower() or (alone and abs(j - i) <= 2):
             continue
@@ -467,6 +471,13 @@ def page_style(text: str) -> str | None:
 
 # ── units ──────────────────────────────────────────────────────────────────────────────────────
 _RATIO = re.compile(r"\bper\b|/\s*(?:€|\$|£|₹|[a-z])|\bintensity\b", re.I)
+def _ends_there(lines: list[str], i: int, own: str) -> bool:
+    """The label ends on its line: neither "Total Scope 1 +" nor a next line that goes on with "Scope 2"."""
+    below = lines[i + 1] if i + 1 < len(lines) else ""
+    above = lines[i - 1] if i else ""
+    return not re.search(r"(?:\+|&|/|,|\band)\s*$", own, re.I) and not re.match(r"\W*(?:\+|&|/|and\b)?\W*(?:scope\s*)?2\b(?![\d.,])", below, re.I) and not re.search(r"\bscopes?\s*1\s*(?:\+|&|and|,)?\s*$", above, re.I)
+
+
 _YEARISH = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 
@@ -522,12 +533,17 @@ def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
     return next(iter(found.values())) if len(found) == 1 else None
 
 
-_SCOPES = re.compile(r"\bscopes?\s*[-:–]?\s*([1-3](?:\s*(?:\+|&|and|,|/|[-–])\s*(?:scopes?\s*)?[1-3])*)", re.I)
+_SCOPES = re.compile(r"\bscopes?\s*[-:–]?\s*([1-3](?:\s*(?:\+|&|and|,|、|/|[-–])\s*(?:scopes?\s*)?[1-3])*)", re.I)
 _OF_METRIC = {"ghg_scope1": {1}, "ghg_scope2": {2}, "ghg_scope2_location": {2}, "ghg_scope2_market": {2}, "ghg_scope3": {3}, "ghg_scope12_total": {1, 2}}
+
+
+_ROMAN = re.compile(r"\b((?i:scopes?))\s*[-:–]?\s*(I{1,3}(?:\s*(?:\+|&|and|,|/)\s*(?:(?i:scopes?)\s*)?I{1,3})*)\b")
 
 
 def scopes_in(text: str) -> set[int]:
     found: set[int] = set()
+    if "I" in text:                       # "Scope I and Scope II"
+        text = _ROMAN.sub(lambda m: f"{m.group(1)} " + re.sub(r"I+", lambda n: str(len(n.group(0))), m.group(2)), text)
     for m in _SCOPES.finditer(text):
         digits = [int(d) for d in re.findall(r"[1-3]", re.sub(r"scopes?", " ", m.group(1), flags=re.I))]
         found |= set(range(min(digits), max(digits) + 1)) if re.search(r"[1-3]\s*[-–]\s*[1-3]", m.group(1)) else set(digits)
@@ -560,8 +576,81 @@ _BRACKETS = re.compile(r"[(\[]([^()\[\]]{3,50})[)\]]")
 _ALL_OF_IT = re.compile(r"\b(?:all\s+(?:operations|locations|sites|countries|entities|facilities)|total|group|consolidated|global|worldwide|company[\s-]?wide)\b", re.I)
 
 
-_BY_PLACE = re.compile(r"(?<!caused )(?<!generated )(?<!produced )\bby\s+(?:countr(?:y|ies)|regions?|locations?|sites?|facilit(?:y|ies)|segments?|business(?:es|\s+(?:units?|lines?|areas?|segments?|divisions?))|divisions?|brands?|entit(?:y|ies)|subsidiar(?:y|ies)|geograph\w+|areas?|plants?)\b", re.I)
+_BY_PLACE = re.compile(r"(?<!caused )(?<!generated )(?<!produced )\bby\s+(?:countr(?:y|ies)|regions?|locations?|sites?|facilit(?:y|ies)|segments?|business(?:es|\s+(?:units?|lines?|areas?|segments?|divisions?))|divisions?|brands?|entit(?:y|ies)|subsidiar(?:y|ies)|geograph\w+|areas?|plants?)(?![a-z])", re.I)
 _SUM_OF_PLACES = re.compile(r"\b(?:group|global|consolidated|overall|grand\s+total|worldwide|company[\s-]?wide|all\s+(?:sites|countries|regions|operations|locations|entities))\b|\btotal\b(?!\s+of\s+scopes?\b)", re.I)
+
+
+# A title that says its table is not the whole company's, whatever else it says ("Total energy consumption at our Wiesbaden
+# and Mainz head offices", "Worldwide manufacturing facility GHG emissions", "Energy - common area").
+_SOME = re.compile(r"\bcommon\s+areas?\b|\bowned\s+(?:locations|sites|properties|buildings)\b|\bseparate\s+(?:financial\s+statements|basis)\b"
+                   r"|\bmanufacturing\s+(?:facilit(?:y|ies)|sites?|plants?|locations?)\b(?!\s*(?:and|&|\+|,))|\b(?:at|for|in|of)\s+(?:our\s+|the\s+|its\s+)?(?:[\w-]+\s+){0,4}head\s*(?:offices?|quarters?)\b"
+                   r"|\bdomestic\s+(?:operations|sites|workplaces)\b(?!\s*(?:and|&|\+))|\bdata\s+cent(?:re|er)s?\s+(?:energy|electricity|water|emissions|ghg|consumption)\b"
+                   r"|\b(?:plants?|sites?|offices?|operations|facilit(?:y|ies)|manufacturing|production)\s+only\b|\bEU\s+(?:ghg|co2|emissions|operations|sites)\b", re.I)
+_BY_ROWS = re.compile(r"^\W*(?:country|region|site|plant|entity|subsidiary|segment|business\s+(?:unit|area|segment)|name\s+of\s+(?:the\s+)?(?:company|plant|site))\b", re.I)
+_MEASURE = re.compile(r"\bemissions?\b|\bghg\b|\benergy\b|\bwater\b|\bwaste\b|\bco\s?2|\bfootprint\b", re.I)
+_ENERGY_BLOCK = re.compile(r"\benergy\b.{0,40}\b(?:[gtpm]j|[kmgt]wh|(?:tera|giga|mega|peta)joules?|(?:kilo|mega|giga)watt)", re.I)
+_ONE_WASTE = re.compile(r"\bnon[\s-]?hazardous\b|\bhazardous\b", re.I)
+
+
+def block_title(lines: list[str], i: int, own: str) -> str | None:
+    """What the title of the row's own block says when that is a part. The title is the nearest line above that prints no
+    figures and names what is measured, with the line before it: a table can hold one block for all operations and
+    another for the plants."""
+    for u in range(i - 1, max(-1, i - 14), -1):
+        line = lines[u]
+        if _figures(line) or len(line.split()) > 16 or not _MEASURE.search(line):
+            continue
+        for title in (line, lines[u - 1] if u and not _figures(lines[u - 1]) and len(lines[u - 1].split()) <= 16 else ""):
+            if (m := _SOME.search(title)) and not _SOME.search(own):
+                return " ".join(title[max(0, m.start() - 30): m.end()].split())
+        if _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
+            return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
+        kinds = {k.lower().replace(" ", "").replace("-", "") for k in _ONE_WASTE.findall(line)}
+        if re.search(r"\bwaste\b", line, re.I) and len(kinds) == 1 and not _ONE_WASTE.search(own) and re.search(r"\btotal\b", own, re.I) and line.upper() == line:
+            return " ".join(line.split())[:60]        # "NON-HAZARDOUS WASTE AT OWNED LOCATIONS | Total waste generated 9,577"
+        return None
+    return None
+
+
+_IN_PLACE = re.compile(r"\b(?:in|for|of)\s+", re.I)
+_A_PLACE = re.compile(r"(?:Hong\s+Kong|Mainland\s+China|Taiwan|Singapore|Japan|Korea|South\s+Korea|India|Australia|New\s+Zealand|Canada|Mexico|Brazil|Chile|Spain|France|Germany|Italy|Portugal|Switzerland|Austria|"
+                      r"Poland|Turkey|Türkiye|Ireland|the\s+(?:UK|US|USA|EU|United\s+(?:Kingdom|States)|Netherlands|Philippines)|UK|US|USA|EU)\b(?!\s*(?:and|&|,|\+|law|act|gaap))")
+
+
+def measured_in_a_place(lines: list[str], i: int, own: str) -> str | None:
+    """The title of the row's block measures one place: "KPI A1.2 Total greenhouse gas emissions in Hong Kong"."""
+    for u in range(i - 1, max(-1, i - 8), -1):
+        for m in re.finditer(r"\b(?:emissions?|consumption|footprint|waste|energy|water)\b\s+(?:generated\s+|used\s+|consumed\s+|produced\s+)?in\s+", lines[u], re.I):
+            if (hit := _A_PLACE.match(lines[u][m.end():])) and not _figures(lines[u]) and len(lines[u].split()) <= 14 and not _A_PLACE.search(own):
+                return " ".join(lines[u][m.start(): m.end() + hit.end()].split())
+    return None
+
+
+def total_of_a_place(lines: list[str], i: int) -> str | None:
+    """The table's total, a few rows below, is that of one country: "Total emissions generated by the Group in Spain"."""
+    for line in lines[i + 1: i + 6]:
+        words = re.split(r"(?<![\w.,])\d", line, maxsplit=1)[0]
+        if re.match(r"\W*(?:grand\s+)?total\b", words, re.I) and _figures(line) and len(words.split()) <= 12:
+            for m in _IN_PLACE.finditer(words):
+                if (hit := _A_PLACE.match(words[m.end():])) and not _ALL_OF_IT.search(words[m.end():]):
+                    return " ".join(words.split())
+            return None
+    return None
+
+
+_NAMED_HEADING = re.compile(r"^((?:[A-Z][A-Za-z&'-]+\s+){1,4}?)(?:(?:GHG|CO2e?|Carbon|Greenhouse\s+Gas|Energy|Water|Waste|Environmental)\s+){0,2}(?:Emissions?|Consumption|Footprint|Performance)\b", re.I)
+
+
+def heading_of_another(line: str, known: frozenset[str]) -> str | None:
+    """The name in front of what a table's heading measures, when it is neither the company's nor a word of such headings:
+    "NORTHSTAR CLEAN ENERGY EMISSIONS 2005 2021 2022 2023"."""
+    text = re.split(r"\b(?:FY\s?'?)?(?:19|20)\d\d", line, maxsplit=1)[0].strip()
+    m = _NAMED_HEADING.match(text)
+    if not m or text.upper() != text:
+        return None
+    said = [w for w in words_of(m.group(1)) if len(w) > 2]
+    new = [w for w in said if w not in known and w not in _ALSO_IN_TITLES and w not in _COMMON_WORDS and w not in _UNIT_WORDS and w not in _LINKING]
+    return " ".join(m.group(1).split()) if new and not any(w in known for w in said) else None
 
 
 def in_a_table_by_place(lines: list[str], u: int, label: str) -> str | None:
@@ -569,6 +658,8 @@ def in_a_table_by_place(lines: list[str], u: int, label: str) -> str | None:
     that it is all of them together."""
     if _SUM_OF_PLACES.search(label):
         return None
+    if (m := _BY_ROWS.match(lines[u])) and len(set(years_in(lines[u]))) >= 2:
+        return f"{m.group(0).strip()} | ..."           # "Country | Scope | 2018 2019 2020": every row is one country's
     for line in lines[max(0, u - 2): u + 1]:
         if (m := _BY_PLACE.search(line)) and len(line.split()) <= 30 and re.search(r"\bemissions?\b|\bghg\b|\benergy\b|\bwater\b|\bwaste\b|\bco2", line[max(0, m.start() - 60): m.start()], re.I):
             return " ".join(line[max(0, m.start() - 24): m.end()].split())
@@ -589,8 +680,8 @@ def title_of_part(lines: list[str], u: int, known: frozenset[str] = frozenset())
     """The part of the company that a table's title or heading (line u) names: "(PFRL Division)", "of Subsidiary HQ
     Buildings", "U.S. rental facilities and fleet". None when it names none."""
     for line in lines[max(0, u - 3): u + 1]:
-        if (m := _BUILDINGS.search(line)):
-            return m.group(0)
+        if (m := _BUILDINGS.search(line)) or (len(line.split()) <= 24 and (m := _SOME.search(line)) and not _figures(line)):
+            return " ".join(m.group(0).split())
         # "TOTAL GHG EMISSIONS BY ORIGIN - BIOTEST*": a subsidiary's table, titled in capitals like the group's.
         if (m := _TITLE_OF.search(line.strip())) and m.group(1) == m.group(1).upper() and line.strip().upper() == line.strip():
             name = [w for w in re.findall(r"[a-z0-9&-]+", m.group(1).lower()) if len(w) > 2]
@@ -657,12 +748,72 @@ def total_of_another_scope(lines: list[str], i: int, own: str, wants: set[int]) 
     if not _BARE_TOTAL.match(own):
         return None
     for u in range(i - 1, max(-1, i - 18), -1):
-        found = scopes_in(lines[u].split(":")[0])
-        if found and not _figures(lines[u]) and len(lines[u].split()) <= 9:
+        words = _YEARISH.sub(" ", lines[u]).split(":")[0]
+        found = scopes_in(words) if not re.match(r"\s*\(|.*\b(?:not\s+incl|excl|outside|other\s+than|scope\s*[12]\s+or)\b|[^(]*\)\W*$", words, re.I) else set()
+        if found and not _figures(lines[u]) and len(words.split()) <= 9:
             return f"the total of Scope {' and '.join(map(str, sorted(found)))}, whose rows stand above it" if found != wants else None
         if _BARE_TOTAL.match(re.split(r"\d", lines[u], maxsplit=1)[0]) and _figures(lines[u]):
             return None                   # the block above has its own total: this one is of more than that
     return None
+
+
+_SCOPE_TITLE = re.compile(r"^\W{0,2}scope\s*[1-3]\b[^0-9(]{0,50}(?:\([^)]*\))?\W*$", re.I)
+
+
+def block_of_another_scope(lines: list[str], i: int, own: str, wants: set[int]) -> str | None:
+    """The row's scope was taken from the title of the block that begins below it: "Scope 2 | Electricity 5,037 4,671 |
+    Scope 3 | Air travel 2,253 810" is Scope 2's electricity."""
+    if scopes_in(own) or i + 2 >= len(lines) or not _SCOPE_TITLE.match(lines[i + 1]) or not re.search(r"\d", lines[i + 2]) or scope_below(lines, i):
+        return None
+    for u in range(i - 1, max(-1, i - 14), -1):
+        words = _YEARISH.sub(" ", lines[u])
+        if _SCOPE_TITLE.match(words) and not _figures(words):
+            found = scopes_in(words)
+            return f"it stands in the block of Scope {' and '.join(map(str, sorted(found)))}" if found != wants else None
+    return None
+
+
+_OTHER_GAS = re.compile(r"\b(?:ch4|methane|n2o|nitrous\s+oxide|sf6|nf3|hfcs?|pfcs?)\b", re.I)
+_ITS_GAS = re.compile(r"^\W*(?:ch4|methane|n2o|nitrous\s+oxide|sf6|nf3|hfcs?|pfcs?)\b\W*(?:\(|$|emissions?\b|t?co2|m?tonnes|metric)", re.I)
+_CO2_ALONE = re.compile(r"(?:^\W*co\s?2|\bco\s?2\s+emissions?)\s*(?:\((?:metric|t(?:on|co)?)[^()]*\)?)?\W*$", re.I)
+
+
+def one_gas(lines: list[str], i: int, own: str) -> str | None:
+    """A row for one gas in a table that prints them one by one: "Direct CO2 emissions 1,347,000 | Direct CH4 emissions
+    1,000 | Direct N2O emissions 1,000". Where the other gases print nothing, carbon dioxide is all there is."""
+    if _ITS_GAS.match(own):
+        return f"one gas only ({_OTHER_GAS.search(own).group(0)})"
+    if not _CO2_ALONE.search(own):
+        return None
+    for j in range(max(0, i - 3), min(len(lines), i + 9)):
+        words, *rest = re.split(r"(?<![\w.,])(?=\d)", lines[j], maxsplit=1)
+        if j != i and _OTHER_GAS.search(words) and rest and re.search(r"[1-9]", rest[0]) and len(words.split()) <= 14:
+            return "carbon dioxide only: the other gases have rows of their own"
+    return None
+
+
+_PART_OF = re.compile(r"\b\d{1,3}(?:\.\d+)?\s?%\s+of\s+(?:[\w'’-]+\s+){0,4}?(?:scopes?\b|emissions?\b|ghg\b)[^.;()]{0,40}\(\s*$"             # "77% of Scope 1 and 2 emissions (153,958 tCO2e)"
+                      r"|\b(?:includ(?:es|ing|ed)|of\s+which|exclud(?:es|ing|ed))\s+(?:about\s+|approximately\s+|around\s+)?$", re.I)      # "Scope 1 emissions includes 40,000 MT of"
+_AVOIDED = re.compile(r"\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
+
+
+def two_methods(lines: list[str], i: int, cells: list[str]) -> bool:
+    """"market-based location-based | 2023 Scope 2 8 296": two columns, one for each way to count purchased power."""
+    if len(_numbers(cells)) != 2:
+        return False
+    above = " ".join(lines[max(0, i - 4): i])
+    return bool(re.search(r"\bmarket", above, re.I) and re.search(r"\blocation", above, re.I)) and not any(len(set(years_in(x))) >= 2 for x in lines[max(0, i - 4): i])
+
+
+def page_number(lines: list[str], i: int, raw: str, family: str) -> bool:
+    """"Total water consumption 136 5,813,743 m3" in an index with a column "(page)": 136 is where to read about it."""
+    if not re.fullmatch(r"\d{1,3}", raw):
+        return False
+    tokens = lines[i].split()
+    after = next((k for k, t in enumerate(tokens[:-2]) if t == raw), None)
+    if after is None or not _DATA.match(tokens[after + 1]) or match_row_unit(tokens[after + 2], family) is None:
+        return False
+    return any(re.search(r"(?:^|\W)pages?(?:\W|$)", x, re.I) and not _figures(x) for x in lines[:i])
 
 
 _GROUP_TOTAL = re.compile(r"\b(?:group|grand|consolidated|company|overall)\s+total\b|\btotal\s+(?:group|consolidated)\b", re.I)
@@ -719,27 +870,24 @@ def word_beside(line_label: str, label: str) -> str | None:
     return last
 
 
+_ONE_BUSINESS = re.compile(r"(?:^|\s)(cement|steel|mining|logistics|retail|hotels?|hospitality|chemicals?|textiles?|paper|packaging|upstream|downstream|refining|trading|agriculture|construction|real\s+estate|"
+                           r"shipping|ports?|aviation|airports?|alumini?um|copper|u\.\s?s\.?(?:a\.?)?|usa?|u\.\s?k\.?|uk|eu|europe|asia(?:[\s-]pacific)?|americas?|(?:north|south|latin)\s+america|"
+                           r"africa|middle\s+east|emea|apac|canada|india|china|japan|korea|germany|france|italy|spain|brazil|mexico|australia|singapore|international|domestic|overseas)$", re.I)
+
+
 def name_before(line: str, line_label: str, label: str, known: frozenset[str]) -> str | None:
-    """One or two capitalised words that the page prints in front of the row's label and that name neither the measure
-    nor the company: "Cement Total Scope 2 - Market-Based Approach 7,683"."""
-    first = words_of(label)[:1]
-    if not first or not line.strip().startswith(line_label.strip()[:12]):
+    """The business or the place that the page prints in front of the row's label: "Cement Total Scope 2 - Market-Based
+    Approach 7,683", "U.S. Scope 1 emissions (tonnes CO2e) 12,835"."""
+    at = line_label.lower().find(" ".join(label.split()[:2]).lower())
+    if at <= 0 or not line.strip().startswith(line_label.strip()[:8]):
         return None
-    ahead = []
-    for w in line_label.split():
-        if words_of(w)[:1] == first:
-            break
-        ahead.append(w)
-    else:
-        return None
-    if not 1 <= len(ahead) <= 2 or not all(re.fullmatch(r"[A-ZÀ-Þ][A-Za-zÀ-ÿ&-]{2,}", w) for w in ahead):
-        return None
-    said = [w for w in words_of(" ".join(ahead)) if w not in _COMMON_WORDS and w not in _ALSO_IN_TITLES and w not in known and w not in _UNIT_WORDS]
-    return " ".join(ahead) if said and len(said) == len(ahead) else None
+    m = _ONE_BUSINESS.search(line_label[:at].strip(" -–—:|"))
+    return m.group(1) if m and not all(w in known for w in re.findall(r"[a-z0-9&-]+", m.group(1).lower())) else None
 
 
 _INTENSITY_TITLE = re.compile(r"(?<!and )(?<!& )(?<!, )\bintensity\b(?:\W+\w+){0,2}\W*$", re.I)      # "Emissions intensity | Units | 2018 2019"; not "Energy use and intensity"
 _SAYS_SCOPE3 = re.compile(r"scopes?\W{0,3}(?:3|iii\b|three)|\bindirect\b|範圍三|范围三|스코프\s*3|スコープ\s*3", re.I)
+_BASE_YEAR = re.compile(r"\b(?:below|versus|vs\.?|against|compared\s+(?:to|with)|relative\s+to|reduction\s+from)\s+(?:the\s+|a\s+|our\s+)?(?:19|20)\d\d\b|\b(?:19|20)\d\d\s+(?:baseline|base\s+year|levels?)\b", re.I)
 _SINCE = re.compile(r"\b(?:since|founded|established|incorporated|until|before|by|from|copyright|©)\s+(?:in\s+)?(?:19|20)\d\d\b", re.I)
 
 
@@ -921,7 +1069,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.why["scopes"] = f"the label goes on: \"{whole[-60:]}\""
         wants = _OF_METRIC.get(metric)
         beside = scopes_in(line_row[0]) if line_row else set()
-        if wants and beside and (beside - wants or not beside & wants):
+        if wants and beside and (beside - wants or not beside & wants or (len(wants) == 2 and beside != wants and _ends_there(lines, out.line, line_row[0]))):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
             out.why["scopes"] = f"the words under it say Scope {' and '.join(map(str, sorted(under)))}"
@@ -929,7 +1077,21 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw)):
             says = f"a part: \"{hit}\""
         if not says and wants and line_row and out.line is not None:
-            says = total_of_another_scope(lines, out.line, line_row[0], wants)
+            says = total_of_another_scope(lines, out.line, line_row[0], wants) or block_of_another_scope(lines, out.line, line_row[0], wants)
+        if not says and line_row and out.line is not None:
+            own = line_row[0]
+            says = (one_gas(lines, out.line, own) if family == "ghg" else None) or \
+                   (f"a part: its block is titled \"{hit}\"" if (hit := block_title(lines, out.line, f"{own} {label}")) else None) or \
+                   (f"one country: the table's total is \"{hit}\"" if (hit := total_of_a_place(lines, out.line)) else None)
+        if not says and out.line is not None and page_number(lines, out.line, raw, family):
+            says = "the number of a page: the column in front of the figures says where to read about them"
+        if not says and not table and out.line is not None:
+            told = " ".join([*lines[max(0, out.line - 2): out.line], lines[out.line].partition(raw)[0]])
+            sentence = re.split(r"(?<=[a-z)])[.;]\s+(?=[A-Z])", told)[-1]
+            if _PART_OF.search(told):
+                says = "what the sentence says is a share of the total, not the total"
+            elif _AVOIDED.search(sentence):
+                says = "what was avoided, not what was emitted"
         if not says and out.line is not None and (hit := less_than_the_group(lines, out.line, label, raw)):
             says = f"less than the group's total beside it ({hit:,.10g})"
         if not says and family == "ghg" and out.line is not None and (hit := under_a_ratio(lines, out.line)):
@@ -971,7 +1133,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 n = 0
             spot = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
             known = _name_words(company, aliases)
-            part = (title_of_part(lines, spot.line, known) or in_a_table_by_place(lines, spot.line, beside) or one_of_the_titled_tables(lines, spot.line, beside, known)) if spot and spot.line is not None else None
+            part = (title_of_part(lines, spot.line, known) or heading_of_another(lines[spot.line], known) or in_a_table_by_place(lines, spot.line, f"{beside} {label}") or one_of_the_titled_tables(lines, spot.line, beside, known)) if spot and spot.line is not None else None
+            part = part or measured_in_a_place(lines, out.line, beside)
+            if metric == "ghg_scope2" and two_methods(lines, out.line, _row_cells(lines, out.line, raw, table, parts, line_row)[0]):
+                part = "market-based | location-based"
             like = rows_like(page_text, out.line, metric, raw) if not n else []
             if len(like) >= 3 and not (_WHOLE_COMPANY.search(beside) and not all(_WHOLE_COMPANY.search(x) for x in like)):
                 n = len(like)
@@ -1074,7 +1239,9 @@ def _stand(lines: list[str], i: int, raw: str, table: bool, parts: list[str], li
 
 # "GRI 302: Energy 2016", "ISO 14001:2015": the year of a standard.
 _STANDARD = re.compile(r"\b(?:GRI|ISO|SASB|ESRS|IFRS|HKEX|AA1000\w*|ISAE|SBTi?|EU)\b[^\n]{0,60}?\b(?:19|20)\d\d\b", re.I)
-_YEAR_BEFORE = re.compile(r"(?<![\d.,/-])((?:19|20)\d\d)\)?\s*[:=]\s*$")
+_YEAR_BEFORE = re.compile(r"(?<![\d.,/-])((?:19|20)\d\d)(?:\)?\s*[:=]\s*|(?<=\(\d{4})\s*[-–—]\s*)$")
+_YEAR_OF_THE_NEXT = re.compile(r"^[^\d(]{0,40}\(\s*(?:in\s+)?((?:19|20)\d\d)\s*[-–—:=]\s*\d")          # "157,784 tonnes (2021 – 138,280 tonnes)"
+_ROW_YEAR = re.compile(r"^\W*(?:FY\s?'?)?((?:19|20)\d\d)\s+(?=[A-Za-z])")
 
 
 _CURRENT = re.compile(r"\b(?:current|this|reporting)\s+(?:financial\s+|fiscal\s+|reporting\s+)?(?:year|period)|\bCY\b|\bcurrent\b", re.I)
@@ -1106,7 +1273,23 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     spot = _stand(lines, out.line, raw, table, parts, line_row, year) if total is None else None
     if total is None and len(spots) == 1 and not (spot and spot.kind in ("exact", "share") and spot.year == year):
         spot = by_change(lines, out.line, cells, spots[0], year, doc_year) or spot
-    if total is not None and total not in spots:
+    row_year = _ROW_YEAR.match(lines[out.line])
+    others = {m.group(1) for x in lines[max(0, out.line - 3): out.line + 4] if (m := _ROW_YEAR.match(x)) and x is not lines[out.line] and _figures(x)} if row_year else set()
+    next_year = _YEAR_OF_THE_NEXT.match(lines[out.line].partition(raw)[2]) if not table and raw in lines[out.line] else None
+    if row_year and others - {row_year.group(1)}:
+        # "2023 Scope 2 8 296 | 2022 Scope 2 9 288": each row is a year.
+        said = int(row_year.group(1))
+        out.year, out.firm = (HEADING, True) if said == year else (CONFLICT, False)
+        if said != year:
+            out.fiscal_year = said
+            out.why["year"] = f"its row begins with {said}"
+    elif next_year:
+        said = int(next_year.group(1)) + 1
+        out.year, out.firm = (NEARBY, True) if said == year and doc_year in (None, year) else (CONFLICT, False)
+        if out.year == CONFLICT:
+            out.fiscal_year = said
+            out.why["year"] = f"the year in the brackets after it, {said - 1}, is that of the next figure"
+    elif total is not None and total not in spots:
         out.year = CONFLICT
         out.why["year"] = "the row adds up to its own total, so its columns are parts and not years"
     elif spot and spot.kind == "share" and row["metric"] not in SHARES:
@@ -1139,9 +1322,9 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         line = lines[out.line]
         before, _, rest = line.partition(raw) if raw in line else (line, "", "")
         after = re.split(r"(?<![\w.,])\d{1,3}(?:[,.]\d{3})+|[.;]\s", rest, maxsplit=1)[0]
-        told = set(years_in(after))                          # "26,682 metric tons of CO2e for CY22, 26,442 for CY21"
+        told = set(years_in(_BASE_YEAR.sub(" ", after)))                          # "26,682 metric tons of CO2e for CY22, 26,442 for CY21"
         beside = _YEAR_BEFORE.search(before)                  # "Global figure (Scope 1+2) 2018: 3,398,451"
-        plain = lambda t: _SINCE.sub(" ", _STANDARD.sub(" ", t.replace(raw, " ")))  # noqa: E731
+        plain = lambda t: _BASE_YEAR.sub(" ", _SINCE.sub(" ", _STANDARD.sub(" ", t.replace(raw, " "))))  # noqa: E731
         named = set(years_in(plain(line))) or set(years_in(plain(" ".join(lines[max(0, out.line - 6): out.line + 1]))))
         alone = len(_numbers([c.rstrip("%") for c in cells])) == 1 or total is not None
         if beside and not table:

@@ -70,7 +70,9 @@ def parse_number(raw: str | None, locale: str = "us") -> float | None:
         # "136,0162" is 136,016 with footnote 2 printed against it, not 136.0162: outside decimal-comma documents
         # a comma is never followed by four or five digits.
         s = s[: s.rindex(",") + 4]
-    if _SPACE.match(s):
+    if re.fullmatch(r"0[.,]\d+", s):
+        s = s.replace(",", ".")          # "0.464 million t": a group of thousands never begins with a nought
+    elif _SPACE.match(s):
         s = re.sub(r"[    ]", "", s)
         s = s.replace(",", ".")
     elif _IN.match(s) or _US.match(s):

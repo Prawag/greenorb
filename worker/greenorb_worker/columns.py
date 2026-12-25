@@ -397,13 +397,22 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     for u, found in above:
         if counted is not None and counted.line - u > 12:
             break
+        if counted is not None and sum(1 for w in lines[u].split() if w.isalpha() and w.islower()) >= 10:
+            continue                      # a sentence with two years does not outweigh a heading that was counted
         baseline = bool(re.search(r"\bbase(?:line|\s+year)?\b", lines[u], re.I))
         every = tuple(years_in(lines[u]))
         whole_line = [(every, False)] if len(every) > max(map(len, found)) and len(lines[u].split()) <= 30 else []      # "2021 (incl. GV) 2021 (excl. GV) 2020 2019"
         for run, sure in [*((r, True) for r in found), *whole_line]:
-            for heading, plain in _readings(run):
+            for full, plain in _readings(run):
                 plain = plain and sure
+                cut = _targets_from(lines, u, full)
                 for row, k, strong in variants:
+                    heading = full
+                    if cut and len(row) == len(full):
+                        if k >= cut:
+                            parts = parts or Place("parts", None, u, "it stands in a column of targets, beside the years")
+                            continue
+                        row, heading = row[:cut], full[:cut]
                     if len(row) == len(heading):
                         y = heading[k]
                         if y is not None and heading.count(y) == 1 and (rest := _larger_group(heading, row, k)) is not None:
@@ -437,6 +446,13 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     if nearest.kind == "other" and (named := next((v for v, rs in above if any(year in r for r in rs)), None)) is not None:
         return Place("names", None, named)
     return nearest
+
+
+def _targets_from(lines: list[str], u: int, heading: list[int | None]) -> int | None:
+    """Where the targets begin: "2018 2019 2020 2021 2022 2023 | 2023 2024" under a line that says "Targets Targets"."""
+    if not any(re.search(r"\btargets?\b", x, re.I) for x in lines[max(0, u - 2): u + 1]):
+        return None
+    return next((j for j in range(2, len(heading)) if heading[j] is not None and heading[j] in heading[:j]), None)
 
 
 def _larger_group(heading: list[int | None], row: list[str], k: int) -> float | None:

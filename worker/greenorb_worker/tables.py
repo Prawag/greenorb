@@ -477,6 +477,8 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 own, below = f"{title.strip()} {own}", ""
             elif _BLOCK_NAME.match(below):
                 below = ""
+        elif own and below and _BLOCK_NAME.match(below) and block_of_another_scope([r.text for r in rows], i, own, scopes_in(below)):
+            below = ""                    # "Scope 2 | Electricity 5,037 | Scope 3 | Air travel 2,253": the next block's title
 
         # A short continuation line right below belongs to this label ("Total energy consumed from" /
         # "renewable sources (A+B+C)"), so match on the joined text first.
