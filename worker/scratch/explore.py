@@ -58,8 +58,8 @@ for i in range(0, len(ids), 80):
             k = seen.get((r["id"], float(r["value"])))
             why = checks[r["id"]][1] if r["id"] in checks else ""
             qn = ("L" if "label" in why else "") + ("U" if "unit" in why else "") + ("Y" if "year" in why or "heading" in why or "column" in why else "") if rule == "unproven" else ""
-            tail = f"{','.join(k.left[:5]) if k else ''}|{k.unit if k else ''}{':' + k.why['unit'][-40:] if k and 'unit' in k.why else ''}|{k.year if k else ''}{':' + str(k.fiscal_year) if k and k.fiscal_year else ''}" if rule in ("unproven", "released", "label") else why[:90]
-            lines.append(f"H {rule[:8]}{'/' + qn if qn else ''}|{rs[0]['name'][:22]}|{SH.get(metric, metric)}|r{rid}:{page}|{','.join(str(x['fiscal_year'])[2:] for x in xs[:5])}|{r['raw_value']}|{r['raw_unit'] or ''}|{(r['quote'] or '').split(' | ')[0][:80] if ' | ' in (r['quote'] or '') else '~' + (r['quote'] or '')[:80]}|{tail}")
+            tail = f"{','.join(k.left[:5]) or (k.why.get('label') or '')[:40] if k else ''}|{k.unit if k else ''}{':' + k.why['unit'][-40:] if k and 'unit' in k.why else ''}|{k.year if k else ''}{':' + str(k.fiscal_year) if k and k.fiscal_year else ''}" if rule in ("unproven", "released", "label") else why[:90]
+            lines.append(f"H {rule[:8]}{'/' + qn if qn else ''}|{rs[0]['name'][:22]}|{SH.get(metric, metric)}|r{rid}:{page}|{','.join(str(x['fiscal_year'])[2:] for x in xs[:5])}|{' '.join(format(float(x['value']), '.5g') for x in xs[:4])}|{r['raw_value']}|{r['raw_unit'] or ''}|{(r['quote'] or '').split(' | ')[0][:80] if ' | ' in (r['quote'] or '') else '~' + (r['quote'] or '')[:80]}|{tail}")
 for k, v in sorted(n.items(), key=str):
     print("N", k, v)
 print("RULES", dict(rules), f"{time.time() - t0:.0f}s")

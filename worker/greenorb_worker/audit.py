@@ -505,7 +505,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
             in_row.setdefault((*place(r), r["metric"], r.get("quote")), []).append(r)
         for r in rows:
             if twin[r["id"]]:
-                out[r["id"]] |= {"label", "unit", "year"}
+                out[r["id"]] |= {"label", "unit", "year", "whole"}
             elif any(twin[o["id"]] for o in in_row[(*place(r), r["metric"], r.get("quote"))] if o is not r):
                 out[r["id"]] |= {"label", "unit"}
         # Scope 1 + Scope 2 = the total, within one report.
@@ -520,6 +520,8 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
                         if min(a["value"], b["value"]) < 0.005 * t["value"] or t["value"] < 10 or not _near(a["value"] + b["value"], t["value"]):
                             continue
                         three = [looks.get(x["id"]) for x in (t, a, b)]
+                        if any(k and k.label in ("repeated", "part") for k in three):
+                            continue            # every country's and every segment's scopes add up too
                         settled = {"label"}
                         if any(k and k.unit in ("row", "caption", "page") for k in three):
                             settled.add("unit")
@@ -543,7 +545,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
 def open_questions(look: "Look", settled: set[str]) -> list[str]:
     """Which of the three questions neither the page nor another reading has answered."""
     left = []
-    if look.label == "part" or (look.label != "total" and "label" not in settled):
+    if look.label == "part" or (look.label == "repeated" and "whole" not in settled) or (look.label not in ("total", "repeated") and "label" not in settled):
         left.append("label")
     if look.unit not in ("row", "caption", "page") and "unit" not in settled:
         left.append("unit")
@@ -567,7 +569,9 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
             out[r["id"]] = ("label", f"The row's label says it is {look.why.get('label', 'part of the total')}, not the company's total.")
             continue
         say = []
-        if "label" in left:
+        if "label" in left and look.label == "repeated":
+            say.append(look.why["label"] + ", and none says it is the whole company's")
+        elif "label" in left:
             say.append(f"the row's label has words that do not fit a company total ({', '.join(look.left[:5])})" if look.left else "the row's label could not be read with certainty")
         if "unit" in left:
             say.append(look.why["unit"] + ", and the stored value does not follow from it" if look.unit == "conflict" else
@@ -576,6 +580,70 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
             say.append(look.why.get("year") or "the year is not printed over it")
         out[r["id"]] = ("unproven", _WAITING + "; ".join(say) + ".")
     return out
+
+
+_WHOLE = re.compile(r"\b(?:total|group|consolidated|overall|company[\s-]?wide|global|gross)\b", re.I)
+
+
+def _clusters(rows: list[dict], factor: float) -> list[list[dict]]:
+    """Rows of one metric and year sorted into groups whose values are within `factor` of each other."""
+    out: list[list[dict]] = []
+    for r in sorted(rows, key=lambda r: r["value"]):
+        if out and r["value"] <= factor * max(out[-1][0]["value"], 1e-9):
+            out[-1].append(r)
+        else:
+            out.append([r])
+    return out
+
+
+def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None) -> dict[int, str]:
+    """{figure id: reason} where the company's reports give different numbers for one metric and year.
+
+    Two rows of one report with the same name and different numbers are the company and one of its parts (a segment, a
+    country, the parent company alone), and a label alone does not say which. The number that another report repeats,
+    or that stands on more pages, or whose label says "total" or "group" when the other's does not, is the company's;
+    when nothing tells them apart neither is shown. Between reports the later one is the company's current statement,
+    unless the two are more than three times apart."""
+    settled = settled or {}
+    out: dict[int, str] = {}
+    groups: dict[tuple[str, int], list[dict]] = {}
+    for r in rows:
+        if r["value"] > 0 and r.get("report_id") is not None and METRICS[r["metric"]].kind == "absolute":
+            groups.setdefault((r["metric"], r["fiscal_year"]), []).append(r)
+    by_metric_year = {k: v for k, v in groups.items()}
+    for (metric, year), rs in groups.items():
+        if len(rs) < 2:
+            continue
+        if metric == "ghg_scope2":
+            # An unnamed Scope 2 can be the location- or the market-based one; a reading that says which settles both.
+            named = [r["value"] for k in ("ghg_scope2_location", "ghg_scope2_market") for r in by_metric_year.get((k, year), [])]
+            rs = [r for r in rs if not any(_near(r["value"], v, 0.02) for v in named)]
+        clusters = _clusters(rs, 1.3)
+        if len(clusters) < 2:
+            continue
+
+        def score(c: list[dict]) -> tuple:
+            reports = {r["report_id"] for r in c}
+            return (any(r.get("verified") for r in c), any(r.get("method") == "xbrl" for r in c), len(reports),
+                    len({(r["report_id"], r.get("page")) for r in c}), any(settled.get(r["id"], set()) & {"label", "whole"} for r in c),
+                    any(_WHOLE.search((r.get("quote") or "").split(" | ")[0]) for r in c))
+        ranked = sorted(clusters, key=score, reverse=True)
+        best, next_ = ranked[0], ranked[1]
+        same_report = {r["report_id"] for r in best} & {r["report_id"] for c in ranked[1:] for r in c}
+        values = sorted({c[len(c) // 2]["value"] for c in ranked})
+        shown = " and ".join(f"{v:,.0f}" for v in values[:3])
+        if score(best) > score(next_) or (not same_report and len(clusters) == 2 and values[-1] / values[0] <= 3):
+            if score(best) == score(next_):
+                newest = max((r.get("report_year") or 0, r["report_id"]) for r in rs)
+                best = next(c for c in clusters if any((r.get("report_year") or 0, r["report_id"]) == newest for r in c))
+            for c in clusters:
+                if c is not best:
+                    for r in c:
+                        out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
+        else:
+            for r in rs:
+                out[r["id"]] = f"The company's reports give {shown} for {year}, and nothing on their pages says which is the whole company's."
+    return {i: why for i, why in out.items() if not next(r for r in rows if r["id"] == i).get("verified")}
 
 
 def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | None:
@@ -662,6 +730,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if looks:
             for pid, hit in unproven_holds(live(), looks).items():
                 hold(pid, *hit)
+            for pid, why in rival_holds(live(), confirmations(live(), looks)).items():
+                hold(pid, "rivals", why)
         for metric in OFFICE_CEILING:
             for pid, why in sector_holds(points(metric), metric, sector).items():
                 hold(pid, "sector", why)
@@ -743,7 +813,7 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
 
 # A correction that fails one of these is not a correction: the corrected figure is out of proportion with the others.
 # The other rules say nothing about its scale (a doubtful label, another company's report), so it stands and is held.
-_SCALE_RULES = ("scale", "series", "scale_step", "ceiling", "floor", "sector", "energy", "total_vs_parts", "number")
+_SCALE_RULES = ("scale", "rivals", "series", "scale_step", "ceiling", "floor", "sector", "energy", "total_vs_parts", "number")
 
 
 def settle(rows: list[dict], *, sector: str | None = None, name: str | None = None, country: str | None = None,
@@ -778,7 +848,8 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
     if unfit:
         fixes = {i: f for i, f in fixes.items() if i not in unfit}
         _, checks = checked(unfit)
-    return checks, fixes
+    # Only a figure that is then shown is corrected: one that is held for its label or its year keeps what was read.
+    return checks, {i: f for i, f in fixes.items() if i not in checks}
 
 
 def company_holds(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, str]:

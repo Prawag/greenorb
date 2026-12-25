@@ -35,7 +35,9 @@ break-up breakup break up breakdown if available applicable whether please speci
 assured verified externally limited reasonable assurance third-party-assured
 sites site facilities facility locations location premises
 line lines rows row above below shown
-gri sasb brsr esrs issb tcfd cdp sdg ungc
+gri sasb brsr esrs issb tcfd cdp sdg ungc a.1 quantitative accounting
+amounted amount totalled totaled totaling totalling stood came reached equal equals equalled equaled we have had has been this it they generated emitted recorded measured estimated estimate estimates approximately about around
+co2eq tco 2e
 """
 _VOCABULARY = {
     "ghg": """
@@ -80,7 +82,8 @@ composition material materials
 # What a label must not say, whatever else it says. Each names a part, another measure, or a place in the report.
 _CONTRADICTS = {
     "ghg": [
-        (r"\b(?:[kmgt]wh|[gtp]j|mmbtu|joules?|kilowatt|megawatt|gigawatt)\b", "energy, not emissions"),
+        (r"^(?!.*(?:emission|co\s?2|ghg)).*\b(?:[kmgt]wh|[gtp]j|mmbtu|joules?|kilowatt|megawatt|gigawatt)\b", "energy, not emissions"),
+        (r"\benergy\b[^()]{0,30}\(?\s*(?:[kmgt]wh|[gtp]j)\b", "energy, not emissions"),
         (r"\benergy\s+(?:use|usage|consumption|consumed)\b(?!\s*\)?\s*(?:emission|ghg|co2))", "energy use, not emissions"),
         (r"=\s*\d+(?:\.\d+)?\s*%|\(\s*%\s*\)|\bpercent|\brate\b|\d\s*%\s*of\b|%\s*of\s+(?:total|group|the)", "a percentage"),
         (r"\bpages?\b\s*$|\bpage\s+(?:no|number)", "a page number"),
@@ -106,7 +109,7 @@ _CONTRADICTS = {
     ],
     "water": [
         (r"\bstress(?:ed)?\b|\bwater\s+risk\b|\bscar(?:ce|city)\b|\bhigh(?:ly)?\s+(?:or\s+extremely\s+)?high\b", "sites in water-stressed areas only"),
-        (r"\bdischarg|\brecycl(?:ed|ing)\b(?!\s+and\s+fresh)|\breus", "another flow"),
+        (r"\bdischarg(?!e\s*$)|\brecycl(?:ed|ing)\b(?!\s+and\s+fresh)|\breus", "another flow"),
         (r"\beach\s+facility\b|\bper\s+(?:employee|unit|tonne)", "one site or a ratio"),
         (r"\brate\b|%", "a percentage"),
     ],
