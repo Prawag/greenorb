@@ -595,3 +595,67 @@ def test_a_measure_once_named_keeps_its_name():
         assert see(page, quote, raw, year, "ghg_scope2", company="X").metric == f"ghg_scope2_{method}", quote
         assert see(page, quote, raw, year, f"ghg_scope2_{method}", company="X").metric is None, quote
         assert see(page, quote, raw, year, f"ghg_scope2_{'market' if method == 'location' else 'location'}", company="X").metric == f"ghg_scope2_{method}", quote
+
+
+def test_a_year_that_belongs_to_something_else():
+    """Found on 25 December 2026 by reading 150 public figures drawn at random, and by looking for the same number under two years."""
+    # 3M: the report is named 2024, its figures end in 2023. The name at the top of the page is no year for the figures.
+    page = ["Who we are How we work About report Assurance statement | 3M 2024 Global Impact Report 127", "Summary of Assured Information", "3M Company", "Metrics Units Value",
+            "Absolute Scope 1 Emissions (Direct) Metric Tons CO2e 2,350,000"]
+    row = dict(id=1, metric="ghg_scope1", fiscal_year=2024, value=2_350_000.0, raw_value="2,350,000", raw_unit=None, quote="Absolute Scope 1 Emissions (Direct) | Metric Tons CO2e | 2,350,000", method="table",
+               period_label="FY2024 (inferred)", report_id=1, page=1)
+    k = look(row, "\n".join(page), company="3M", doc_year=2024)
+    assert (k.year, k.firm) == ("cover", False)
+    assert look(row, "\n".join([*page[:3], "For the year 2024", *page[3:]]), company="3M", doc_year=2024).firm
+    # DaVita: "SASB ... 2020" is no standard's year when it runs over the end of a line, and "217, 975" is one number.
+    page = ["ESG DATA TABLES—SASB METRICS AND TCFD REPORT", "Greenhouse Gas Emissions 2020 Data 2021 Data SASB Code", "Scope 1 emissions (metric tons of CO2 60,753 66,959 HC-DY-", "equivalents) 130a.1",
+            "Scope 2 emissions (metric tons of CO2 Location-based: 229,252 Location-based: 217, 975", "equivalents) Market-based: 161,076 Market-based: 110, 687"]
+    row = dict(row, metric="ghg_scope2_location", fiscal_year=2021, value=229_252.0, raw_value="229,252", quote="Scope 2 emissions (metric tons of CO2 Location-based: | 229,252", period_label="FY2021 (inferred)")
+    assert not look(row, "\n".join(page), company="DaVita", doc_year=2021).firm
+    from greenorb_worker.evidence import clean
+    assert "217,975" in clean(page[4]) and "sites 12, 150 and 200" in clean("sites 12, 150 and 200")
+    # Covivio: 2020 is the year of the figure it is compared with.
+    page = ["moderate increase at Group level. This is mainly due to the increase in the use of green electricity contracts, bringing",
+            "the share of renewable energy to 15% of the Group's total consumption (compared to 8.8% at the end of 2020). The update"]
+    k = see(page, "This is mainly due to ... the share of renewable energy to 15% of the Group's total consumption (compared to 8.8% at the end of 2020).", "15", 2020, "energy_renewable_pct", method="prose", doc=2021)
+    assert not k.firm and k.year not in ("nearby", "heading")
+    for text in ("up from 12,300 tonnes in 2019", "versus 15% in FY2020", "a reduction from 1.2 million tonnes in 2018", "compared to the end of 2020", "than in the previous year 2021"):
+        from greenorb_worker.evidence import _COMPARED
+        assert _COMPARED.search(text), text
+    assert not _COMPARED.search("in 2021, 12,300 tonnes")
+
+
+def test_shares_that_are_not_the_companys():
+    share = lambda page, quote, raw, year=2022, method="table", doc=None: see(page, quote, raw, year, "energy_renewable_pct", method=method, doc=doc)  # noqa: E731
+    page = ["Main emissions reduction pathways", "Main initiatives by 2030 Impact", "Replacement of fleet with electric/hybrid", "-29% Renewable 100% supply of certified electricity. power Scope 1 and 2", "emissions"]
+    k = share(page, "power Scope 1 and 2 | 100", "100", 2021, doc=2021)                     # Atlantia: a plan
+    assert k.label == "part" and "plan" in k.why["label"]
+    page = ["17%", "45%", "Data centers matched with 100%", "renewable electricity 12%", "100%", "Renewable energy for"]
+    k = share(page, "Data centers matched with 100% renewable electricity | 12%", "12%")    # Digital Realty: data centers counted
+    assert k.label == "part" and "places" in k.why["label"]
+    assert share(page, "45% Data centers matched with 100% renewable electricity 12% 100%", "12%", method="llm").label == "part"
+    page = ["Metric FY25 Progress Target Ref.", "Renewable Electricity 100% for North America and Europe, 50% for APAC 100% renewable electricity for global operations by 2027 Pg. 41"]
+    assert share(page, "100% renewable electricity for global operations by | 2027 41", "41", 2025).label == "part"          # Electronic Arts: the number of a page
+    page = ["Renewable electricity accounts for 65.8% of the total electricity consumption in FY 2023-24 at", "decorative paint manufacturing units."]
+    k = share(page, "Renewable electricity accounts for 65.8% of the total electricity consumption in FY 2023-24 at decorative paint manufacturing units.", "65.8%", 2024, method="llm")
+    assert k.label == "part" and "decorative" in k.why["label"]                             # Asian Paints: some of its plants
+    page = ["In 2024, X consumed 3,204,015 MWh of energy across all its sites, 74% of which came from renewable sources."]
+    assert share(page, page[0], "74", 2024, method="prose").label == "total"
+    page = ["2018 2019 2020", "Renewable Energy Percentage of total energy Electricity Percent 5% 11% 71%"]
+    assert share(page, "Renewable Energy Percentage of total energy Electricity Percent | 5% 11% 71%", "71%", 2020).metric == "electricity_renewable_pct"        # Boston Scientific
+    page = ["2020 2019", "% Renewable electricity4 percent of total energy 100% 99%", "Goals 2025 Progress made so far Status", "Renewable energy share 14%"]
+    assert share(page, "% Renewable electricity4 percent of total energy | 100% 99%", "99%", 2019).metric == "electricity_renewable_pct"                       # Apple
+    assert share(page, "Renewable energy share | 14%", "14%", 2024).label == "total"        # a column of progress beside the goals
+
+
+def test_a_figure_that_the_printed_changes_contradict():
+    page = ["Indirect emissions – 2022 after Annual change Annual Change after Unit 2021 2022 2023 Category 2(2.1), Scope 2 recalculation (%) 2022 recalculation (%)", "Emissions from electricity",
+            "consumption (location based no tCO2e 16,169 12,824 20,463 18,545 44.61% -9.38%", "GO's)"]
+    k = see(page, "Scope 2 Emissions from electricity consumption (location based no 16,169 12,824 | tCO2e | 20,463 18,545 44.61% -9.38%", "20,463", 2023, "ghg_scope2_location", doc=2023, company="Eurobank")
+    assert k.year == "conflict" and "18,545" in k.why["year"]
+
+
+def test_one_category_named_two_lines_below():
+    page = ["Level of # Performance Indicator 2021 Value Units", "Assurance", "Scope 3 (indirect) GHG Emissions - Emissions 132 million tonnes", "Limited 6 arising from the end use of sold products CO2e", "(Category 11)"]
+    k = see(page, "Scope 3 (indirect) GHG Emissions - Emissions | million tonnes | 132", "132", 2021, "ghg_scope3", factor=1e6, company="CNRL")
+    assert k.label == "part" and "category 11" in k.why["label"]
