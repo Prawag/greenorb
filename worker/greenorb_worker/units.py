@@ -24,8 +24,8 @@ _SUPERSCRIPTS = str.maketrans("³⁴⁵⁶⁷⁸⁹", "3456789")
 
 
 def _powers(s: str) -> str:
-    s = re.sub(r"(?<![\d.,])10\s?\^?\s?([³⁴⁵⁶⁷⁸⁹])\s*(?:[x×]\s*)?", lambda m: _POWERS[m.group(1).translate(_SUPERSCRIPTS)], s)
-    s = re.sub(r"(?<![\d.,])10\s?\^\s?([3-9])\s*(?:[x×]\s*)?", lambda m: _POWERS[m.group(1)], s)
+    s = re.sub(r"(?:(?<!\w)[x×*]\s*)?(?<![\d.,])10\s?\^?\s?([³⁴⁵⁶⁷⁸⁹])\s*(?:[x×]\s*)?", lambda m: _POWERS[m.group(1).translate(_SUPERSCRIPTS)], s)
+    s = re.sub(r"(?:(?<!\w)[x×*]\s*)?(?<![\d.,])10\s?\^\s?([3-9])\s*(?:[x×]\s*)?", lambda m: _POWERS[m.group(1)], s)
     return re.sub(r"((?:^|[(\[])\s*)10\s?([34689])\s?(?=(?:m\s?[3³]|t\b|tco|t\s?co|gj|mwh|kwh|tonn|tons?\b|metric|cubic|kg))", lambda m: m.group(1) + _POWERS[m.group(2)], s, flags=re.I)
 
 
@@ -47,14 +47,17 @@ _TONNE = r"\s*-?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?\b|tons?\b|mt\b|t\b|tco2|�
 _TCO2 = r"(?:metric\s*)?(?:tonnes?|tons?|mt|teq|t)(?:\b|(?=[\s-]?co2))"
 # The scale after the unit: "tCO2e in thousands", "MTCO2e (000s)", "CO2e, thousands".
 _CO2_THEN = r"co2\w*\s*(?:,\s*|\(\s*|x\s*|in\s+)+(?:in\s+)?"
+# "TMTCO2e", "in TMT", "(KMT)": thousand metric tonnes. Bare "TMT" is also a kind of steel bar.
+_TMT = r"\b[tk]mt\s*-?\s*co2|\(\s*[tk]mt\s*\)|\bin\s+[tk]mt\b|^\s*[tk]mt\s*$|\bktpa\b"
+_LATIN_TONNE = r"\s+(?:de\s+|di\s+|d'\s*)?(?:toneladas?|tonnes?|tonnellate|tonnen|tco2|t\b)"
 _CUBIC = r"\s*-?\s*(?:of\s+)?(?:m3\b|cubic\s*met(?:re|er)s?|kl\b|立方米)"
 _GHG = [
     (_HUNDRED_M + _TONNE, 1e8, "hundred million tonnes"),
     (_TEN_K + _TONNE, 1e4, "ten thousand tonnes"),
-    (r"\b(?:billion|bn)\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b", 1e9, "billion tonnes"),
-    (rf"\b(?:millions?|mn|mio|mln|mil|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b|\bmmt\s*co2|\bmt\s*mn\b|\bmega\s*-?\s*tonn?e?s?\b|{_CO2_THEN}millions?\b", 1e6, "million tonnes"),
+    (r"\b(?:billion|bn)\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b|\bgt\s*-?\s*co2|\bgigatonn?es?\b", 1e9, "billion tonnes"),
+    (rf"\b(?:millions?|mn|mio|mln|mil|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b|\bmmtpa\b|\bmmt\s*co2|\btg\s*-?\s*co2|\bmnt(?:\b|\s*co2)|(?<![£$€₹\w])(?<![£$€₹]\s)m\s+t\s*-?\s*co2|\b(?:millones|millions|milh[õo]es|milioni|millionen){_LATIN_TONNE}|\bmt\s*mn\b|\bmega\s*-?\s*tonn?e?s?\b|{_CO2_THEN}millions?\b", 1e6, "million tonnes"),
     (r"(?:^|[^A-Za-z])Mt\s*(?:CO2|CO|of\s+CO2|e\b|\b)", 1e6, "Mt (megatonnes)"),  # case-sensitive below
-    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|\bkt\s*-?\s*co2|\bgg\b|"
+    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|\bkt\s*-?\s*co2|\bgg\b|\bgg\s*-?\s*co2|{_TMT}|(?<![\w.])k\s+t\s*-?\s*co2|\b(?:miles|milhares|milliers|migliaia){_LATIN_TONNE}|"
      rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}|\(\s*['`]?000s?\s*\)|\bin\s+thousands?\b|{_CO2_THEN}(?:thousands?\b|['`]?000s?\b)", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b|\bu\.?\s?s\.?\s+(?:short\s+)?tons?\b", 0.907185, "short tons"),
     (r"\bkg\s*co2|\bkilograms?\b|\bkgco2e?\b|\bco2\w*\s*\(?\s*kgs?\b|\bkgs?\s+(?:of\s+)?co2", 1e-3, "kilograms"),
@@ -94,7 +97,7 @@ _WASTE = [
     (_HUNDRED_M + _TONNE, 1e8, "hundred million tonnes"),
     (_TEN_K + _TONNE, 1e4, "ten thousand tonnes"),
     (rf"\b(?:millions?|mn|mio|mln|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b", 1e6, "million tonnes"),
-    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|"
+    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|{_TMT}|"
      rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b|\bu\.?\s?s\.?\s+(?:short\s+)?tons?\b", 0.907185, "short tons"),
     (r"\bkg\b|\bkilograms?\b", 1e-3, "kilograms"),
@@ -173,7 +176,8 @@ _SCALES = [
     (re.compile(r"\blakhs?\b|\blacs?\b", re.I), 1e5, "lakh"),
     (re.compile(r"\bin\s+billions?\b|\(\s*billions?\s*\)|\b(?:billion|bn)\s+(?=[a-z])", re.I), 1e9, "billion"),
     (re.compile(r"\bin\s+millions?\b|\(\s*(?:in\s+)?(?:millions?|mn)\s*\)|\b(?:millions?|mn)\s+(?:of\s+)?(?=[a-z])", re.I), 1e6, "million"),
-    (re.compile(r"(?<![A-Za-z])M\s?(?=(?:GJ|MWh|kWh|m3|m³)\b)"), 1e6, "million"),
+    (re.compile(r"(?<![A-Za-z])MM?\s?(?=(?:GJ|MWh|kWh|KWH|m3|m³|KL|kL)\b)"), 1e6, "million"),
+    (re.compile(r"(?<![\w.,])k\s+(?=(?:gj|mwh|m3|m³|kl)\b)|(?:^|[(\[]\s*|\bin\s+)1000\s*(?=(?:gj|tj|mj|mwh|kwh|kl|m3|m³|gigajoule|megawatt|kilowatt|cubic)s?\b)", re.I), 1e3, "thousand"),
     # Reports in Italian, French, Spanish, Portuguese and German print the scale in their own words.
     (re.compile(r"\bmilioni\b|\bmillones\b|\bmilh[õo]es\b|\bmillionen\b|\bmio\b\.?", re.I), 1e6, "million"),
     (re.compile(r"\bmigliaia\b|\bmilliers\b|\bmiles\s+de\b|\bmilhares\b|\btausend\b|\btsd\b\.?", re.I), 1e3, "thousand"),

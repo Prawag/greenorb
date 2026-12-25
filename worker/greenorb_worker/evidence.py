@@ -365,6 +365,10 @@ def total_beside(page_text: str, i: int, metric: str, label: str, raw: str) -> f
     for j, other, _, figures in rows:
         if j == i or len(figures) != len(mine) or not _SAYS_TOTAL.search(other) or _PER_UNIT.search(other) or _ONE_GAS.search(other) or contradiction(other, metric) is not None:
             continue
+        if len(other.split()) > 10 or re.search(r"(?:[+&]|\band)\W*$", other, re.I) or (metric in _OF_METRIC and scopes_in(other) != _OF_METRIC[metric]):
+            continue                       # a sentence; "Total Scope 1 +" that goes on below with "Scope 2"
+        if {m.lower() for m in _METHOD.findall(other)} != {m.lower() for m in _METHOD.findall(label)} and _METHOD.search(f"{other} {label}"):
+            continue                       # location-based and market-based: two ways to count
         if not all(a and b > 1.02 * a for a, b in zip(mine, figures)):
             continue
         ratio = figures[0] / mine[0]
@@ -593,8 +597,17 @@ def scaled_above(lines: list[str], i: int, family: str, own: UnitMatch) -> str |
 
 
 def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
-    """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ."""
-    found = {u.factor: u for line in lines if (u := stated_unit(line, family))}
+    """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ. The
+    unit of a ratio is not it: "GHG emissions intensity | (tons CO2 | equivalents/million $ sales" next to kilotons that
+    the page does not name."""
+    found: dict[float, UnitMatch] = {}
+    for j, line in enumerate(lines):
+        if not (u := stated_unit(line, family)):
+            continue
+        goes_on = " ".join(lines[j: j + 4]) if line.count("(") > line.count(")") else line
+        if _RATIO.search(goes_on) or (j and _RATIO.search(lines[j - 1]) and not _figures(lines[j - 1])):
+            continue
+        found[u.factor] = u
     return next(iter(found.values())) if len(found) == 1 else None
 
 
@@ -688,7 +701,7 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
             return " ".join(line.split())[:60]        # "Biogenic emissions 2025 2024 | Scope 1 (tCO2) 173 193"
         if family == "ghg" and _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
             return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
-        kinds = {k.lower().replace(" ", "").replace("-", "") for k in _ONE_WASTE.findall(line)}
+        kinds = {k.lower().replace(" ", "").replace("-", "") for k in _ONE_WASTE.findall(line)} if family == "waste" else set()
         if re.search(r"\bwaste\b", line, re.I) and len(kinds) == 1 and not _ONE_WASTE.search(own) and re.search(r"\btotal\b", own, re.I) and (line.upper() == line or _WASTE_KPI.match(line)):
             return " ".join(line.split())[:60]        # "NON-HAZARDOUS WASTE AT OWNED LOCATIONS | Total waste generated 9,577"
         return None
@@ -858,7 +871,7 @@ def note_of_part(lines: list[str], i: int, raw_printed: str, metric: str | None 
                 note = m.group(1)
                 if metric == "ghg_scope3" and (small := _SMALL_CATEGORIES.search(note)) and not _LARGE_CATEGORIES.search(note):
                     return " ".join(small.group(0).split())
-                if (hit := _NOTE_OF_PART.search(note) or _NOTE_OF_PLACE.search(note)) and not _NOT_ONLY.search(note) and not _WHAT_IS_IN.search(note):
+                if (hit := _NOTE_OF_PART.search(note) or _NOTE_OF_PLACE.search(note)) and not _NOT_ONLY.search(note) and not _WHAT_IS_IN.search(note) and (re.search(r"\bintensit", own, re.I) or not re.search(r"\bintensit", note, re.I)):
                     return " ".join(note[max(0, hit.start() - 40): hit.end() + 10].split())
     return None
 

@@ -378,6 +378,14 @@ def test_parts_beside_a_row_that_says_total():
     assert see(page, "– Calculated CO2 emissions7 (tons) – Scope 1 | 92,385 68,106", "92,385", 2016, company="Assa Abloy").label == "part"
 
 
+def test_the_unit_of_a_ratio_is_not_the_units_of_the_page():
+    """ABB's kilotons were read as tons, because the only unit on the page belonged to its intensity."""
+    page = ["2020 2019 2018 2017", "Total scope 1 and 2 GHG emissions 561 998 1002 1,026", "305-4 GHG emissions intensity", "(tons CO2", "Tons CO2 equivalents per", "million $ sales, scope 1+2 21 27 28 30"]
+    assert see(page, "Total scope 1 and 2 GHG emissions | 561 998 1002 1,026", "1,026", 2017, "ghg_scope12_total", company="ABB").unit == "none"
+    page[3:] = ["Emissions (tons CO2 equivalent)"]
+    assert see(["Emissions (tons CO2 equivalent)", *page[:2]], "Total scope 1 and 2 GHG emissions | 561 998 1002 1,026", "1,026", 2017, "ghg_scope12_total", company="ABB").unit != "none"
+
+
 def test_titles_that_name_a_part():
     page = ["Indicators Unit 2024 2023 2022", "Greenhouse Gas (GHG) Emissions from the Company (Bank Only)", "Direct GHG Emissions (Scope 1) ton CO2e 46,741 43,077 42,698"]
     assert see(page, "Direct GHG Emissions (Scope 1) | ton CO2e | 46,741 43,077 42,698", "46,741", 2024, company="Bank Mandiri").label == "part"
