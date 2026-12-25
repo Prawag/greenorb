@@ -56,7 +56,7 @@ _GHG = [
     (r"(?:^|[^A-Za-z])Mt\s*(?:CO2|CO|of\s+CO2|e\b|\b)", 1e6, "Mt (megatonnes)"),  # case-sensitive below
     (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|\bkt\s*-?\s*co2|\bgg\b|"
      rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}|\(\s*['`]?000s?\s*\)|\bin\s+thousands?\b|{_CO2_THEN}(?:thousands?\b|['`]?000s?\b)", 1e3, "thousand tonnes"),
-    (r"\bshort\s*tons?\b", 0.907185, "short tons"),
+    (r"\bshort\s*tons?\b|\bu\.?\s?s\.?\s+(?:short\s+)?tons?\b", 0.907185, "short tons"),
     (r"\bkg\s*co2|\bkilograms?\b|\bkgco2e?\b", 1e-3, "kilograms"),
     (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?(?:\b|(?=co2))|\btco2e?\b|\bt\s*-?\s*co2|\btonn?e?s?\s*-?\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b|\bteq\s*co2|\btco2", 1.0, "tonnes"),
 ]
@@ -96,7 +96,7 @@ _WASTE = [
     (rf"\b(?:millions?|mn|mio|mln|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b", 1e6, "million tonnes"),
     (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|"
      rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}", 1e3, "thousand tonnes"),
-    (r"\bshort\s*tons?\b", 0.907185, "short tons"),
+    (r"\bshort\s*tons?\b|\bu\.?\s?s\.?\s+(?:short\s+)?tons?\b", 0.907185, "short tons"),
     (r"\bkg\b|\bkilograms?\b", 1e-3, "kilograms"),
     (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?\b|\bmt\b|\bt\b", 1.0, "tonnes"),
 ]

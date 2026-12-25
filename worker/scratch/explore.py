@@ -18,7 +18,7 @@ t0 = time.time()
 ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
 n = collections.Counter()
 rules = collections.Counter()
-keep, lost, lines = [], [], []
+keep, lost, lines, special = [], [], [], {}
 cov = {"before": set(), "after": set()}
 for i in range(0, len(ids), 80):
     rows = db.audit_rows(conn, ids[i:i + 80])
@@ -45,6 +45,7 @@ for i in range(0, len(ids), 80):
                 c = checks.get(r["id"])
                 lines.append(f"R {'-' if c else 'OK'}|{SH.get(renamed.get(r['id'], r['metric']))}|{rs[0]['name'][:22]}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['method'][:6]}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][:90]}|{(c[0] + ': ' + c[1][:110]) if c else ''}")
             if r["id"] in renamed:
+                n["renamed " + r["metric"] + ">" + renamed[r["id"]]] += 1
                 r["metric"] = renamed[r["id"]]
         groups = collections.OrderedDict()
         for r in rs:
@@ -65,6 +66,8 @@ for i in range(0, len(ids), 80):
                     lines.append(f"U {r['id']} " + " ; ".join(b for b in bits if b))
             if now and (k := seen.get((r["id"], float(r["value"])))) and "text" in k.why:
                 lines.append(f"B {r['id']}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][-150:]}")
+            if now and (r["metric"].startswith("intensity") or r["metric"] in ("revenue", "employees_total")):
+                special.setdefault((r["metric"], rs[0]["name"][:24], r["report_id"], r["page"], (r["quote"] or "")[:75]), []).append(f"{str(r['fiscal_year'])[2:]}={r['raw_value']}→{float(r['value']):.5g}")
             if now:
                 keep.append(r["id"])
                 n["company-metric-years after", ] += 0
@@ -93,6 +96,8 @@ for k, v in sorted(n.items(), key=str):
 print("RULES", dict(rules), f"{time.time() - t0:.0f}s")
 for x in lines:
     print(x)
+for (m, c, rid, pg, q), v in sorted(special.items()):
+    print(f"I {m.replace('intensity_', 'i_')}|{c}|r{rid}:{pg}|{' '.join(v)}|{q}")
 for i in range(0, len(lost), 400):
     print("L", " ".join(map(str, lost[i:i + 400])))
 for i in range(0, len(keep), 400):

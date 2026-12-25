@@ -358,6 +358,22 @@ def year_fix(row: dict, look: "Look | None") -> int | None:
     return look.fiscal_year
 
 
+def shifted_reports(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
+    """{report id: how many years its reporting year is off}. "Current financial year" is the report's year, so when the
+    headings show that one such row belongs to the year after the one stored, every figure of that report that takes its
+    year from the report does."""
+    seen: dict[int, set[int]] = {}
+    for r in rows:
+        k = looks.get(r["id"])
+        if k is None or r.get("report_id") is None or not re.search(r"^(?:current|previous)\s+year$", str(r.get("period_label") or "").strip(), re.I):
+            continue
+        if k.year == "conflict" and k.counted and k.fiscal_year:
+            seen.setdefault(r["report_id"], set()).add(k.fiscal_year - int(r["fiscal_year"]))
+        elif k.year == "heading":
+            seen.setdefault(r["report_id"], set()).add(0)
+    return {rid: next(iter(d)) for rid, d in seen.items() if len(d) == 1 and abs(next(iter(d))) == 1}
+
+
 def scale_hold(row: dict) -> str | None:
     """Why a model-read figure is held for its scale: the unit names one, the stored value may lack it, and the
     printed number does not say which reading is right."""
@@ -580,7 +596,8 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
 
 def _looked_at(metric: str) -> bool:
     """The metrics whose figures must be proven by their page: company totals and renewable shares."""
-    return metric in SHARES or (_family(metric) in ("ghg", "energy", "water", "waste") and METRICS[metric].kind == "absolute")
+    return metric in SHARES or (metric in METRICS and METRICS[metric].kind == "intensity") or (
+        _family(metric) in ("ghg", "energy", "water", "waste") and METRICS[metric].kind == "absolute")
 
 
 def open_questions(look: "Look", settled: set[str]) -> list[str]:
@@ -954,10 +971,17 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         if k and k.metric and k.metric != r["metric"] and not r.get("verified"):
             r["metric"] = renamed[r["id"]] = k.metric
     years: dict[int, int] = {}
+    off = shifted_reports(rows, looks)
     for r in rows:
-        if (to := year_fix(r, looks.get(r["id"]))):
+        k = looks.get(r["id"])
+        to = year_fix(r, k)
+        if not to and r.get("report_id") in off and not r.get("verified") and (
+                METRICS[r["metric"]].kind == "denominator" or (k and k.year in ("relative", "report", "cover", "inferred") and re.search(r"current|previous|inferred|report", str(r.get("period_label") or ""), re.I))):
+            to = int(r["fiscal_year"]) + off[r["report_id"]]
+        if to:
             r["fiscal_year"] = years[r["id"]] = to
-            looks[r["id"]] = look_at(r)
+            if look_at:
+                looks[r["id"]] = look_at(r)
     fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
 
     def checked(pre: dict[int, tuple[str, str]] | None = None) -> tuple[list[dict], dict[int, tuple[str, str]]]:

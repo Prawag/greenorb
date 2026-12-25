@@ -265,7 +265,7 @@ _YEARISH = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 def _figures(line: str) -> int:
     """How many numbers a line prints that are not years, footnotes or part of a unit ("1,000 tonnes")."""
-    t = re.sub(r"(?<![\d,.])(?:1[,. ]?000|10[,.]?000|0?00s?)(?=\s*(?:metric|t\b|ton|tco|m3|cubic|kl|mwh|gj|kwh))", " ", line, flags=re.I)
+    t = re.sub(r"(?<![\d,.])(?:1[,. ]?000|10[,.]?000|0?00s?)(?=\s*(?:metric|t\b|ton|tco|mt|kt|co2|m3|cubic|kl|mwh|gj|kwh))", " ", line, flags=re.I)
     t = _YEARISH.sub(" ", t)
     return sum(1 for m in _NUM.finditer(t) if len(re.sub(r"\D", "", m.group(0))) >= 3 or re.search(r"\d[.,]\d", m.group(0)))
 
@@ -386,6 +386,22 @@ _SAYS_SCOPE3 = re.compile(r"scopes?\W{0,3}(?:3|iii\b|three)|\bindirect\b|範圍�
 _SINCE = re.compile(r"\b(?:since|founded|established|incorporated|until|before|by|from|copyright|©)\s+(?:in\s+)?(?:19|20)\d\d\b", re.I)
 
 
+_ALL_IN = re.compile(r"\b(?:all\s+)?(?:figures\s+|values\s+|data\s+)?in\s+(thousands?|millions?)\b(?!\s+(?:of\s+)?[a-z])|\(\s*(?:in\s+)?(thousands?|millions?)\s*\)", re.I)
+_MONEY = re.compile(r"[$€£₹¥]|\b(?:usd|eur|inr|dollars?|euros?|rupees?|revenue|sales|turnover|shares?|people|employees?|square\s+f|sq\.?\s*f)", re.I)
+
+
+def table_scale(lines: list[str], i: int, heading: int | None) -> tuple[float, str] | None:
+    """(1000, "thousands") when the table's own heading says that all of it is in thousands: "In thousands, except rate
+    data | 2017 2018 2019". Money and headcounts keep their own scale."""
+    if heading is None:
+        return None
+    for line in lines[max(0, heading - 2): heading + 1]:
+        if (m := _ALL_IN.search(line)) and not _MONEY.search(line):
+            word = (m.group(1) or m.group(2)).lower()
+            return (1e3, "thousands") if word.startswith("thousand") else (1e6, "millions")
+    return None
+
+
 # ── the look itself ────────────────────────────────────────────────────────────────────────────
 _CELLS = re.compile(r"\s+")
 
@@ -427,6 +443,8 @@ def _lost_scale(raw_unit: str | None, unit: UnitMatch, where: str, value: float,
     """The unit found is the one the value was worked out with, times a scale ("tonnes" read, "thousand tonnes" printed), or
     the row itself prints it and none was read. Another base unit in a caption (MWh above, GJ read) is a disagreement
     to settle, not a scale to apply; and a scale is never taken away: the first reading saw it somewhere."""
+    if abs(printed * unit.factor / value / 0.907185 - 1) < 0.002:
+        return True                            # US tons read as tonnes: 9% less
     if printed * unit.factor <= value:
         return False
     before = match_row_unit(str(raw_unit or ""), family)
@@ -471,12 +489,21 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     metric, quote, raw = row["metric"], row.get("quote") or "", str(row.get("raw_value") or "").strip()
     family = METRICS[metric].family if metric in METRICS else ""
     out = Look()
-    if (family not in ("ghg", "energy", "water", "waste") and metric not in SHARES) or not raw or row.get("value") is None:
+    kind = METRICS[metric].kind if metric in METRICS else ""
+    if (family not in ("ghg", "energy", "water", "waste") and metric not in SHARES and kind != "intensity") or not raw or row.get("value") is None:
         return out
     lines = page_text.split("\n")
     out.line = find_row(lines, quote, raw)
     table = row.get("method") in ("table", "table+llm") and " | " in quote
     parts = quote.split(" | ")
+    if kind == "intensity":               # its label and unit are read by their own strict rule (units.ratio_unit); its column is not
+        line_row = row_in_line(lines[out.line], raw) if out.line is not None else None
+        out.label, out.unit = "total", ROW
+        spot = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
+        if spot and spot.kind == "parts":
+            out.whole, out.why["whole"] = False, spot.why
+        _look_at_year(out, row, lines, page_text, raw, table, parts, line_row, doc_year)
+        return out
     if metric in SHARES:
         here = lines[out.line] if out.line is not None else ""
         line_row = next((x for r in dict.fromkeys((raw, raw.rstrip("% "), f"{raw.rstrip('% ')}%")) if (x := row_in_line(here, r))), None) if here else None
@@ -540,6 +567,16 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.whole = False
                 out.why["whole"] = why
 
+        alone = out.line is not None and len(_numbers(_row_cells(lines, out.line, raw, table, parts, line_row)[0])) == 1
+        if out.label == "total" and alone and re.fullmatch(r"\(?\d{1,2}\)?", raw) and match_row_unit(unit_cell if table else str(row.get("raw_unit") or ""), family) is None:
+            out.label = "extra"                # "all other indirect GHG emissions (Scope 3) | 18": the number of a note
+            out.why["label"] = "a lone number of one or two digits with no unit of its own, which may be a note's"
+        if metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
+            head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
+            near = " ".join([said, *lines[max(0, out.line - 5): out.line + 2], *(lines[max(0, head.line - 1): head.line + 2] if head and head.line is not None else [])]).lower()
+            if metric.rsplit("_", 1)[1] not in near and not re.search(r"standort|marktbasiert|localis|localiz|marché|mercado|ubicac|mercato", near):
+                out.metric = "ghg_scope2"      # a Scope 2 whose method is not printed
+
     # The unit: the row's own, else the nearest one stated above it.
     value = float(row["value"])
     style = style or page_style(page_text)
@@ -570,6 +607,13 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.value = round(next(iter(numbers)) * unit.factor, 4)
                 heading = next((u for u in range(out.line - 1, max(-1, out.line - 41), -1) if len(set(years_in(lines[u]))) >= 2), None) if out.line is not None else None
                 out.near = where == ROW or (where == CAPTION and (out.line - at <= 12 or (heading is not None and at >= heading - 3)))
+
+    if out.unit in (ROW, CAPTION, PAGE) and unit.label not in SCALED_LABELS and out.line is not None:
+        head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
+        if (scale := table_scale(lines, out.line, head.line if head else None)):
+            out.unit, out.near = CONFLICT, True
+            out.why["unit"] = f"the table is headed \"in {scale[1]}\""
+            out.value = round(value * scale[0], 4)
 
     _look_at_year(out, row, lines, page_text, raw, table, parts, line_row, doc_year)
     return out
@@ -626,7 +670,8 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     elif table and not guessed and not named_by_label:
         out.year = INFERRED
     elif table and not guessed and total is None:                # the table reader saw the heading over the column: is it there?
-        block = lines[max(0, (spot.line - 2) if spot and spot.line is not None else out.line - REACH): out.line + 1]
+        next_to = spot is not None and spot.kind == "other" and spot.line is None        # a heading with one year right above, and it is another year
+        block = [] if next_to else lines[max(0, (spot.line - 2) if spot and spot.line is not None else out.line - REACH): out.line + 1]
         if (spot and spot.kind in ("names", "parts")) or any(year in years_in(line) for line in block):
             out.year = HEADING
         else:

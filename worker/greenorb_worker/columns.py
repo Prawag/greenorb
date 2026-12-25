@@ -222,6 +222,16 @@ def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach:
     cells = join_percent(cells)
     if at >= len(cells):
         return Place("none")
+    if len(cells) <= 2:
+        # "KPI | Unit | 2023 | Restatement": a heading with one year, right above a row of one or two figures.
+        for line in lines[max(0, i - 3): i][::-1]:
+            only = set(years_in(line))
+            if len(only) > 1:
+                break
+            if len(only) == 1 and len(line.split()) <= 9 and re.search(r"\b(?:units?|kpi|metric|indicator|restate\w*|parameter)\b", line, re.I):
+                if only != {year}:
+                    return Place("other", None, None, f"the heading above it names {next(iter(only))} and not {year}")
+                break
     variants = _variants(cells, at)
     above = [(u, found) for u in range(i - 1, max(-1, i - 1 - reach), -1) if (found := runs(lines[u]))]
     if not above:
