@@ -332,6 +332,30 @@ for i in range(0, len(ids), 80):
                 lines.append(f"P {rid_}|{rs[0]['name'][:30]}|own {o.own}+{o.weak}/{len(full_)}|{'; '.join(f'{a} {b}' for a, b in named_.most_common(3))}|{edge}")
             if not o.own or (top and top[0][1] >= max(2, o.own)) or len(others_) >= 4:
                 lines.append(f"O {rid_}|{rs[0]['name'][:26]}|own {o.own}+{o.weak}/{len(full_)}|{len(others_)} others|{', '.join(f'{a[:22]} {b}' for a, b in top)}|{'moved' if rid_ in moves else ''}|{edge}")
+        parts_ = [o for o in rs if o["id"] in checks and checks[o["id"]][0] == "label"]
+        for r in rs:
+            if r["id"] in checks or r["metric"] not in SH:
+                continue
+            v_ = float(fixes[r["id"]][0] if r["id"] in fixes else r["value"])
+            for o in parts_:
+                if o["fiscal_year"] == r["fiscal_year"] and (o["report_id"], o["page"]) != (r["report_id"], r["page"]) and o["metric"].split("_")[:2] == r["metric"].split("_")[:2] and v_ and abs(float(o["value"]) - v_) <= 0.0005 * abs(v_) and len(str(r["raw_value"]).replace(",", "").replace(".", "").strip("0")) >= 3:
+                    n["a part elsewhere"] += 1
+                    lines.append(f"Q {rs[0]['name'][:18]}|{SH[r['metric']]}|{r['fiscal_year']}|{r['report_id']}:{r['page']}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][-50:]}|{o['report_id']}:{o['page']}|{(o['quote'] or '').split(' | ')[0][-50:]}|{checks[o['id']][1][:90]}")
+                    break
+        told_ = set()
+        for r in rs:
+            if r["id"] in checks or r["metric"] not in SH or " | " in (r["quote"] or "") and r["method"] in ("table", "table+llm"):
+                continue
+            t_ = " ".join((texts.get((r["report_id"], r["page"]), "") or "").split())
+            raw_ = str(r["raw_value"] or "").strip()
+            q_ = " ".join((r["quote"] or "").split())
+            i_ = t_.find(q_[:60]) if len(q_) > 30 else -1
+            j_ = t_.find(raw_, i_ if i_ >= 0 else 0)
+            if j_ < 0 or (r["metric"], r["report_id"], r["page"], raw_) in told_:
+                continue
+            told_.add((r["metric"], r["report_id"], r["page"], raw_))
+            n["read from sentences"] += 1
+            lines.append(f"S {rs[0]['name'][:16]}|{SH[r['metric']]}|{r['fiscal_year']}|{r['report_id']}:{r['page']}|{confirmed(r, rs, checks)}|{t_[max(0, j_ - 125): j_]}[[{raw_}]]{t_[j_ + len(raw_): j_ + len(raw_) + 45]}")
         groups = collections.OrderedDict()
         for r in rs:
             was, now = r["held_reason"] is None, r["id"] not in checks
