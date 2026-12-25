@@ -581,3 +581,17 @@ def test_the_method_without_the_word_based():
     page = ["t CO2e 2018 2019", "Total Scope 2 (t CO2e) - Market Based 3,870 3,912", "Total Scope 2 (t CO2e) electricity purchased - Market Based 3,664 3,701"]
     k = see(page, "Total Scope 2 (t CO2e) electricity purchased - Market Based | 3,664 3,701", "3,664", 2018, "ghg_scope2_market", company="BPER")
     assert k.label == "part"
+
+
+def test_a_measure_once_named_keeps_its_name():
+    """What the checks rename in one run they must not rename back in the next."""
+    cases = [(["2023 2022", "Scope 2 MBM GHG Emissions, tCO2e 2,624,600 2,484,000"], "Scope 2 MBM GHG Emissions, tCO2e | 2,624,600 2,484,000", "2,624,600", 2023, "market"),
+             (["2023 2022", "Scope 2 (location) — indirect, tCO2e 770,700 700,100"], "Scope 2 (location) — indirect, tCO2e | 770,700 700,100", "770,700", 2023, "location"),
+             (["2021 2020 2019", "GHG EMISSIONS (tCO2e) (MARKET-BASED)", "Group Scope 1: direct emissions 3,653 4,213 4,784", "Group Scope 2: electricity indirect emissions 101 114 64"],
+              "Group Scope 2: electricity indirect emissions | 101 114 64", "101", 2021, "market"),
+             (["2019 2020", "Scope 2 emissions (metric tons of CO2 equivalent, 197,717 179,818", "location based) Ultrasound (EU) landfill weight (kg) 938"],
+              "Scope 2 emissions (metric tons of CO2 equivalent, | 197,717 179,818", "197,717", 2019, "location")]
+    for page, quote, raw, year, method in cases:
+        assert see(page, quote, raw, year, "ghg_scope2", company="X").metric == f"ghg_scope2_{method}", quote
+        assert see(page, quote, raw, year, f"ghg_scope2_{method}", company="X").metric is None, quote
+        assert see(page, quote, raw, year, f"ghg_scope2_{'market' if method == 'location' else 'location'}", company="X").metric == f"ghg_scope2_{method}", quote

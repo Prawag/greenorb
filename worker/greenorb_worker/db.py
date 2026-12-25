@@ -980,12 +980,27 @@ def audit_company(conn: psycopg.Connection, company_id: int | list[int] | None =
         ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
     else:
         ids = company_id if isinstance(company_id, list) else [company_id]
+    again: list[int] = []
     for i in range(0, len(ids), batch):
-        _audit_batch(conn, ids[i:i + batch], out, apply)
+        again += _audit_batch(conn, ids[i:i + batch], out, apply)
+    # What was corrected (a figure's year or measure, the year a report covers, whose report it is) can settle another figure
+    # of the same company: those are looked at once more, so that the next run finds nothing left to change.
+    if apply and again:
+        second = {k: type(v)() for k, v in out.items()}
+        for i in range(0, len(again), batch):
+            _audit_batch(conn, again[i:i + batch], second, apply)
+        for k in ("new", "released", "renamed", "moved", "years"):
+            out[k] += second[k]
+        out["held"] += second["new"] - second["released"]
+        for k in ("changes", "fixes"):
+            out[k] += second[k]
+        for k in ("rule_of", "fixed", "newly"):
+            out[k].update(second[k])
     return out
 
 
-def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: bool) -> None:
+def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: bool) -> list[int]:
+    """One batch of companies; returns those of them in which something was corrected."""
     from .audit import VERSION, settle
     from .directory import aliases_of
     from .evidence import look
@@ -1000,6 +1015,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
         by_company.setdefault(r["company_id"], []).append(r)
     changes, fixed, named, moved, dated = [], [], [], [], []
     touched: set[int] = set()
+    corrected: list[int] = []
     for cid, rs in by_company.items():
         also = [*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])]
 
@@ -1016,6 +1032,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
         out["years"] += len(done.reports)
         if done.metrics or done.years or done.values or done.reports or any(r["report_id"] in misfiled and r["report_status"] == "processed" for r in rs):
             touched.add(cid)
+            corrected.append(cid)
         for r in rs:
             if r["id"] in fixes:
                 new, note = fixes[r["id"]]
@@ -1040,7 +1057,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
             touched.add(cid)
             out["changes"].append((cid, r["id"], want))
     if not apply:
-        return
+        return corrected
     with conn.transaction():
         # Only a worker that knows these rules may lift a hold: migration 022 refuses it to an older copy.
         conn.execute("SELECT set_config('esg.checks', %s, true)", (str(VERSION),))
@@ -1070,6 +1087,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
             conn.execute("""UPDATE esg.flags SET rules_version = %s WHERE company_id = ANY(%s) AND status = 'open' AND rules_version >= %s
                                AND code IN ('YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT')""", (RULES_VERSION - 1, sorted(touched), RULES_VERSION))
         conn.execute("UPDATE esg.companies SET audit_version = %s WHERE id = ANY(%s) AND audit_version <> %s", (VERSION, ids, VERSION))
+    return corrected
 
 
 def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:

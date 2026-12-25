@@ -1533,8 +1533,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
         if below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
-        elif metric == "ghg_scope2" and out.line is not None and (above := (method_word(label) if label.count("(") <= label.count(")") else None) or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):
-            out.metric = f"ghg_scope2_{above}"
+        elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None)
+                                                                           or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):
+            out.metric = f"ghg_scope2_{stated}" if metric != f"ghg_scope2_{stated}" else None
         elif metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
             near = " ".join([said, *lines[max(0, out.line - 5): out.line + 2], *(lines[max(0, head.line - 1): head.line + 2] if head and head.line is not None else [])]).lower()
             if metric.rsplit("_", 1)[1] not in near and not re.search(r"standort|marktbasiert|localis|localiz|marché|mercado|ubicac|mercato", near):
