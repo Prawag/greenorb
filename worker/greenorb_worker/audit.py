@@ -47,6 +47,7 @@ import re
 from dataclasses import dataclass
 from statistics import median
 
+from .evidence import Look
 from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric, not_a_figure, reads_as_sentence
 from .numbers import parse_number
 from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
@@ -453,6 +454,117 @@ def scale_step_holds(points: list[Point]) -> dict[int, str]:
     return out
 
 
+# ── what is not proven is not shown ────────────────────────────────────────────────────────────
+_WAITING = "Not shown until it is confirmed: "
+
+
+def _near(a: float, b: float, tolerance: float = 0.005) -> bool:
+    return abs(a - b) <= tolerance * max(abs(a), abs(b))
+
+
+def _kind(metric: str) -> str:
+    return "scope2" if metric.startswith("ghg_scope2") else metric
+
+
+def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[str]]:
+    """{figure id: which of "label", "unit" and "year" other readings settle} for one company.
+
+    A figure's own page can leave a question open: a label shared with the next column, no unit in sight, a year taken
+    from the report. Then something else must answer it:
+
+      another reading   the same metric and year, read from another page or report that proves all three, is the same number
+      its row           another year of the same row is confirmed that way, so the row is the total and in this unit
+      the sum           Scope 1 + Scope 2 = the total printed in the same report, so all three are what they are called
+      the energy        Scope 1 + 2 per MWh of the energy used is what fuel and grids emit, so no scale was lost
+    """
+    out: dict[int, set[str]] = {r["id"]: set() for r in rows}
+    good = {r["id"] for r in rows if r["id"] in looks and looks[r["id"]].proven}
+    for _ in range(2):
+        proven: dict[tuple[str, int], list[dict]] = {}
+        for r in rows:
+            if r["id"] in good:
+                proven.setdefault((_kind(r["metric"]), r["fiscal_year"]), []).append(r)
+        place = lambda r: (r.get("report_id"), r.get("page"))  # noqa: E731
+        twin = {r["id"]: any(place(o) != place(r) and _near(o["value"], r["value"]) and (o["metric"] == r["metric"] or r["metric"] == "ghg_scope2" or o["metric"] == "ghg_scope2")
+                             for o in proven.get((_kind(r["metric"]), r["fiscal_year"]), [])) for r in rows}
+        in_row: dict[tuple, list[dict]] = {}
+        for r in rows:
+            in_row.setdefault((*place(r), r["metric"], r.get("quote")), []).append(r)
+        for r in rows:
+            if twin[r["id"]]:
+                out[r["id"]] |= {"label", "unit", "year"}
+            elif any(twin[o["id"]] for o in in_row[(*place(r), r["metric"], r.get("quote"))] if o is not r):
+                out[r["id"]] |= {"label", "unit"}
+        # Scope 1 + Scope 2 = the total, within one report.
+        by_year: dict[tuple, dict[str, list[dict]]] = {}
+        for r in rows:
+            if r["metric"].startswith("ghg_scope") and r["metric"] != "ghg_scope3":
+                by_year.setdefault((r.get("report_id"), r["fiscal_year"]), {}).setdefault(_kind(r["metric"]), []).append(r)
+        for group in by_year.values():
+            for t in group.get("ghg_scope12_total", []):
+                for a in group.get("ghg_scope1", []):
+                    for b in group.get("scope2", []):
+                        if min(a["value"], b["value"]) < 0.005 * t["value"] or t["value"] < 10 or not _near(a["value"] + b["value"], t["value"]):
+                            continue
+                        three = [looks.get(x["id"]) for x in (t, a, b)]
+                        settled = {"label"}
+                        if any(k and k.unit in ("row", "caption", "page") for k in three):
+                            settled.add("unit")
+                        if any(k and k.year in ("heading", "nearby") for k in three):
+                            settled.add("year")
+                        for x in (t, a, b):
+                            out[x["id"]] |= settled
+        good |= {r["id"] for r in rows if r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]])}
+    energy = {}
+    for r in rows:
+        if r["metric"] == "energy_total" and r["id"] in good and r["value"] > 0:
+            energy.setdefault(r["fiscal_year"], r["value"])
+    if energy:
+        for r in rows:
+            e = energy.get(r["fiscal_year"])
+            if e and r["metric"] in ("ghg_scope1", "ghg_scope2", "ghg_scope2_location", "ghg_scope12_total") and 0.02 <= r["value"] / e <= GRID_MAX:
+                out[r["id"]].add("unit")
+    return out
+
+
+def open_questions(look: "Look", settled: set[str]) -> list[str]:
+    """Which of the three questions neither the page nor another reading has answered."""
+    left = []
+    if look.label == "part" or (look.label != "total" and "label" not in settled):
+        left.append("label")
+    if look.unit not in ("row", "caption", "page") and "unit" not in settled:
+        left.append("unit")
+    if look.year not in ("heading", "nearby", "relative") and "year" not in settled:
+        left.append("year")
+    return left
+
+
+def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tuple[str, str]]:
+    """{figure id: (rule, reason)} for figures whose page leaves a question open that nothing else answers."""
+    settled = confirmations(rows, looks)
+    out: dict[int, tuple[str, str]] = {}
+    for r in rows:
+        look = looks.get(r["id"])
+        if look is None or r.get("verified") or _family(r["metric"]) not in ("ghg", "energy", "water", "waste") or METRICS[r["metric"]].kind != "absolute":
+            continue
+        left = open_questions(look, settled[r["id"]])
+        if not left:
+            continue
+        if look.label == "part":
+            out[r["id"]] = ("label", f"The row's label says it is {look.why.get('label', 'part of the total')}, not the company's total.")
+            continue
+        say = []
+        if "label" in left:
+            say.append(f"the row's label has words that do not fit a company total ({', '.join(look.left[:5])})" if look.left else "the row's label could not be read with certainty")
+        if "unit" in left:
+            say.append(look.why["unit"] + ", and the stored value does not follow from it" if look.unit == "conflict" else
+                       "only another row of the table prints a unit" if look.unit == "sibling" else "no unit is printed near it")
+        if "year" in left:
+            say.append(look.why.get("year") or "the year is not printed over it")
+        out[r["id"]] = ("unproven", _WAITING + "; ".join(say) + ".")
+    return out
+
+
 def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | None:
     """A correction that makes a bank or software firm emit more than a third of its sector's ceiling is not made: the
     unit printed in the report is likelier wrong (Bank of Beijing: "177.6", counted in "10,000 tons", is 1.8 Mt)."""
@@ -485,10 +597,16 @@ def parent_reports(rows: list[dict], country: str | None) -> set:
 
 
 def company_checks(rows: list[dict], sector: str | None = None, name: str | None = None,
-                   pre: dict[int, tuple[str, str]] | None = None, country: str | None = None) -> dict[int, tuple[str, str]]:
+                   pre: dict[int, tuple[str, str]] | None = None, country: str | None = None, looks: dict[int, Look] | None = None,
+                   misfiled: dict[int, str] | None = None) -> dict[int, tuple[str, str]]:
     """{figure id: (rule, reason)} for one company's public figures. Each row is a dict with id, metric, fiscal_year,
     value, verified and rank; the checks that read the source also use raw_value, raw_unit, quote, method,
-    period_label, confidence and report_id when they are there."""
+    period_label, confidence and report_id when they are there. `looks` is the second look at each figure on its page's
+    text (evidence.py): with it, a figure is shown only when its page proves it or another reading confirms it.
+    `misfiled` names the reports that are another company's (owner.py).
+
+    The checks run again until none finds anything new: a figure that is held gives its place to the next reading of
+    that year, which has to pass the same checks."""
     rows = [r for r in rows if r["value"] is not None]
     for r in rows:
         r["value"] = float(r["value"])
@@ -501,6 +619,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     if name and _NOT_A_COMPANY.match(name):
         for r in live():
             hold(r["id"], "company", f"Filed under \"{name[:40]}\", which is a file name, not a company.")
+    for r in live():
+        if (why := (misfiled or {}).get(r.get("report_id"))):
+            hold(r["id"], "owner", why)
     foreign = parent_reports(rows, country)
     for r in live():
         if r.get("report_id") in foreign:
@@ -514,23 +635,6 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         return [Point(r["id"], r["fiscal_year"], r["value"], bool(r.get("verified")), tuple(r.get("rank") or ()))
                 for r in rows if r["metric"] == metric and r["id"] not in found]
 
-    for metric in OFFICE_CEILING:
-        for pid, why in sector_holds(points(metric), metric, sector).items():
-            hold(pid, "sector", why)
-    for metric in SAME_NUMBER:
-        for pid, why in unscaled_beside_stated([r for r in live() if r["metric"] == metric]).items():
-            hold(pid, "scale", why)
-    for metric, mode in {**SERIES_METRICS, "ghg_scope3": "both"}.items():
-        # A figure already ruled out must not set the level the other years are judged against.
-        for pid, why in series_holds(points(metric), mode, SCOPE3_FACTOR if metric == "ghg_scope3" else FACTOR).items():
-            hold(pid, "series", why)
-        if mode == "high":
-            for pid, why in scale_step_holds(points(metric)).items():
-                hold(pid, "scale_step", why)
-    for metric in SAME_NUMBER:
-        for pid, why in repeat_holds([r for r in live() if r["metric"] == metric]).items():
-            hold(pid, "repeat", why)
-
     def best(metric: str) -> dict[int, dict]:
         out: dict[int, dict] = {}
         for r in rows:
@@ -540,63 +644,87 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                     out[y] = r
         return out
 
-    # The same number under two metrics in one year: at most one of them is that number.
-    shown = {m: best(m) for m in SAME_NUMBER}
-    for year in sorted({y for b in shown.values() for y in b}):
-        byv: dict[float, list[dict]] = {}
-        for m in SAME_NUMBER:
-            r = shown[m].get(year)
-            if r and r["value"] >= 100 and _sig(r["value"]) >= 3:
-                byv.setdefault(round(r["value"], 4), []).append(r)
-        for value, rs in byv.items():
-            kinds = {"scope2" if r["metric"].startswith("ghg_scope2") else "water" if r["metric"].startswith("water") else r["metric"] for r in rs}
-            if len(kinds) < 2:
-                continue        # location- and market-based Scope 2, or water withdrawn and consumed, can be equal
-            total = next((r for r in rs if r["metric"] == "ghg_scope12_total"), None)
-            if total and len(kinds) == 2:
-                part = next(k for k in kinds if k != "ghg_scope12_total")
-                other = shown["ghg_scope1"].get(year) if part == "scope2" else next(
-                    (shown[k][year] for k in SCOPE2 if year in shown[k]), None)
-                if part in ("ghg_scope1", "scope2"):
-                    if other and other["value"] > 0.02 * value:
-                        hold(total["id"], "same_year", f"Equal to this year's {'Scope 1' if part == 'ghg_scope1' else 'Scope 2'} alone, "
-                                                       "though the other scope is not nil.")
-                    continue
-            for r in rs:
-                labels = ", ".join(sorted(METRICS[x["metric"]].label for x in rs if x is not r))
-                hold(r["id"], "same_year", f"The same number ({value:,.0f}) is also kept as {labels} for {year}.")
+    for _ in range(8):
+        before = len(found)
+        if looks:
+            for pid, hit in unproven_holds(live(), looks).items():
+                hold(pid, *hit)
+        for metric in OFFICE_CEILING:
+            for pid, why in sector_holds(points(metric), metric, sector).items():
+                hold(pid, "sector", why)
+        for metric in SAME_NUMBER:
+            for pid, why in unscaled_beside_stated([r for r in live() if r["metric"] == metric]).items():
+                hold(pid, "scale", why)
+        for metric, mode in {**SERIES_METRICS, "ghg_scope3": "both"}.items():
+            # A figure already ruled out must not set the level the other years are judged against.
+            for pid, why in series_holds(points(metric), mode, SCOPE3_FACTOR if metric == "ghg_scope3" else FACTOR).items():
+                hold(pid, "series", why)
+            if mode == "high":
+                for pid, why in scale_step_holds(points(metric)).items():
+                    hold(pid, "scale_step", why)
+        for metric in SAME_NUMBER:
+            for pid, why in repeat_holds([r for r in live() if r["metric"] == metric]).items():
+                hold(pid, "repeat", why)
 
-    # Scope 2 against all the energy used.
-    energy_rows = [r for r in live() if r["metric"] == "energy_total" and r["value"] > 0]
-    too_small: list[float] = []
-    for e in energy_rows:
-        year = e["fiscal_year"]
-        s2 = [b[year] for b in (best(k) for k in SCOPE2) if year in b]
-        failing = [s for s in s2 if s["value"] / e["value"] > GRID_MAX]
-        if not failing:
-            continue
-        s1 = best("ghg_scope1").get(year)
-        rate = max(s["value"] for s in failing) / e["value"]
-        if len(failing) < len(s2):
-            for s in failing:
-                hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}; another Scope 2 reading for the year fits it.")
-        elif (s1 and s1["value"] / e["value"] > SCOPE1_PER_MWH_MAX) or e["value"] < SERIES_FLOOR:
-            hold(e["id"], "energy", f"Too small for this year's emissions: Scope 2 alone would be {rate:,.1f} t per MWh, more than any grid.")
-            too_small.append(e["value"])
-        else:
-            hold(e["id"], "energy", f"Scope 2 for {year} would be {rate:,.1f} t per MWh of this, more than any grid: one of the two is wrong.")
-            for s in failing:
-                hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}, more than any grid: one of the two is wrong.")
-    for e in energy_rows:
-        if e["id"] not in found and any(e["value"] / v < FACTOR and v / e["value"] < FACTOR for v in too_small):
-            hold(e["id"], "energy", "At the same level as a year of this company's energy that is too small for its emissions.")
+        # The same number under two metrics in one year: at most one of them is that number.
+        shown = {m: best(m) for m in SAME_NUMBER}
+        for year in sorted({y for b in shown.values() for y in b}):
+            byv: dict[float, list[dict]] = {}
+            for m in SAME_NUMBER:
+                r = shown[m].get(year)
+                if r and r["value"] >= 100 and _sig(r["value"]) >= 3:
+                    byv.setdefault(round(r["value"], 4), []).append(r)
+            for value, rs in byv.items():
+                kinds = {"scope2" if r["metric"].startswith("ghg_scope2") else "water" if r["metric"].startswith("water") else r["metric"] for r in rs}
+                if len(kinds) < 2:
+                    continue        # location- and market-based Scope 2, or water withdrawn and consumed, can be equal
+                total = next((r for r in rs if r["metric"] == "ghg_scope12_total"), None)
+                if total and len(kinds) == 2:
+                    part = next(k for k in kinds if k != "ghg_scope12_total")
+                    other = shown["ghg_scope1"].get(year) if part == "scope2" else next(
+                        (shown[k][year] for k in SCOPE2 if year in shown[k]), None)
+                    if part in ("ghg_scope1", "scope2"):
+                        if other and other["value"] > 0.02 * value:
+                            hold(total["id"], "same_year", f"Equal to this year's {'Scope 1' if part == 'ghg_scope1' else 'Scope 2'} alone, "
+                                                           "though the other scope is not nil.")
+                        continue
+                for r in rs:
+                    labels = ", ".join(sorted(METRICS[x["metric"]].label for x in rs if x is not r))
+                    hold(r["id"], "same_year", f"The same number ({value:,.0f}) is also kept as {labels} for {year}.")
 
-    scope2: dict[int, list[float]] = {}
-    for key in SCOPE2:
-        for y, r in best(key).items():
-            scope2.setdefault(y, []).append(r["value"])
-    for pid, why in total_holds(points("ghg_scope12_total"), {y: r["value"] for y, r in best("ghg_scope1").items()}, scope2).items():
-        hold(pid, "total_vs_parts", why)
+        # Scope 2 against all the energy used.
+        energy_rows = [r for r in live() if r["metric"] == "energy_total" and r["value"] > 0]
+        too_small: list[float] = []
+        for e in energy_rows:
+            year = e["fiscal_year"]
+            s2 = [b[year] for b in (best(k) for k in SCOPE2) if year in b]
+            failing = [s for s in s2 if s["value"] / e["value"] > GRID_MAX]
+            if not failing:
+                continue
+            s1 = best("ghg_scope1").get(year)
+            rate = max(s["value"] for s in failing) / e["value"]
+            if len(failing) < len(s2):
+                for s in failing:
+                    hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}; another Scope 2 reading for the year fits it.")
+            elif (s1 and s1["value"] / e["value"] > SCOPE1_PER_MWH_MAX) or e["value"] < SERIES_FLOOR:
+                hold(e["id"], "energy", f"Too small for this year's emissions: Scope 2 alone would be {rate:,.1f} t per MWh, more than any grid.")
+                too_small.append(e["value"])
+            else:
+                hold(e["id"], "energy", f"Scope 2 for {year} would be {rate:,.1f} t per MWh of this, more than any grid: one of the two is wrong.")
+                for s in failing:
+                    hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}, more than any grid: one of the two is wrong.")
+        for e in energy_rows:
+            if e["id"] not in found and any(e["value"] / v < FACTOR and v / e["value"] < FACTOR for v in too_small):
+                hold(e["id"], "energy", "At the same level as a year of this company's energy that is too small for its emissions.")
+
+        scope2: dict[int, list[float]] = {}
+        for key in SCOPE2:
+            for y, r in best(key).items():
+                scope2.setdefault(y, []).append(r["value"])
+        for pid, why in total_holds(points("ghg_scope12_total"), {y: r["value"] for y, r in best("ghg_scope1").items()}, scope2).items():
+            hold(pid, "total_vs_parts", why)
+        if len(found) == before:
+            break
     return found
 
 

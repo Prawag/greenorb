@@ -23,7 +23,7 @@ from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, scale_l
 
 VERSION = 1          # raise when the questions change: stored answers are then asked again
 
-ROW, CAPTION, SIBLING, NONE, CONFLICT = "row", "caption", "sibling", "none", "conflict"
+ROW, CAPTION, SIBLING, PAGE, NONE, CONFLICT = "row", "caption", "sibling", "page", "none", "conflict"
 HEADING, NEARBY, RELATIVE, INFERRED = "heading", "nearby", "relative", "inferred"
 
 
@@ -32,16 +32,17 @@ class Look:
     line: int | None = None                 # the row's line in the page text; None when it cannot be found
     label: str = "unknown"                  # total | extra (words left over) | part (says it is something else)
     left: list[str] = field(default_factory=list)
-    unit: str = NONE                        # row | caption | sibling | none | conflict
+    unit: str = NONE                        # row | caption | sibling | page | none | conflict
     year: str = NONE                        # heading | nearby | relative | inferred | none | conflict
     value: float | None = None              # what the value would be with the printed unit, when that differs
+    near: bool = False                      # that unit stands in the row, or in the heading block right above it
     fiscal_year: int | None = None          # the year printed over the column, when that differs
     why: dict[str, str] = field(default_factory=dict)
 
     @property
     def proven(self) -> bool:
         """The label is the total, and both the unit and the year are printed where they belong."""
-        return self.label == "total" and self.unit in (ROW, CAPTION) and self.year in (HEADING, NEARBY, RELATIVE)
+        return self.label == "total" and self.unit in (ROW, CAPTION, PAGE) and self.year in (HEADING, NEARBY, RELATIVE)
 
     def note(self) -> str:
         """Short form kept with the figure: "label total; unit caption; year heading"."""
@@ -123,9 +124,17 @@ def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[
     return sibling
 
 
+def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
+    """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ."""
+    found = {u.factor: u for line in lines if (u := stated_unit(line, family))}
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
 # ── years ──────────────────────────────────────────────────────────────────────────────────────
 _EXTRA_COLUMN = re.compile(r"%\s*(?:change|chg|var\w*)|(?:%|percent\w*)?\s*(?:change|variance|variation|difference|trend|evolution|growth|yoy|y-o-y|cagr)\b(?:\s*\(?%\)?)?|\btargets?\b|\bgoals?\b|\bstatus\b|Δ", re.I)
 _PLAIN = re.compile(r"(?<![\d.,/\-–])((?:19[89]|20[0-4])\d)(?![\d,]|\.\d|\s*[-–/]\s*\d{2,4}\b)")
+# "2030 target", "target 2030", "by 2030": one column, and not a year reported on.
+_AIM = re.compile(r"(?:\b(?:by|targets?|goals?|ambition)\s*(?:for\s+|by\s+|:\s*)?(?:20[2-5]\d)\b|\b20[2-5]\d\s*(?:targets?|goals?|ambitions?)\b)", re.I)
 
 
 def heading_columns(line: str) -> list[int | None]:
@@ -136,6 +145,9 @@ def heading_columns(line: str) -> list[int | None]:
     def free(a: int, b: int) -> bool:
         return all(b <= x or a >= y for x, y in taken)
 
+    for m in _AIM.finditer(line):
+        found.append((m.start(), None))
+        taken.append(m.span())
     for m in re.finditer(r"(?:\b[FCP]\.?Y\.?\s*'?\s*)?(?<![\d.,])(?:(?:19|20)\d{2}|\d{2})\s*[-–/]\s*'?(?:(?:19|20)\d{2}|\d{2})(?![\d.,]\d|\d)|\b[FC]\.?Y\.?\s*'?\s*(?:(?:19|20)\d{2}|\d{2})(?![\d.,]*\d)", line, re.I):
         p = find_periods(m.group(0))
         if p and free(*m.span()):
@@ -243,8 +255,11 @@ def look(row: dict, page_text: str, *, company: str | None = None, doc_year: int
             own = _with_scale(text, u)
             break
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
-    if own is None and out.line is not None and (above := unit_above(lines, out.line, family)):
-        where, unit, at = above
+    if own is None and out.line is not None:
+        if (above := unit_above(lines, out.line, family)):
+            where, unit, at = above
+        elif (u := unit_of_page(lines, family)):
+            where, unit = PAGE, u
     if unit is not None and numbers:
         fits = lambda f: any(abs(value - n * f) <= 0.011 * n * f for n in numbers)  # noqa: E731
         # "Mt" is megatonnes in some reports and metric tonnes in others; either reading of it is accepted here.
@@ -252,9 +267,11 @@ def look(row: dict, page_text: str, *, company: str | None = None, doc_year: int
             out.unit = where
         else:
             out.unit = CONFLICT
-            out.why["unit"] = f"{'its own unit' if where == ROW else 'the unit printed above it'} is \"{unit.label}\""
-            if len(numbers) == 1 and where in (ROW, CAPTION) and unit.label != "Mt (megatonnes)":
+            out.why["unit"] = f"{'its own unit' if where == ROW else 'the only unit on the page' if where == PAGE else 'the unit printed above it'} is \"{unit.label}\""
+            if len(numbers) == 1 and where in (ROW, CAPTION, PAGE) and unit.label != "Mt (megatonnes)":
                 out.value = round(next(iter(numbers)) * unit.factor, 4)
+                heading = next((u for u in range(out.line - 1, max(-1, out.line - 41), -1) if len({y for y in heading_columns(lines[u]) if y}) >= 2), None) if out.line is not None else None
+                out.near = where == ROW or (where == CAPTION and (out.line - at <= 12 or (heading is not None and at >= heading - 3)))
 
     # The year: the heading over this column, counted.
     label_of_year = str(row.get("period_label") or "")
