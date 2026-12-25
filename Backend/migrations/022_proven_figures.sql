@@ -9,7 +9,7 @@
 -- From here on:
 --   reports.status 'misfiled'   the report belongs to somebody else. Nothing read from it is public, and it is not
 --                               counted among the company's reports. Set by the worker (owner.py and the reviewed
---                               list worker/seeds/wrong_company.csv); undone by setting it back to 'processed'.
+--                               list data/report_owners.csv); a reviewer can overrule it on the report's page.
 --   reports.owner               what the report's own pages say about whose it is (null: not looked at yet).
 --   companies.audit_version     the version of the worker's checks this company's figures last went through. The
 --                               scheduled run used to read every figure of every company from the database every

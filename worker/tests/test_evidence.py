@@ -318,6 +318,39 @@ def test_a_label_and_its_heading_in_two_scales():
     assert see(page, "Total Energy Consumption (in GJ) | 98,765.1 77,808.92 59,969.4", "77,808.92", 2020, "energy_total", factor=0.277777778, company="Firstsource Solutions").unit == "row"
 
 
+def test_the_title_above_a_block_wins_over_the_next_title():
+    """3i Group: the total of the location-based block stands right above the title of the market-based one."""
+    page = ["FY2023 FY20222 % Change", "GHG Emissions Scope 1", "UK 105.6 102.6 2.9%", "Rest of the world 34.4 27.2 26.5%", "Total 140.0 129.8 7.9%", "Scope 2 (location-based)1", "UK 86.6 93.8 -7.7%",
+            "Rest of the world 72.4 67.0 8.1%", "Total 159.0 160.8 -1.1%", "Scope 2 (market-based)1", "UK – – –", "Rest of the world 41.6 48.3 -13.9%", "Total 41.6 48.3 -13.9%"]
+    quote = "…140.0 129.8 7.9% Scope 2 (location-based)1 UK 86.6 93.8 -7.7% Rest of the world 72.4 67.0 8.1% Total 159.0"
+    k = see(page, quote, "159.0", 2023, "ghg_scope2_location", method="text", company="3i Group")
+    assert k.metric is None and k.label == "total"
+    # Where the method does stand under its figures, it still counts.
+    page = ["Absolute indirect GHG emissions 815,627 806,232", "(Scope 2 - Location Based)"]
+    assert see(page, "Absolute indirect GHG emissions | 815,627 806,232", "815,627", 2023, "ghg_scope2").metric == "ghg_scope2_location"
+
+
+def test_a_note_that_belongs_to_the_label():
+    page = ["Established Emaar Energy Management process Units delivered in 2022 Waste segregation rate* 34%", "Total energy consumed* 650.42 GWh Co-products and Leisure Total water consumption* 3,035,938 kL",
+            "*All figures mentioned are for UAE #DXB interact ^Attributable to Owners"]
+    see_it = lambda p: see(p, "Total energy consumed* 650.42 GWh", "650.42", 2022, "energy_total", factor=1000.0, method="text", company="Emaar Properties").label  # noqa: E731
+    assert see_it(page) == "part"
+    assert see_it([*page[:2], "* The figure mentioned is for our operations in Egypt and India"]) == "total"
+    assert see_it([*page[:2], "*Restated for 2021", "^ The figure mentioned is for UAE only"]) == "total"
+    page = ["Total energy consumption^: 896.92 GWh Commercial Leasing, and Renewable energy consumption^: 17.90 GWh", "* The figure mentioned is on a consolidated basis ^ The figure mentioned is for UAE only district cooling^: 101,690 MTCO2"]
+    assert see(page, "Total energy consumption^: 896.92 GWh", "896.92", 2023, "energy_total", factor=1000.0, method="text", company="Emaar Properties").label == "part"
+
+
+def test_carbon_dioxide_beside_scopes_in_all_gases():
+    page = ["Climate and resources 2022 2021", "Direct Scope 1 CO2 emissions, million tonnes 41.2 51.0", "Indirect location-based Scope 2 GHG emissions, million CO2-eq tonnes 0.7 0.6", "Scope 3 GHG emissions, million CO2-eq tonnes 89.5 106.3"]
+    k = see(page, "Direct Scope 1 CO2 emissions, million tonnes | 41.2 51.0", "41.2", 2022, factor=1e6, company="Fortum")
+    assert k.label == "part" and "carbon dioxide only" in k.why["label"]
+    page = ["Climate 2022 2021", "Scope 1 CO2 emissions, million tonnes 41.2 51.0", "Scope 2 CO2 emissions, million tonnes 0.7 0.6", "Scope 3 CO2 emissions, million tonnes 89.5 106.3"]
+    assert see(page, "Scope 1 CO2 emissions, million tonnes | 41.2 51.0", "41.2", 2022, factor=1e6, company="Fortum").label == "total"      # a report that says CO2 throughout
+    page = ["Climate 2022 2021", "Scope 1 emissions, tCO2e 41.2 51.0", "Scope 2 GHG emissions, tCO2e 0.7 0.6", "Scope 3 GHG emissions, tCO2e 89.5 106.3"]
+    assert see(page, "Scope 1 emissions, tCO2e | 41.2 51.0", "41.2", 2022, company="Fortum").label == "total"
+
+
 def test_a_table_whose_columns_are_ratios():
     """AB Sagax prints its energy use once in MWh and once per square metre, under the same labels."""
     page = ["e.g. direct to manager or Board – – – Total energy consumption 229,652 215,337 121,018", "Number of measures taken – – –", "2022 2021 2020", "kWh per sqm kWh per sqm kWh per sqm", "GRI 401-1 NEW EMPLOYEE HIRES AND EMPLOYEE TURNOVER",
@@ -325,6 +358,8 @@ def test_a_table_whose_columns_are_ratios():
     assert see(page, "Total energy consumption | 157 178 *", "157", 2022, "energy_total", company="AB Sagax").label == "part"
     page = ["2022 2021 2020", "MWh per year MWh per year MWh per year", "Total energy consumption 157 178 164"]
     assert see(page, "Total energy consumption | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
+    page = ["2023 2022", "GHG intensity (metric", "tons/employee) 0.61 0.64", "Total Scope 3 GHG emissions (metric tons CO2e) 9,123,456 8,765,432"]
+    assert see([page[0], page[1], "tons/employee)", page[3]], "Total Scope 3 GHG emissions (metric tons CO2e) | 9,123,456 8,765,432", "8,765,432", 2022, "ghg_scope3", company="Aptiv").label == "total"
     page = ["2022 2021 2020", "Scope 1 and 2 emissions 4.1 4.4 4.9", "per employee", "Emissions per employee", "Total energy consumption (MWh) 157 178 164"]
     assert see(page, "Total energy consumption (MWh) | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
     page = ["kWh per sqm", "2022 2021 2020", "Energy consumption (MWh)", "Electricity 90 104 110", "Total energy consumption 157 178 164"]

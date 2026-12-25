@@ -268,8 +268,8 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
 
 _PER_UNIT = re.compile(r"\bper\b|/\s*[a-z$€£₹]|\bintensit|\bnormali[sz]ed|\bratio\b|%", re.I)
 _ONE_GAS = re.compile(r"\bmethane\b|\bch4\b|\bnitrous\b|\bn2o\b|\bhfcs?\b|\bpfcs?\b|\bsf6\b|\bnf3\b|\bbiogenic\b|\bcarbon\s+dioxide\b(?!\s*\(?(?:co2\)?\s*)?-?\s*eq)", re.I)
-_CO2_ONLY = re.compile(r"\bcarbon\s+dioxide\b|\bco\s?2\b(?!\s*-?\s*e)", re.I)
-_ALL_GASES = re.compile(r"\bghgs?\b|\bgreenhouse|\bco\s?2\s*-?\s*e|\bequivalent|\beq\b", re.I)
+_CO2_ONLY = re.compile(r"\bcarbon\s+dioxide\b|\bco\s?2\b(?!\s*-?\s*(?:e\b|eq))", re.I)
+_ALL_GASES = re.compile(r"\bghgs?\b|\bgreenhouse|\bco\s?2\s*-?\s*(?:e\b|eq)|\bequivalent|\beq\b", re.I)
 
 
 @lru_cache(maxsize=32)
@@ -353,8 +353,14 @@ def only_carbon_dioxide(page_text: str, i: int, metric: str, said: str, raw: str
     n = parse_number(raw, page_style(page_text) or "us")
     if not n or not _CO2_ONLY.search(said) or _ALL_GASES.search(said):
         return False
-    return any(j != i and m == metric and _ALL_GASES.search(label) and not _PER_UNIT.search(label) and any(n < f <= 1.5 * n for f in figures)
-               for j, label, m, figures in _named_rows(page_text))
+    named = _named_rows(page_text)
+    if any(j != i and m == metric and _ALL_GASES.search(label) and not _PER_UNIT.search(label) and any(n < f <= 1.5 * n for f in figures) for j, label, m, figures in named):
+        return True
+    # "Direct Scope 1 CO2 emissions, million tonnes 41.2 | Indirect Scope 2 GHG emissions, million CO2-eq tonnes 0.7 |
+    # Scope 3 GHG emissions, million CO2-eq tonnes 89.5": this table says CO2 when it means CO2.
+    lines = page_text.split("\n")
+    beside = {m[:10] for j, label, m, _ in named if j != i and abs(j - i) <= 6 and m[:10] != metric[:10] and m.startswith("ghg_") and re.search(r"\bghgs?\b|\bgreenhouse", label, re.I)}
+    return len(beside) >= 2 and not _ALL_GASES.search(lines[i])
 
 
 _QUESTION = re.compile(r"^\s*(?:q\.?\s*)?\(?\d{1,2}\s*[.)]\s+[A-Z]")
@@ -384,6 +390,15 @@ def stands_under(lines: list[str], i: int, label: str, metric: str, page_text: s
 _METHOD = re.compile(r"\b(location|market)[\s-]*based\b", re.I)
 
 
+def _titled_above(lines: list[str], i: int, named) -> bool:
+    """The row is one of several under a title that says it: "Scope 2 (location-based) | UK 86.6 93.8 | Rest of the world
+    72.4 67.0 | Total 159.0 160.8 | Scope 2 (market-based) | UK ...". What stands under it begins the next block."""
+    u = i - 1
+    while u >= 0 and i - u <= 15 and _figures(lines[u]) and not named(u):
+        u -= 1
+    return 0 <= u < i - 1 and bool(named(u))
+
+
 def method_below(lines: list[str], i: int) -> str | None:
     """"location" or "market" when the words that say so stand on the line under the row's figures: "Absolute indirect GHG
     emissions 815,627 806,232 | (Scope 2 - Location Based)". The line above it is then the end of the row before."""
@@ -392,7 +407,7 @@ def method_below(lines: list[str], i: int) -> str | None:
             return None
         found = {m.group(1).lower() for m in _METHOD.finditer(lines[j])}
         return found.pop() if len(found) == 1 else None
-    if _METHOD.search(lines[i]) or not named(i + 1):
+    if _METHOD.search(lines[i]) or not named(i + 1) or _titled_above(lines, i, named):
         return None
     top = i
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
@@ -404,7 +419,7 @@ def scope_below(lines: list[str], i: int) -> set[int]:
     """The scope that the line under a row's figures names, when the scopes stand under their figures all the way down:
     "Greenhouse Gas 12,008.06 | Emissions (Scope 1) | Greenhouse Gas 57,598.90 | Emissions (Scope 2)"."""
     named = lambda j: scopes_in(lines[j]) if 0 <= j < len(lines) and not _figures(lines[j]) and len(lines[j].split()) <= 12 else set()  # noqa: E731
-    if scopes_in(lines[i]) or not named(i + 1):
+    if scopes_in(lines[i]) or not named(i + 1) or _titled_above(lines, i, named):
         return set()
     before = lambda j: next((u for u in range(j - 1, max(-1, j - 4), -1) if named(u)), None)  # noqa: E731
     above = before(i)
@@ -769,17 +784,25 @@ def one_of_the_titled_tables(lines: list[str], u: int, label: str, known: frozen
 
 
 _NOTE_OF_PART = re.compile(r"\bonly\b|\bpertain\w*|\brestricted\s+to\b|\blimited\s+to\b|\b(?:corporate|head|registered)\s+offices?\b", re.I)
+_NOTE_OF_PLACE = re.compile(r"\b(?:figures?|data|numbers?|values?|information|consumption|emissions?|performance)\b[^.;]{0,40}?\b(?:(?:is|are|was|were)\s+(?:only\s+)?(?:for|of|from|in)|covers?|represents?|relates?\s+to|refers?\s+to)\s+(?:only\s+)?(?:our\s+)?(?:the\s+)?"
+                            r"(?:(?:operations|sites|offices|facilities|properties|business)\s+in\s+(?:the\s+)?)?"
+                            r"(?:UAE|United\s+Arab\s+Emirates|Saudi\s+Arabia|Egypt|Qatar|Kuwait|Bahrain|Oman|Hong\s+Kong|(?:mainland\s+)?China|Taiwan|Singapore|Japan|(?:South\s+)?Korea|India|Malaysia|Thailand|Indonesia|Vietnam|Philippines|Australia|New\s+Zealand|"
+                            r"South\s+Africa|Canada|Mexico|Brazil|Chile|Colombia|Argentina|Peru|Spain|France|Germany|Italy|Portugal|Switzerland|Austria|Poland|Turkey|Türkiye|Ireland|UK|United\s+Kingdom|US|USA|United\s+States|Netherlands|Belgium|Sweden|Norway|Finland|"
+                            r"Denmark|Greece|Israel|EU|Europe)\b(?!\s*(?:and|&|,|\+|law|act|gaap))")
+_NOT_ONLY = re.compile(r"\bnot\s+(?:only|limited)|\bnot\s+be\s+limited", re.I)
 
 
 def note_of_part(lines: list[str], i: int, raw_printed: str) -> str | None:
-    """What the note to a marked figure says, when that is a part of the company: "18.46* ... *Data for the Mumbai
-    corporate office only"."""
-    m = re.search(rf"(?<![\w.,]){re.escape(_MARKS.sub('', raw_printed))}\s?([*†‡#^]+)", lines[i])
-    if not m:
-        return None
-    for line in lines[i + 1:]:
-        if re.match(rf"\s*{re.escape(m.group(1))}\s*[A-Za-z]", line) and (hit := _NOTE_OF_PART.search(line)) and not re.search(r"\bnot\s+(?:only|limited)|\bbut\s+not\s+limited", line, re.I):
-            return " ".join(line[max(0, hit.start() - 40): hit.end() + 10].split())
+    """What the note to a marked figure, or to a marked label, says when that is a part of the company: "18.46* ... *Data
+    for the Mumbai corporate office only"; "Total energy consumed* 650.42 GWh ... *All figures mentioned are for UAE"."""
+    raw = re.escape(_MARKS.sub("", raw_printed))
+    after = re.search(rf"(?<![\w.,]){raw}\s?([*†‡#^]+)", lines[i])
+    before = re.search(rf"(?<=[A-Za-z)])\s?([*†‡#^]+)\s*[:=]?\s+(?:[\d.,()%–-]+\s+){{0,6}}{raw}(?![\d.,]*\d)", lines[i])
+    for mark in {m.group(1) for m in (after, before) if m}:
+        for line in lines[i + 1:]:
+            for m in re.finditer(rf"(?:^|(?<=\s)){re.escape(mark)}\s?(?=[A-Za-z])([^*†‡#^]{{4,220}})", line):
+                if (hit := _NOTE_OF_PART.search(m.group(1)) or _NOTE_OF_PLACE.search(m.group(1))) and not _NOT_ONLY.search(m.group(1)):
+                    return " ".join(m.group(1)[max(0, hit.start() - 40): hit.end() + 10].split())
     return None
 
 
@@ -895,7 +918,7 @@ def in_ratios(lines: list[str], i: int) -> str | None:
     """The line that states the columns' unit states a ratio in each: "2022 2021 2020 | kWh per sqm kWh per sqm kWh per
     sqm | Electricity 90 104 * | Heating 66 75 * | Total energy consumption 157 178 *"."""
     for line in reversed(lines[max(0, i - 9): i]):
-        if m := _ONLY_RATIOS.match(line):
+        if (m := _ONLY_RATIOS.match(line)) and line.count("(") == line.count(")") and len(re.findall(_A_RATIO, line, re.I)) >= 2:
             return " ".join(m.group(0).split()[:3])
         if any(stated_unit(line, f) for f in ("ghg", "energy", "water", "waste")) and not _figures(line) and len(line) < 60:
             return None
