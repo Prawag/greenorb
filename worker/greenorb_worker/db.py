@@ -808,6 +808,40 @@ def replace_claim_flags(conn: psycopg.Connection, report: dict, flags: list) -> 
     return len(kept)
 
 
+def stitch(parts: list[str]) -> str:
+    """A page's passages overlap by up to 150 characters (chunks.py); join them back into the page as it was."""
+    out = ""
+    for raw in parts:
+        part = raw.strip()
+        if not out:
+            out = part
+            continue
+        for k in range(min(160, len(out), len(part)), 19, -1):
+            if out.endswith(part[:k]):
+                out += part[k:]
+                break
+        else:
+            at = out.rfind(part[:40])
+            out = out[:at] + part if at >= 0 and at > len(out) - 200 else f"{out}\n{part}"
+    return out
+
+
+def page_texts(conn: psycopg.Connection, pages: set[tuple[int, int]]) -> dict[tuple[int, int], str]:
+    """{(report, page): text} for the pages asked for, read a few hundred at a time."""
+    out: dict[tuple[int, int], str] = {}
+    todo = sorted(pages)
+    for i in range(0, len(todo), 400):
+        batch = todo[i: i + 400]
+        rows = conn.execute(
+            """SELECT c.report_id, c.page, array_agg(c.content ORDER BY c.ord) AS parts
+                 FROM esg.chunks c JOIN unnest(%s::bigint[], %s::int[]) AS w(report_id, page) ON w.report_id = c.report_id AND w.page = c.page
+                GROUP BY c.report_id, c.page""",
+            ([r for r, _ in batch], [p for _, p in batch])).fetchall()
+        for r in rows:
+            out[(r["report_id"], r["page"])] = stitch(r["parts"])
+    return out
+
+
 def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[dict]:
     """Every figure the cross-check looks at: what is public now plus what is already held."""
     if not has_column(conn, "metrics", "held_reason"):
@@ -815,7 +849,7 @@ def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[
     return conn.execute(
         """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
-                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id
+                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page
              FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id
             WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL

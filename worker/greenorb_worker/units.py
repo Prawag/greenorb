@@ -19,7 +19,7 @@ class UnitMatch:
 
 
 def _norm(s: str) -> str:
-    s = s.replace("₂", "2").replace("³", "3").replace("’", "'").replace("‘", "'")
+    s = s.replace("₂", "2").replace("²", "2").replace("³", "3").replace("’", "'").replace("‘", "'").replace("´", "'")
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -29,17 +29,22 @@ def _norm(s: str) -> str:
 _TEN_K = r"(?:\b(?:ten|10)[\s-]*thousands?|\b10\s?k\b|(?<![\d,.])10[,.]?000|(?<![\d,.])0,000s?|[万萬])"
 _HUNDRED_M = r"(?:\b(?:a\s+|one\s+)?(?:100|hundred)\s+millions?|[亿億])"
 _TONNE = r"\s*-?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?\b|tons?\b|mt\b|t\b|tco2|吨|噸)"
+# A tonne as it is written after a scale: "metric tons", "tCO2e", "MT", "t-CO2", "teq".
+_TCO2 = r"(?:metric\s*)?(?:tonnes?|tons?|mt|teq|t)(?:\b|(?=[\s-]?co2))"
+# The scale after the unit: "tCO2e in thousands", "MTCO2e (000s)", "CO2e, thousands".
+_CO2_THEN = r"co2\w*\s*(?:,\s*|\(\s*|x\s*|in\s+)+(?:in\s+)?"
 _CUBIC = r"\s*-?\s*(?:of\s+)?(?:m3\b|cubic\s*met(?:re|er)s?|kl\b|立方米)"
 _GHG = [
     (_HUNDRED_M + _TONNE, 1e8, "hundred million tonnes"),
     (_TEN_K + _TONNE, 1e4, "ten thousand tonnes"),
     (r"\b(?:billion|bn)\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b", 1e9, "billion tonnes"),
-    (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)(?:\b|(?=co2))|\bmn\s*(?:tonnes?|t)\b|\bmmt\b|\bmmtco2e?\b|\bmt\s*mn\b|\bmillions?\s+(?:of\s+)?tco2", 1e6, "million tonnes"),
+    (rf"\b(?:millions?|mn|mio|mln|mil|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b|\bmmt\s*co2|\bmt\s*mn\b|\bmega\s*-?\s*tonn?e?s?\b|{_CO2_THEN}millions?\b", 1e6, "million tonnes"),
     (r"(?:^|[^A-Za-z])Mt\s*(?:CO2|CO|of\s+CO2|e\b|\b)", 1e6, "Mt (megatonnes)"),  # case-sensitive below
-    (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)(?:\b|(?=co2))|\bths\.?\s*(?:tonnes?|tons?|t)\b|\bk\s?-?tonn?e?s?\b|\bthousands?\s+(?:of\s+)?tco2|\b1[,.]000\s*-?\s*t(?:onnes?|ons?)?\b|\bkilo\s*-?\s*tonnes?\b|\bkt\s*co2|\bkt\b|\bktco2e?\b|\bgg\b|['’]\s*000\s*(?:metric\s*)?(?:tonnes?|tons?|t\b|tco2)|\(\s*['’]?000s?\s*\)|\b000\s*t(?:co2e?)?\b|in\s+thousands", 1e3, "thousand tonnes"),
+    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|\bkt\s*-?\s*co2|\bgg\b|"
+     rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}|\(\s*['`]?000s?\s*\)|\bin\s+thousands?\b|{_CO2_THEN}(?:thousands?\b|['`]?000s?\b)", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b", 0.907185, "short tons"),
     (r"\bkg\s*co2|\bkilograms?\b|\bkgco2e?\b", 1e-3, "kilograms"),
-    (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?(?:\b|(?=co2))|\btco2e?\b|\bt\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b", 1.0, "tonnes"),
+    (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?(?:\b|(?=co2))|\btco2e?\b|\bt\s*-?\s*co2|\btonn?e?s?\s*-?\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b|\bteq\s*co2|\btco2", 1.0, "tonnes"),
 ]
 
 _ENERGY = [
@@ -74,8 +79,9 @@ _WATER = [
 _WASTE = [
     (_HUNDRED_M + _TONNE, 1e8, "hundred million tonnes"),
     (_TEN_K + _TONNE, 1e4, "ten thousand tonnes"),
-    (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?)\b", 1e6, "million tonnes"),
-    (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?)\b|\bkilo\s*-?\s*tonnes?\b|\bkt\b|['’]\s*000\s*t", 1e3, "thousand tonnes"),
+    (rf"\b(?:millions?|mn|mio|mln|mm)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bmmt\b", 1e6, "million tonnes"),
+    (rf"\b(?:thousands?|ths|tsd)\b\.?\s*-?\s*(?:of\s+)?{_TCO2}|\bk\s?-?tonn?e?s?\b|\bkilo\s*-?\s*tonn?e?s?\b|\bkt\b|"
+     rf"(?<![\d,.])(?<!\d\s)(?:1[,. ]?|['`]\s*)?000s?\s*-?\s*(?:of\s+)?{_TCO2}", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b", 0.907185, "short tons"),
     (r"\bkg\b|\bkilograms?\b", 1e-3, "kilograms"),
     (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?\b|\bmt\b|\bt\b", 1.0, "tonnes"),

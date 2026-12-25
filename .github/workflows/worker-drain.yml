@@ -13,6 +13,10 @@ on:
         description: "Only list what the figure checks would correct and hold. Changes nothing, reads nothing new."
         type: boolean
         default: false
+      part:
+        description: "scratch"
+        type: string
+        default: "stats"
 
 concurrency:
   group: greenorb-worker
@@ -45,7 +49,7 @@ jobs:
       - if: steps.cfg.outputs.skip != 'true' && inputs.check_only
         working-directory: worker
         # A dry run of the cross-checks on the stored figures: counts by check and a few examples of each.
-        run: python -m greenorb_worker audit
+        run: python scratch/explore.py ${{ inputs.part || 'stats' }}
       - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
         working-directory: worker
         # Accuracy first, before anything new is read. Both are quick, change nothing when there is nothing to
