@@ -484,19 +484,21 @@ def scale_hold(row: dict) -> str | None:
 
 
 @lru_cache(maxsize=1)
-def _read_ones() -> dict[tuple[int, str, int], dict[str, str]]:
-    """data/figure_reviews.csv: {(report, file, page): {measure or *: what the figure is}}."""
-    out: dict[tuple[int, str, int], dict[str, str]] = {}
+def _read_ones() -> dict[tuple[int, str], list[tuple[int, int, str, str]]]:
+    """data/figure_reviews.csv: {(report, file): [(first page, last page, measure or *, what the figure is)]}."""
+    out: dict[tuple[int, str], list[tuple[int, int, str, str]]] = {}
     with (Path(__file__).resolve().parent / "data" / "figure_reviews.csv").open(encoding="utf-8") as fh:
         for r in csv.DictReader(line for line in fh if line.strip() and not line.startswith("#")):
-            out.setdefault((int(r["report"]), r["file"].strip().lower(), int(r["page"])), {})[r["metric"].strip()] = r["what_it_is"].strip()
+            first, _, last = r["page"].strip().partition("-")
+            out.setdefault((int(r["report"]), r["file"].strip().lower()), []).append((int(first), int(last or first), r["metric"].strip(), r["what_it_is"].strip()))
     return out
 
 
 def read_as_part(row: dict) -> str | None:
     """Why a figure that somebody has read on its page is not the whole company's."""
-    found = _read_ones().get((int(row.get("report_id") or 0), str(row.get("file_name") or "").strip().lower(), int(row.get("page") or 0)))
-    what = found and (found.get(row["metric"]) or found.get("*"))
+    here = _read_ones().get((int(row.get("report_id") or 0), str(row.get("file_name") or "").strip().lower()), ())
+    page = int(row.get("page") or 0)
+    what = next((w for first, last, metric, w in here if first <= page <= last and metric in ("*", row["metric"])), None)
     return f"Read on its page: {what}." if what else None
 
 

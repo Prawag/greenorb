@@ -272,3 +272,30 @@ def test_the_year_of_the_annual_report_a_page_belongs_to():
     page = ["23. Whether CSR is applicable as per section 135 of Companies Act, 2013: Yes", "Turnover Rs. 8,684.3 Cr.", "Net worth (in Rs.) Rs. 6,286.9 Cr.", "Annual Report 2022-23 5"]
     k = see(page, "…Whether CSR is applicable as per section 135 of Companies Act, 2013: Yes Turnover Rs. 8,684.3 Cr.", "8,684.3", 2022, "revenue", method="text", doc=2022, company="Dabur India")
     assert (k.year, k.fiscal_year, k.counted) == ("conflict", 2023, True)
+
+
+def test_what_the_new_rules_must_leave_alone():
+    """Right figures that a first version of these rules held (full check of 25 Dec 2026)."""
+    page = ["KEY PERFORMANCE INDICATORS 2019 2018", "Scope 1 Total direct GHG emissions (ten thousand tonnes of CO2 equivalent) 6,658 5,499"]
+    assert see(page, "Scope 1 Total direct GHG emissions (ten thousand tonnes of CO2 equivalent) | 6,658 5,499", "6,658", 2019, factor=1e4, company="China Hongqiao Group").whole
+    page = ["REFERENCE INDICES KEY PERFORMANCE INDICATOR 2018 2019 2020", "GRI 305-1 Scope 1 GHG emissions [tonnes CO2e] 12,119 11,817 9,842"]
+    assert see(page, "Scope 1 GHG emissions [tonnes CO2e] | 12,119 11,817 9,842", "12,119", 2018, company="Adobe").proven
+    page = ["improvements. Also in our manufacturing plant we have installed energy-efficient", "Total emissions (Metric tons of CO2 equivalent) Parameter FY2024-25 FY2023-24", "Total Scope 2 emissions 44,487 47,149"]
+    assert see(page, "Total Scope 2 emissions | 44,487 47,149", "44,487", 2025, "ghg_scope2", company="Godrej Industries").proven
+    page = ["❖ Indirect Greenhouse Gas Emissions (Scope 2)", "Parameters Unit FY 2022 FY 2023", "GHG emissions – MTCO2e 24,39,149 33,11,340", "(Scope 2)", "❖ Indirect Greenhouse Gas Emissions (Scope 3)", "Parameters Unit FY 2022 FY 2023",
+            "Total indirect", "GHG emissions MTCO2e 93,57,816 97,72,535", "(Scope 3)", "❖ Scope 3 Categories", "Scope 3 Emissions in the 1,000 2,000"]
+    assert see(page, "GHG emissions (Scope 3) | MTCO2e | 93,57,816 97,72,535", "93,57,816", 2022, "ghg_scope3").label == "total"
+    page = ["Item FY2020 FY2021 FY2022", "Scope1 630,904 577,100 602,011", "Scope2 2,080,878 1,907,664 1,963,240", "Total 2,711,782 2,484,764 2,565,251"]
+    assert see(page, "Total Scope 1 and 2 | 2,711,782 2,484,764 2,565,251", "2,711,782", 2020, "ghg_scope12_total").label == "total"
+    page = ["Parameter Unit FY 2024-25", "Current Financial Year", "Total Scope 1 emissions (Break-up of the GHG into CO2,", "FY 2023-24", "Previous Financial Year", "tons of CO2 equivalent 24,14,265.98 28,13,723.00"]
+    row = "Total Scope 1 emissions (Break-up of the GHG into CO2, | tons of CO2 equivalent | 24,14,265.98 28,13,723.00"
+    assert see(page, row, "28,13,723.00", 2024).year == "heading" and see(page, row, "24,14,265.98", 2025).year == "heading"
+    page = ["In FY20, the total emissions combining Scope 1 and In its median attempt for", "Scope 2 stood at 2,72,853 tCO2e, reduced by 2% compared emission"]
+    assert see(page, "…total emissions combining Scope 1 and Scope 2 stood at 2,72,853 tCO2e", "2,72,853", 2020, "ghg_scope12_total", method="llm", doc=2020).label != "part"
+    page = ["Total Scope 2 emissions 2020 2019", "1) Location-based and market-based", "Total emissions (Scope 2) 4,330 5,014 -14%"]
+    assert see(page, "Total emissions (Scope 2) | 4,330 5,014 -14%", "4,330", 2020, "ghg_scope2").whole
+
+
+def test_a_label_that_goes_on_to_leave_something_out():
+    page = ["Scope (tCO2e) 2019 2020 2021 2022", "Other indirect GHG", "emissions (Scope 3), 161.4 165.2 189.4 4,241.7", "excluding Category 15"]
+    assert see(page, "Other indirect GHG emissions (Scope 3), | 161.4 165.2 189.4 4,241.7", "4,241.7", 2022, "ghg_scope3").label == "part"
