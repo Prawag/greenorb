@@ -602,7 +602,7 @@ _ENERGY_BLOCK = re.compile(r"\benergy\b.{0,40}\b(?:[gtpm]j|[kmgt]wh|(?:tera|giga
 _ONE_WASTE = re.compile(r"\bnon[\s-]?hazardous\b|\bhazardous\b", re.I)
 
 
-_VERB = re.compile(r"\b(?:is|are|was|were|has|have|had|been|being|which|we|use[sd]?|installed|implemented|covered?|covers)\b", re.I)
+_VERB = re.compile(r"\b(?:is|are|was|were|has|have|had|been|being|which|we|installed|implemented|covered|covers)\b", re.I)
 
 
 def _is_prose(line: str) -> bool:
@@ -714,6 +714,8 @@ def title_of_part(lines: list[str], u: int, known: frozenset[str] = frozenset())
             if (_ONE_PART.search(m.group(1)) or ONE_PLACE.search(m.group(1))) and not _WHOLE_COMPANY.search(m.group(1)):
                 return m.group(1)
     for line in lines[max(0, u - 1): u + 1]:
+        if _is_prose(line):
+            continue
         words = re.sub(r"(?<!\w)[\d.,%()–-]+(?!\w)", " ", line)
         if len(words.split()) <= 14 and not _WHOLE_COMPANY.search(words) and not _ALL_OF_IT.search(words) and (_ONE_PART.search(words) or ONE_PLACE.search(words)):
             return " ".join(words.split())[:60]
