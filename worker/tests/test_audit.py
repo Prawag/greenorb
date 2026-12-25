@@ -814,3 +814,39 @@ def test_bought_electricity_is_not_all_energy():
     assert contradiction("Total Energy Consumption Purchased Electricity", "energy_total")                    # Altria: 1,504,491 of 3,873,000 MMBtu
     assert not contradiction("Total energy consumption (purchased electricity and natural gas)", "energy_total")
     assert not contradiction("Total energy consumption", "energy_total")
+
+
+def test_energy_that_cannot_belong_to_the_emissions():
+    from greenorb_worker.audit import energy_beside_its_emissions
+    n = iter(range(1, 999))
+    r = lambda m, v, y=2024: {"id": next(n), "metric": m, "fiscal_year": y, "value": float(v)}  # noqa: E731
+    # Sunflag: 24,457 TJ of fuel, added up as 951.
+    rows = [r("ghg_scope1", 1594669), r("ghg_scope2", 184010), r("energy_total", 678075)]
+    assert list(energy_beside_its_emissions(rows, "Iron & Steel", "Sunflag Iron and Steel Co. Ltd.")) == [rows[2]["id"]]
+    # A kiln gives off as much again from the stone.
+    rows = [r("ghg_scope1", 71237900), r("ghg_scope2", 1884390), r("energy_total", 88875200)]
+    assert energy_beside_its_emissions(rows, "Cement & Cement Products", "UltraTech Cement") == {}
+    # Steel from coal, and an office on India's grid.
+    rows = [r("ghg_scope1", 1594669), r("ghg_scope2", 184010), r("energy_total", 5_200_000), r("ghg_scope2", 28920, 2023), r("ghg_scope1", 2211, 2023), r("energy_total", 39217, 2023)]
+    assert energy_beside_its_emissions(rows, None, "Steel") == {}
+    # CCL: 14,142 TJ for instant coffee, and 54,301 t from burning them.
+    rows = [r("ghg_scope1", 54301), r("ghg_scope2", 28218), r("energy_total", 3929110)]
+    assert list(energy_beside_its_emissions(rows, "Tea & Coffee", "CCL Products (I) Ltd.")) == [rows[2]["id"]]
+    assert energy_beside_its_emissions(rows, "Sugar", "Balrampur Chini Mills Ltd.") == {}
+
+
+def test_a_later_report_that_counts_less():
+    """Adani Enterprises: the group used 1,155,594 MWh in 2023; the form for 2024, for the parent alone, says 331,008 and 203,098."""
+    from greenorb_worker.audit import counted_the_old_way
+    q = "Total energy consumed from non-renewable sources 3,16,896 GJ 6,56,775 GJ (D+E+F) Total energy consumed (A+B+C+D+E+F) 7,31,151 GJ 11,91,629 GJ"
+    rows = [{"id": 1, "metric": "energy_total", "fiscal_year": 2023, "value": 1155594.0, "report_id": 257, "page": 39, "quote": "Total energy consumption (A+B+C) | 41,60,138", "report_year": 2023},
+            {"id": 2, "metric": "energy_total", "fiscal_year": 2023, "value": 331008.0, "report_id": 258, "page": 30, "quote": q, "report_year": 2024},
+            {"id": 3, "metric": "energy_total", "fiscal_year": 2024, "value": 203098.0, "report_id": 258, "page": 30, "quote": q[9:], "report_year": 2024}]
+    out = counted_the_old_way(rows, {2: ("rivals", "")}, {2: (1155594 / 331008, 0)})
+    assert list(out) == [3] and "parent company alone" in out[3]
+
+
+def test_break_up_is_no_change():
+    from greenorb_worker.evidence import changed_by
+    assert changed_by("Total Scope 1 emissions (Break-up of the GHG into CO2, Metric tonnes of") is None
+    assert changed_by("Scope 1 emissions went up by") and changed_by("our Scope 2 emissions were reduced by about")
