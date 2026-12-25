@@ -177,8 +177,10 @@ queue run, only for companies that have not been through the current version of 
    What the page settles is corrected (a scale, a year, a Scope 2 method that is not printed). What stays open must be
    confirmed by another report, by a sum that adds up, or by the second reader. Otherwise the figure is held.
    `data/figure_reviews.csv` holds the few that no rule could tell: somebody read the page and found one business or office.
-3. *Does it fit the rest?* `audit.py` compares it with the company's other years, its parts and totals, its energy,
-   and with other reports that give another number for the same year.
+3. *Does it fit the rest?* `audit.py` compares it with the company's other years, its parts and totals, the energy its
+   emissions need, and with other reports that give another number for the same year. `turnover.py` works out which
+   turnover each printed intensity was divided by, and holds what does not go together. A report that covers a year later
+   than the one in its file name is dated by the headings of its own tables.
 4. *Does a second reader agree?* `second.py` asks a language model to list the figures on the page. It is not told what
    was stored and never supplies a number. Where it objects, another model is asked, and two objections hold a figure.
 
