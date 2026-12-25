@@ -83,12 +83,15 @@ def find_row(lines: list[str], quote: str, raw: str) -> int | None:
     parts = quote.split(" | ")
     numbers = {_MARKS.sub("", t) for t in parts[-1].split() if re.search(r"\d", t)}
     words = {w for w in words_of(" ".join(parts[:-1]) if len(parts) > 1 else quote) if len(w) > 2}
+    run = [_MARKS.sub("", t) for t in parts[-1].split()] if len(parts) > 1 else []
     best, score = None, 0
     for i, line in enumerate(lines):
         if raw not in line:
             continue
         toks = set(_tokens(line))
         s = (3 if raw in toks else 1) + 2 * len(numbers & toks) + len(words & set(words_of(line)))
+        if len(run) >= 2 and f" {' '.join(run)} " in f" {' '.join(_MARKS.sub('', t) for t in line.split())} ":
+            s += 3                         # "(Scope 2) [C] 8 7 7" and "(Scope 2) [D] 8 8 8": the same words and an 8 in both
         if s > score:
             best, score = i, s
     return best
@@ -389,20 +392,23 @@ _FROM_SOURCE = re.compile(r"^\W*(?:arising\s+|resulting\s+)?from\s+(?!(?:our\s+|
 def longer_label(page_text: str, i: int, metric: str, label: str, raw: str) -> tuple[str, float] | None:
     """"Total Scope 3: Other relevant indirect emissions 23,043 16,314" beside "Total scope 3 183,509 179,180": the row whose
     label is another row's label and more is a part of it, when every figure is smaller."""
-    if _PER_UNIT.search(label) or _METHOD.search(label):
+    if _PER_UNIT.search(label):
         return None
     words = lambda text: re.findall(r"[a-z0-9]+", text.lower())  # noqa: E731
+    bare = lambda text: " ".join(re.sub(r"\([^()]*\bCO\s?2[^()]*\)", " ", _METHOD.sub(" ", text), flags=re.I).split())  # noqa: E731
+    method = lambda text: {m.lower() for m in _METHOD.findall(text)}  # noqa: E731
+    how, label = method(label), bare(label)
     mine_words = words(label)
     rows = [r for r in _named_rows(page_text) if r[2] == metric]
     mine = next((r[3] for r in rows if r[0] == i), None)
     if not mine or len(mine) < 2:
         return None
     for j, other, _, figures in rows:
-        short = words(other)
-        if j == i or len(figures) != len(mine) or not 2 <= len(short) < len(mine_words) or mine_words[:len(short)] != short or _METHOD.search(other):
+        short = words(bare(other))
+        if j == i or len(figures) != len(mine) or not 2 <= len(short) < len(mine_words) or mine_words[:len(short)] != short or method(other) != how:
             continue
         rest = re.match(r"\W*" + r"\W+".join(map(re.escape, short)), label, re.I)
-        if rest and re.match(r"\s*(?:[:–—-]\s*|(?:from|of|in|by|for)\s+)[a-z]", label[rest.end():], re.I) and all(1.02 * a < b <= 50 * a for a, b in zip(mine, figures)):
+        if rest and re.match(r"\s*(?:[:–—-]\s*|(?:from|of|in|by|for)\s+)[a-z]|\s*(?:purchased\s+)?(?:electricity|heat|steam|cooling)\b", label[rest.end():], re.I) and all(1.02 * a < b <= 50 * a for a, b in zip(mine, figures)):
             return " ".join(other.split()), figures[mine.index(n)] if (n := parse_number(raw, page_style(page_text) or "us")) in mine else figures[0]
     return None
 
@@ -495,6 +501,12 @@ def method_below(lines: list[str], i: int) -> str | None:
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
         top -= 2                          # figures, method, figures, method: which of the two comes first?
     return None if named(top - 1) else named(i + 1)
+
+
+def method_word(label: str) -> str | None:
+    """"Scope 2 (location) — indirect", "Scope 2 MBM GHG Emissions": the method without the word "based"."""
+    location, market = re.search(r"\b[Ll]ocation\b|\bLOCATION\b|\bLBM?\b", label), re.search(r"\b[Mm]arket\b|\bMARKET\b|\bMBM?\b", label)
+    return None if bool(location) == bool(market) else "location" if location else "market"
 
 
 def method_in_the_rest(lines: list[str], i: int, label: str) -> str | None:
@@ -1521,8 +1533,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
         if below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
-        elif metric == "ghg_scope2" and out.line is not None and (above := method_in_the_rest(lines, out.line, label) or method_above(lines, out.line)):
-            out.metric = f"ghg_scope2_{above}"
+        elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None)
+                                                                           or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):
+            out.metric = f"ghg_scope2_{stated}" if metric != f"ghg_scope2_{stated}" else None
         elif metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
             near = " ".join([said, *lines[max(0, out.line - 5): out.line + 2], *(lines[max(0, head.line - 1): head.line + 2] if head and head.line is not None else [])]).lower()
             if metric.rsplit("_", 1)[1] not in near and not re.search(r"standort|marktbasiert|localis|localiz|marché|mercado|ubicac|mercato", near):

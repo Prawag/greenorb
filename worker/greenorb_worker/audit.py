@@ -1007,12 +1007,12 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
 def two_series_on_a_page(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
     """Two rows of one page for the same measure, with other numbers in two years or more: "Scope 1 881 1,083 1,055 970" for
     the group and, under "UAE Emissions", "Scope 1 672 769 737". Where the years they share were held because nothing says
-    which is the company's, the years that only one of them prints are no better. Scope 2, and the total with it, come in
-    two methods; and a figure that another report repeats stands on its own."""
+    which is the company's, the years that only one of them prints are no better. The total of Scope 1 and 2 comes in two
+    methods, and a figure that another report repeats stands on its own."""
     row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
     pages: dict[tuple, dict[tuple, dict[int, dict]]] = {}
     for r in rows:
-        if r.get("quote") and r.get("page") and r["value"] and METRICS[r["metric"]].kind == "absolute" and r["metric"] not in ("ghg_scope2", "ghg_scope12_total") \
+        if r.get("quote") and r.get("page") and r["value"] and METRICS[r["metric"]].kind == "absolute" and r["metric"] != "ghg_scope12_total" \
                 and (r["id"] not in found or found[r["id"]][0] == "rivals"):
             pages.setdefault((r["report_id"], r["page"], r["metric"]), {}).setdefault(row_of(r), {})[r["fiscal_year"]] = r
     out: dict[int, str] = {}
@@ -1023,8 +1023,9 @@ def two_series_on_a_page(rows: list[dict], found: dict[int, tuple[str, str]]) ->
                 both = [y for y in by_row[a] if y in by_row[b] and not _near(by_row[a][y]["value"], by_row[b][y]["value"], 0.02)]
                 if len(both) < 2:
                     continue
+                unnamed = a[2] == "ghg_scope2"           # a year or two apart they may be the two methods; which one is which, nothing says
                 for mine, other in ((a, b), (b, a)):
-                    if sum(1 for y in both if by_row[mine][y]["id"] in found) < 2:
+                    if sum(1 for y in both if by_row[mine][y]["id"] in found) < 2 and not unnamed:
                         continue               # it won the comparison
                     for y, r in by_row[mine].items():
                         if r["id"] in found or r.get("verified") or any(o["metric"] == r["metric"] and o["fiscal_year"] == y and o.get("report_id") != r.get("report_id")
