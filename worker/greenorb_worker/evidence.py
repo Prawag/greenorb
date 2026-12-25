@@ -539,13 +539,14 @@ def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[
 
 def scaled_above(lines: list[str], i: int, family: str, own: UnitMatch) -> str | None:
     """A scale that the table's heading states and the row's own label does not: "Water withdrawal by source (in 000'
-    kilolitres) | ... | Total volume of water withdrawal (in kilolitres) 13,079.5". One of the two is a slip."""
+    kilolitres) | ... | Total volume of water withdrawal (in kilolitres) 13,079.5". One of the two is a slip. A row
+    with a unit of its own ("Energy (MWh) | Total energy use (kWh) 1,871,618,198") says what it means."""
     for u in range(i - 1, max(-1, i - 11), -1):
         if _figures(re.sub(r"(?<!\d)0{3}(?!\d)", " ", lines[u])) or not re.search(r"\bwater\b|\bwaste\b|\benergy\b|\bemissions?\b", lines[u], re.I):
             continue
         said = stated_unit(lines[u], family)
         if said is not None:
-            return said.label if any(abs(said.factor / own.factor / k - 1) < 0.001 for k in (1e3, 1e5, 1e6)) else None
+            return said.label if said.label.endswith(" " + own.label) else None
     return None
 
 
@@ -886,6 +887,21 @@ def less_than_the_group(lines: list[str], i: int, label: str, raw: str) -> float
 _RATIO_UNIT = re.compile(r"\(?\bunits?\s*[:：]\s*[^()]{0,40}(?:/|\bper\b)\s*(?:€|\$|£|₹|[a-z])[^()]{0,40}\)?\s*$", re.I)
 
 
+_A_RATIO = r"(?:[kmgtp]?wh|[kmgtp]?j|k?g|k?t(?:onnes?|ons?)?|mt|m3|m³|k?l(?:it(?:re|er)s?)?|gallons?)(?:\s?(?:of\s)?CO2\s?-?(?:eq?)?\w*)?\s*(?:/|\bper\b)\s*(?!(?:year|yr|annum|a|month|day)\b)(?:sq\.?\s?(?:m|ft|feet|met)\w*|sqm|m2|m²|ft2|employee\w*|fte\w*|person|capita|tonne\w*|ton|unit\w*)"
+_ONLY_RATIOS = re.compile(rf"^\W*(?:{_A_RATIO}\W*){{1,12}}$", re.I)
+
+
+def in_ratios(lines: list[str], i: int) -> str | None:
+    """The line that states the columns' unit states a ratio in each: "2022 2021 2020 | kWh per sqm kWh per sqm kWh per
+    sqm | Electricity 90 104 * | Heating 66 75 * | Total energy consumption 157 178 *"."""
+    for line in reversed(lines[max(0, i - 9): i]):
+        if m := _ONLY_RATIOS.match(line):
+            return " ".join(m.group(0).split()[:3])
+        if any(stated_unit(line, f) for f in ("ghg", "energy", "water", "waste")) and not _figures(line) and len(line) < 60:
+            return None
+    return None
+
+
 def under_a_ratio(lines: list[str], i: int) -> str | None:
     """The unit printed over the table is a ratio: "(Unit: tCO2e/Million TWD in revenue)"."""
     for u in range(i - 1, max(-1, i - 10), -1):
@@ -1160,7 +1176,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 says = "what was avoided, not what was emitted"
         if not says and out.line is not None and (hit := less_than_the_group(lines, out.line, label, raw)):
             says = f"less than the group's total beside it ({hit:,.10g})"
-        if not says and family == "ghg" and out.line is not None and (hit := under_a_ratio(lines, out.line)):
+        if not says and out.line is not None and (hit := in_ratios(lines, out.line) or (family == "ghg" and under_a_ratio(lines, out.line))):
             says = f"an intensity: the table is in \"{hit[:60]}\""
         if not says and out.line is not None and (hit := share_below(lines, out.line)):
             says = f"one of the parts: the page prints it as {hit}"
