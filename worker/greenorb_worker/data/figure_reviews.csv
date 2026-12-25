@@ -50,3 +50,7 @@ report,file,page,metric,what_it_is,year
 1971,china_tower_corp._sustainability_report_2020.pdf,80,*,"its offices only, as the notes under the table say",
 3220,garden_reach_shipbuilders_and_engineers_ltd._sustainability_report_2022.pdf,4,revenue,"the turnover of the year before (FY 2021-22), which the CSR question asks for",
 3093,force_motors_ltd._sustainability_report_2022.pdf,4,revenue,"the turnover of the year before (FY 2021-22), which the CSR question asks for",
+457,airbus_sustainability_report_2024.pdf,183,ghg_scope12_total,"its main sites only (""on TCO scope""); the table gives the group's own totals above it",
+3094,force_motors_ltd._sustainability_report_2024.pdf,12,energy_renewable_pct,"the share of its electricity, as the remark beside it says",
+1047,banco_bradesco_sustainability_report_2021.pdf,49,energy_total,its stationary sources only; what moves is counted on the next page,
+1048,banco_bradesco_sustainability_report_2023.pdf,49,energy_total,its stationary sources only; what moves is counted on the next page,
