@@ -1,0 +1,73 @@
+"""Scratch: what the second look says about every public figure on the live database. Reads only."""
+import collections
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from greenorb_worker import db
+from greenorb_worker.evidence import look
+from greenorb_worker.owner import core, whose
+
+SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
+      "energy_total": "EN", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
+part = sys.argv[1] if len(sys.argv) > 1 else "stats"
+conn = db.connect(os.environ["DATABASE_URL"])
+t0 = time.time()
+rows = [r for r in db.audit_rows(conn) if r["metric"] in SH]
+public = [r for r in rows if not r["held_reason"]]
+print(f"{len(rows)} figures, {len(public)} public, {time.time() - t0:.0f}s")
+
+if part in ("stats", "unit", "year", "label"):
+    texts = db.page_texts(conn, {(r["report_id"], r["page"]) for r in public if r["page"]})
+    print(f"{len(texts)} pages, {sum(map(len, texts.values())) / 1e6:.1f} MB, {time.time() - t0:.0f}s")
+    looks = {}
+    for r in public:
+        looks[r["id"]] = look(r, texts.get((r["report_id"], r["page"]), ""), company=r["name"])
+    print(f"looked in {time.time() - t0:.0f}s")
+    c = collections.Counter((l.label, l.unit, l.year) for l in looks.values())
+    for k, n in c.most_common(40):
+        print(f"  {n:6} label {k[0]:8} unit {k[1]:9} year {k[2]}")
+    for i, what in enumerate(("label", "unit", "year")):
+        print(what, dict(collections.Counter(getattr(l, what) for l in looks.values())))
+    print("proven", sum(l.proven for l in looks.values()), "of", len(looks), "| line not found", sum(l.line is None for l in looks.values()))
+    print("by method", {m: f"{sum(looks[r['id']].proven for r in public if r['method'] == m)}/{sum(r['method'] == m for r in public)}" for m in {r['method'] for r in public}})
+    groups = collections.OrderedDict()
+    for r in public:
+        l = looks[r["id"]]
+        if part == "unit" and l.unit == "conflict" or part == "year" and l.year == "conflict" or part == "label" and l.label in ("part", "extra"):
+            groups.setdefault((r["company_id"], r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:60]), []).append((r, l))
+    print(part, "groups", len(groups))
+    for (cid, rid, page, metric, q), xs in groups.items():
+        r, l = xs[0]
+        if part == "unit":
+            vals = ", ".join(f"{str(a['fiscal_year'])[2:]}={a['value']:.5g}->{b.value if b.value is None else format(b.value, '.5g')}" for a, b in xs[:2])
+            print(f"U {r['name'][:22]}|{SH[metric]}|{r['method'][:7]}|{vals}|{r['raw_value']}|{r['raw_unit']}|{l.why['unit'][-46:]}|{q[:52]}")
+        elif part == "year":
+            vals = ", ".join(f"{a['fiscal_year']}->{b.fiscal_year}:{a['raw_value']}" for a, b in xs[:4])
+            print(f"Y {r['name'][:22]}|{SH[metric]}|{r['method'][:7]}|{vals}|{(r['period_label'] or '')[:18]}|{(r['quote'] or '')[-60:]}")
+        else:
+            print(f"L {r['name'][:20]}|{SH[metric]}|{l.label}|{(r['quote'] or '').split(' | ')[0][:90]}|{l.why['label'][-60:]}")
+
+if part == "owner":
+    names = conn.execute("SELECT id, name, aliases FROM esg.companies").fetchall()
+    directory = [(n["name"], core(n["name"])) for n in names]
+    alias = {n["id"]: n["aliases"] for n in names}
+    have = {r["report_id"]: r["company_id"] for r in public}
+    counts = collections.Counter(r["report_id"] for r in public)
+    title = {r["id"]: (r["title"], r["file_name"], r["fiscal_year"]) for r in conn.execute("SELECT id, title, file_name, fiscal_year FROM esg.reports").fetchall()}
+    cname = {n["id"]: n["name"] for n in names}
+    verdicts = collections.Counter()
+    ids = sorted(have)
+    for i in range(0, len(ids), 200):
+        batch = ids[i:i + 200]
+        got = collections.defaultdict(list)
+        for r in conn.execute("SELECT report_id, page, array_agg(content ORDER BY ord) AS parts FROM esg.chunks WHERE report_id = ANY(%s) GROUP BY 1, 2", (batch,)).fetchall():
+            got[r["report_id"]].append(db.stitch(r["parts"]))
+        for rid in batch:
+            o = whose(cname[have[rid]], got[rid], directory, aliases=alias[have[rid]], title=title[rid][0])
+            verdicts[o.verdict] += 1
+            if o.verdict in ("other", "unseen") or o.verdict == "own" and o.other_pages > o.own:
+                print(f"O {o.verdict:6}|{cname[have[rid]][:34]}|fy{title[rid][2]}|r{rid}|n{counts[rid]}|own {o.own} weak {o.weak} of {o.pages}|{', '.join(f'{a[:26]} {b}' for a, b in o.others[:3])}|{(title[rid][0] or '')[:50]}")
+    print(verdicts, f"{time.time() - t0:.0f}s")
+conn.close()
