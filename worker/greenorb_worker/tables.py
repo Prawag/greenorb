@@ -410,6 +410,10 @@ def _section_scale(rows, parts, has_values, i: int, header_idx: int | None, fami
     return None
 
 
+_BARE_TOTAL = re.compile(r"^\W*(?:sub\W?|grand\s+)?totals?\W*$", re.I)
+_BLOCK_NAME = re.compile(r"^\W*scope\s*[1-3]\b(?![^a-z]*(?:and|&|\+))[^0-9]{0,60}$", re.I)
+
+
 def _their_sums(assigned: list[tuple[Cell, HeaderCol | None]], locale: str) -> list[tuple[Cell, HeaderCol | None]]:
     """Of three or more figures under one year, the one that is the sum of the others is the company's: "Parent 56,265 |
     Subsidiaries 1,551 | Group 57,816"."""
@@ -462,6 +466,17 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
             j -= 1
         nxt = next((k for k in range(i + 1, min(len(rows), i + 4)) if rows[k].y > row.y), None)
         below = col_text(rows[nxt]) if nxt is not None and not has_values[nxt] and rows[nxt].y - rows[i].y < 13 else ""
+
+        # "Scope 1 | Gas 1,881 | Coal 1,275 | Total 4,381 | Scope 2 | ...": a bare "Total" closes the block above it. The next
+        # line is the next block's name, not the rest of this label.
+        if _BARE_TOTAL.match(own):
+            title = next((rows[k].text for k in range(i - 1, max(-1, i - 14), -1) if not has_values[k] and _BLOCK_NAME.match(rows[k].text)), None)
+            closed = any(has_values[k] and _BARE_TOTAL.match(" ".join(c.text for c in parts[k][0])) for k in range(max(0, i - 14), i)
+                         if title is None or k > max(x for x in range(max(0, i - 14), i) if rows[x].text == title))
+            if title and not closed:
+                own, below = f"{title.strip()} {own}", ""
+            elif _BLOCK_NAME.match(below):
+                below = ""
 
         # A short continuation line right below belongs to this label ("Total energy consumed from" /
         # "renewable sources (A+B+C)"), so match on the joined text first.

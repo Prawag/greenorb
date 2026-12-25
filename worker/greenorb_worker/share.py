@@ -19,7 +19,7 @@ ENERGY, ELECTRICITY = "energy_renewable_pct", "electricity_renewable_pct"
 KEYS = (ENERGY, ELECTRICITY)
 
 _RENEWABLE = re.compile(r"\brenew\w*(?:\s*wable)?|\brenewbale\b|\bRE\b|\bgreen\s+(?:electricity|power|energy)\b|再生|可再生", re.I)
-_ELECTRIC = re.compile(r"\belectric\w*|\bpower\b|\bppas?\b|[電电]", re.I)
+_ELECTRIC = re.compile(r"\bre\s?100\b|\belectric\w*|\bpower\b|\bppas?\b|[電电]", re.I)
 _ENERGY = re.compile(r"\benerg\w+|\bresources?\s+in\s+total\s+energy|能源", re.I)
 
 # What the number counts instead of the company's use of energy.

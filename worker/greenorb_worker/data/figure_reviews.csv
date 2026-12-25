@@ -1,0 +1,9 @@
+# Figures somebody has read on their page and found not to be the whole company's, where no rule could tell.
+# report and file as in report_owners.csv (both must match); metric: one measure, or * for every measure on the page.
+report,file,page,metric,what_it_is
+1111,bank_of_chongqing_sustainability_report_2021.pdf,21,*,the head office only
+1462,brigade_enterprises_ltd._sustainability_report_2021.pdf,9,energy_renewable_pct,a number that could as well be the emission intensity printed beside it
+1876,china_merchants_shekou_industrial_zone_holdings_sustainability_report_2020.pdf,31,*,"the offices, a hotel and serviced apartments in Hong Kong only"
+1877,china_merchants_shekou_industrial_zone_holdings_sustainability_report_2022.pdf,56,*,"the offices, a hotel and serviced apartments in Hong Kong only"
+2071,citic_sustainability_report_2021.pdf,9,*,one of its businesses (Advanced Intelligent Manufacturing)
+3068,firstrand_sustainability_report_2021.pdf,110,*,its South African operations only
