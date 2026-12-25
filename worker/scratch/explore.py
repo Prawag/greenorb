@@ -8,7 +8,26 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from greenorb_worker import db
 from greenorb_worker.audit import settle
 from greenorb_worker.directory import aliases_of
+from greenorb_worker import evidence as ev
+from greenorb_worker.columns import years_in
 from greenorb_worker.evidence import look
+
+
+def shape(r, text):
+    """The years of the headings above a figure and the cells of its row: numbers only."""
+    lines = ev.clean_lines(text) if hasattr(ev, "clean_lines") else text.split("\n")
+    quote, raw = r["quote"] or "", str(r["raw_value"] or "").strip()
+    i = ev.find_row(lines, quote, raw)
+    if i is None:
+        return "not found"
+    table = r["method"] in ("table", "table+llm") and " | " in quote
+    parts = quote.split(" | ")
+    line_row = ev.row_in_line(lines[i], raw)
+    cells, spots = ev._row_cells(lines, i, raw, table, parts, line_row)
+    spot = ev._stand(lines, i, raw, table, parts, line_row, int(r["fiscal_year"]))
+    heads = [(i - u, years_in(lines[u])) for u in range(i - 1, max(-1, i - 46), -1) if len(set(years_in(lines[u]))) >= 2][:2]
+    one = [(i - u, years_in(lines[u])) for u in range(i - 1, max(-1, i - 25), -1) if len(set(years_in(lines[u]))) == 1][:2]
+    return f"{spot.kind if spot else None}|cells {' '.join(cells)[:90]}|at {spots}|line {len(line_row[1]) if line_row else None}|{heads}|{one}"
 
 SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
       "energy_total": "EN", "energy_renewable_pct": "RE", "electricity_renewable_pct": "REL", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
@@ -81,6 +100,8 @@ for i in range(0, len(ids), 80):
                 cov["after"].add((cid, r["metric"], r["fiscal_year"]))
             n["public before"] += was
             n["public after"] += now
+            if not now and checks[r["id"]][0] == "unproven" and "column could not be counted" in checks[r["id"]][1]:
+                lines.append(f"Z {r['id']}|{rs[0]['name'][:18]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{shape(r, texts.get((r['report_id'], r['page']), ''))}")
             if was and not now and checks[r["id"]][0] == "unproven":
                 lost.append(r["id"])
                 k = seen.get((r["id"], float(r["value"])))

@@ -31,7 +31,8 @@ _CHANGE = re.compile(
     r"%\s*(?:change|chg|var\w*)|(?:%|percent\w*)?\s*(?:change|variance|variation|difference|deviation|trend|evolution|growth|yoy|y-o-y|cagr)\b(?:\s*\(?%\)?)?"
     r"|\btargets?\b|\bgoals?\b|\bstatus\b|[Δ∆]|\(\+/-\)|\+/-", re.I)
 _GAP_WORDS = (r"current|previous|prior|last|this|reporting|comparative|base(?:line)?|reference|restated|revised|updated|audited|unaudited|assured|financial|fiscal|calendar|"
-              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|ended|ending|as|at|on|the|"
+              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|k?t?co2-?(?:e|eq)?|mt?co2-?(?:e|eq)?|scopes?|data|value|amount|consumption|emissions?|"
+              r"ended|ending|as|at|on|the|"
               r"jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|\d{1,2}(?:st|nd|rd|th)?|note|notes|kpmg|[ivx]{1,5}|[a-z]")
 _GAP = re.compile(rf"^(?:[\s*†‡§#^|()\[\]{{}}·•,;:/.%'\"+-]|\b(?:{_GAP_WORDS})\b|\d\)?)*$", re.I)
 
@@ -133,7 +134,7 @@ def years_in(text: str) -> list[int]:
 # ── the row ────────────────────────────────────────────────────────────────────────────────────
 _MARKS = re.compile(r"[*†‡#^§]+$")
 _BARE_YEAR = re.compile(r"^(?:19|20)\d\d$")
-_SMALL = re.compile(r"^\(?\d{1,2}\)?$")
+_SMALL = re.compile(r"^\(?\d{1,2}(?:,\d{1,2})*\)?$")          # the number of a note, or of two: "1,2"
 
 
 def join_percent(cells: list[str]) -> list[str]:
@@ -333,7 +334,7 @@ def by_change(lines: list[str], i: int, cells: list[str], at: int, stored: int, 
 _HEADS = re.compile(r"\b(?:units?|kpis?|metrics?|indicators?|restate\w*|parameters?|particulars|description|disclosures?)\b", re.I)
 _TOPIC = re.compile(r"\b(?:emissions?|energy|water|waste|ghg|co2\w*|scopes?|environment\w*|performance|fiscal|financial|year)\b", re.I)      # "Emissions 2022"
 _TELLS = re.compile(r"\b(?:in|to|from|since|until|than|was|were|we|our|vs|versus|compared|against|reduc\w+|achiev\w+|targets?|goals?|base\w*|by\s+(?:19|20)\d\d)\b", re.I)
-_AMOUNT = re.compile(r"(?<![\w.,])\d[\d.,]*\d(?![\w%]*\d)|(?<![\w.,])\d(?![\w.,])")
+_AMOUNT = re.compile(r"(?<![\w.,])(?:\d{3,}|\d[\d.,]*[.,]\d+)(?![\w%]*\d)")
 
 
 def _in_order(heading: list[int | None]) -> bool:
