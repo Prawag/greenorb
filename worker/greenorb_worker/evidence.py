@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 
 from .labels import contradiction, left_over, words_of
-from .metrics import METRICS, is_part, match_metric
+from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import find_periods, parse_number
 from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, scale_label
 
@@ -392,6 +392,48 @@ def share_columns(lines: list[str], i: int, cells: list[str], position: int, rea
     return None
 
 
+_ONE_PART = re.compile(r"\b(?:divisions?|segments?|subsidiar\w+|joint\s+ventures?|rental|associates?|manufacturing\s+(?:sites?|plants?|only)|head\s*office|headquarters|domestic|overseas|standalone)\b|\bpart\s+of\s+the\s+group\b", re.I)
+_WHOLE_COMPANY = re.compile(r"\b(?:group|consolidated|total|global|worldwide|company[\s-]?wide|overall)\b", re.I)
+
+
+def columns_of_parts(lines: list[str], i: int, cells: list[str], reach: int = 45) -> str | None:
+    """Why a year over the column does not make the figure the company's: every year stands over several columns (one for
+    each segment, region or entity), the row has more figures than the heading has years, or the table's own title or
+    heading names one part of the company. None when nothing of the sort is seen."""
+    figures = _numbers(cells)
+    for u in range(i - 1, max(-1, i - 1 - reach), -1):
+        cols = heading_columns(lines[u])
+        years = [c for c in cols if c is not None]
+        if len(set(years)) < 2:
+            continue
+        if len(years) > len(set(years)):
+            if len(figures) >= len(years) - 1 and len(figures) > len(set(years)):
+                return "each year stands over several columns, for parts of the company side by side"
+            return None
+        if len(figures) > len(years) and len(figures) != 2 * len(years) and len(cells) != 2 * len(years) and len([c for c in cells if not c.endswith("%")]) > len(cols):
+            return f"the row prints {len(figures)} figures under {len(years)} years"
+        for line in lines[max(0, u - 1): u + 1]:
+            words = re.sub(r"(?<!\w)[\d.,%()–-]+(?!\w)", " ", line)
+            if len(words.split()) <= 14 and not _WHOLE_COMPANY.search(words) and (_ONE_PART.search(words) or ONE_PLACE.search(words)):
+                return f"the table is headed \"{' '.join(words.split())[:60]}\""
+        return None
+    return None
+
+
+_LINKING = frozenset("the of in from for and to by at on with as per our was were is are total amounted reported approximately about value unit units".split())
+
+
+def word_beside(line_label: str, label: str) -> str | None:
+    """The last word before the number, when the row's label does not have it: "Gas 6 327" read as "Scope 1"."""
+    words = [w for w in words_of(line_label) if len(w) >= 3 and w not in _UNIT_WORDS and w not in _LINKING and not re.search(r"\d", w)]
+    if not words:
+        return None
+    last, mine = words[-1], set(words_of(label))
+    if last in mine or any(m.startswith(last[:5]) or last.startswith(m[:5]) for m in mine if len(m) >= 5 and len(last) >= 5):
+        return None
+    return last
+
+
 def both_ways(lines: list[str], i: int, cells: list[str], position: int, reach: int = 45) -> int | None:
     """The year over a cell when the nearest heading has another number of columns than the row: counted from the left
     and from the right, and only when both ways agree on it (or the heading's years outnumber nothing on either side)."""
@@ -508,6 +550,13 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         elif out.line is not None and (n := repeats(lines, out.line, line_row[0] if line_row else label, raw, metric)):
             out.label = "repeated"
             out.why["label"] = f"{n + 1} rows of the page carry this label with different numbers"
+        elif out.line is not None and (why := columns_of_parts(lines, out.line, _join_spaced(_cells(parts[-1]), raw) if table else line_row[1] if line_row else [])):
+            out.label = "repeated"
+            out.why["label"] = why
+        elif table and line_row and (word := word_beside(line_row[0], said)):
+            out.label = "extra"
+            out.left = [word]
+            out.why["label"] = f"on the page the number stands beside \"{word}\""
         else:
             out.label = "total"
 

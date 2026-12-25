@@ -48,6 +48,8 @@ def read_turnover(text: str) -> tuple[float, str, int, int] | None:
     for m in _TURNOVER.finditer(text):
         if not _CSR_CTX.search(text[max(0, m.start() - 500): m.end() + 500]):
             continue  # "turnover" in running text (attrition, product turnover share) is not this disclosure
+        if re.search(r"percent|%\s*(?:of|to)|as\s+a\s+share|\bper\s+(?:rupee|crore|₹)|intensity", text[max(0, m.start() - 60): m.start()], re.I):
+            continue  # "As a percentage to total turnover", with the amounts of the next table after it
         window = text[m.start(): m.end() + 90].split("\n\n")[0]
         cut = re.search(r"net\s*worth", window, re.I)
         if cut:
@@ -64,7 +66,7 @@ def read_turnover(text: str) -> tuple[float, str, int, int] | None:
                 continue  # item numbers such as "(ii)" or "23"
             per_crore = next((f for pat, f in _SCALE if pat.search(window)), None)
             if per_crore is None:
-                if value < 1e7:
+                if value < 1e8:
                     break  # no scale word and too small to be whole rupees: cannot tell lakh from crore
                 per_crore = 1e-7
             crore = value * per_crore

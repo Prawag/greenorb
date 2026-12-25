@@ -570,7 +570,7 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
             continue
         say = []
         if "label" in left and look.label == "repeated":
-            say.append(look.why["label"] + ", and none says it is the whole company's")
+            say.append(look.why["label"] + ", and nothing says this one is the whole company's")
         elif "label" in left:
             say.append(f"the row's label has words that do not fit a company total ({', '.join(look.left[:5])})" if look.left else "the row's label could not be read with certainty")
         if "unit" in left:
@@ -672,6 +672,42 @@ _AIM = re.compile(r"\b(?:targets?|goals?|aims?|aiming|aspir\w+|commit\w*|ambitio
 _SHARE_OF_PART = re.compile(r"\b(?:for|of)\s+(?:the\s+)?(?:district\s+heating|heating|combustibles|fuels?|vehicles?|fleet|lighting|cooling|one\s+plant|the\s+site)\b", re.I)
 
 
+def same_table_holds(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
+    """Water withdrawn and consumed stand in one table. When the withdrawal of a page turns out to be a part's (sites in
+    water-stressed areas, one of two rival tables), so is the consumption beside it, and the other way round."""
+    partial = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] in found
+               and (found[r["id"]][0] == "rivals" or "water-stressed" in found[r["id"]][1])}
+    shown = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] not in found}
+    return {r["id"]: "It stands in the same table as a water figure that is only a part of the company's." for r in rows
+            if r["metric"].startswith("water") and r["id"] not in found and r.get("page") and (r.get("report_id"), r.get("page")) in partial & shown}
+
+
+REVENUE_MIN = 10.0        # INR crore: nothing that files a BRSR sells less; a sum spent on a project does look like this
+_INTENSITY_OF = {"intensity_ghg_revenue": ("ghg_scope12_total",), "intensity_energy_revenue": ("energy_total",),
+                 "intensity_water_revenue": ("water_consumption", "water_withdrawal"), "intensity_waste_revenue": ("waste_generated",)}
+
+
+def intensity_holds(rows: list[dict]) -> dict[int, str]:
+    """Reported intensities that are not the amount divided by the turnover, where both are known for the year. "0.57
+    litres per million rupees" is 0.57 kilolitres: the report printed the wrong unit."""
+    best: dict[tuple[str, int], float] = {}
+    for r in sorted(rows, key=lambda r: tuple(r.get("rank") or ())):
+        best[(r["metric"], r["fiscal_year"])] = r["value"]
+    out = {}
+    for r in rows:
+        revenue = best.get(("revenue", r["fiscal_year"]))
+        if r["metric"] not in _INTENSITY_OF or not revenue or r["value"] <= 0 or r.get("verified"):
+            continue
+        amounts = [best[(m, r["fiscal_year"])] for m in _INTENSITY_OF[r["metric"]] if best.get((m, r["fiscal_year"]))]
+        if r["metric"] == "intensity_ghg_revenue" and not amounts:
+            s1, s2 = best.get(("ghg_scope1", r["fiscal_year"])), next((best[(k, r["fiscal_year"])] for k in SCOPE2 if (k, r["fiscal_year"]) in best), None)
+            amounts = [s1 + s2] if s1 is not None and s2 is not None else []
+        ratios = [r["value"] / (a / revenue) for a in amounts if a > 0]
+        if ratios and all(x > 2.5 or x < 0.4 for x in ratios):
+            out[r["id"]] = f"{_fold(ratios[0])} what this year's amount and turnover give; the unit printed beside it is probably wrong."
+    return out
+
+
 def share_hold(row: dict, page_text: str) -> str | None:
     """Why a renewable share is held: the sentence states an aim ("to increase the share of renewable energy to 30%"),
     or the share of one use of energy."""
@@ -683,6 +719,9 @@ def share_hold(row: dict, page_text: str) -> str | None:
     around = " ".join(lines[max(0, at - 2): at + 2]) if at is not None and " | " not in quote else quote.split(" | ")[0] if " | " in quote else quote
     if at is not None and " | " in quote and quote.split(" | ")[-1].strip() == raw:
         around = " ".join(lines[max(0, at - 2): at + 2])           # one number: a sentence cut in two, not a table
+    if raw and not raw.endswith("%") and at is not None and not re.search(rf"(?<![\d.,/-]){re.escape(raw)}\s*(?:%|per\s?cent)", " ".join(lines[max(0, at - 1): at + 2])) \
+            and "%" not in " ".join(quote.split(" | ")[:-1]) and "%" not in str(row.get("raw_unit") or "") + lines[at] and "percent" not in around.lower():
+        return "The number is not printed as a percentage."
     if _AIM.search(around):
         return "The text states an aim, not what was reached."
     if _SHARE_OF_PART.search(around):
@@ -746,6 +785,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     for r in live():
         if (hit := row_hold(r, r.get("report_id") in separated)):
             hold(r["id"], *hit)
+        elif r["metric"] == "revenue" and r["value"] < REVENUE_MIN:
+            hold(r["id"], "floor", f"{r['value']:,.2f} crore rupees is less than any company that files a BRSR sells: another amount was read.")
 
     def points(metric: str) -> list[Point]:
         return [Point(r["id"], r["fiscal_year"], r["value"], bool(r.get("verified")), tuple(r.get("rank") or ()))
@@ -767,6 +808,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(pid, *hit)
             for pid, why in rival_holds(live(), confirmations(live(), looks), looks).items():
                 hold(pid, "rivals", why)
+        for pid, why in same_table_holds(rows, found).items():
+            hold(pid, "label", why)
         for metric in OFFICE_CEILING:
             for pid, why in sector_holds(points(metric), metric, sector).items():
                 hold(pid, "sector", why)
@@ -854,6 +897,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             hold(pid, "total_vs_parts", why)
         if len(found) == before:
             break
+    for pid, why in intensity_holds(live()).items():
+        hold(pid, "ratio", why)
     return found
 
 

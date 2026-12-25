@@ -89,7 +89,7 @@ _BRSR_WASTE_TOTAL = re.compile(r"^\s*total\s*\(\s*a\s*\+\s*b\s*\+\s*c", re.I)
 
 # ── Rows that are part of the total, not the total ───────────────────────────────────────────────
 # One place or one business of the company. Case matters: "US" is a region, "us" is not.
-_ONE_PLACE = re.compile(r"\b(?:UK|USA|US|EMEA|APAC|Asia[- ]Pacific|North America|Latin America|South America|Europe)\b(?!\s+(?:gallons?|GAAP|EPA|dollars?|SEC))")
+ONE_PLACE = re.compile(r"\b(?:UK|USA|US|EMEA|APAC|Asia[- ]Pacific|North America|Latin America|South America|Europe)\b(?!\s+(?:gallons?|GAAP|EPA|dollars?|SEC))")
 _ONE_BUSINESS = re.compile(r"same[- ]store|\bhead\s+office|\boffice\s+(?:energy|vehicles?|buildings?)|\brefiner(?:y|ies)\b|\bby\s+(?:segment|division|region|country)\b|business\s+(?:unit|division)", re.I)
 _NOT_ALL = re.compile(
     r"^\W*proportion\s+of|\bnot\s+(?:included\s+in\s+)?\(?scope|"
@@ -108,7 +108,7 @@ def is_part(label: str, metric: str) -> bool:
         return False
     t = re.sub(r"\s+", " ", label)
     plain = re.sub(r"\([^()]*\)", " ", t)
-    if _NOT_ALL.search(t) or _ONE_BUSINESS.search(plain) or _ONE_PLACE.search(plain):
+    if _NOT_ALL.search(t) or _ONE_BUSINESS.search(plain) or ONE_PLACE.search(plain):
         return True
     if metric == "ghg_scope3":
         up, down = re.search(r"\bupstream(?![a-z])", t, re.I), re.search(r"\bdownstream(?![a-z])", t, re.I)
