@@ -63,8 +63,7 @@
           "target": {
             "key": "x-greenorb-origin"
           },
-          "args": "plain-value",
-          "env": []
+          "args": "plain-value"
         }
       ],
       "dest": "https://postman-echo.com/headers"
