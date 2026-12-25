@@ -29,6 +29,83 @@ def shape(r, text):
     one = [(i - u, years_in(lines[u])) for u in range(i - 1, max(-1, i - 25), -1) if len(set(years_in(lines[u]))) == 1][:2]
     return f"{spot.kind if spot else None}|cells {' '.join(cells)[:90]}|at {spots}|line {len(line_row[1]) if line_row else None}|{heads}|{one}"
 
+def once_more(r, text):
+    """The other reader again, with what an eye would set aside: percentages, the numbers of notes, a heading on two lines,
+    a number printed twice. True when a heading (or, for a lone figure, the nearest year) puts it under its stored year."""
+    lines = text.split("\n")
+    raw = str(r["raw_value"] or "").strip()
+    q = (r["quote"] or "")
+    words = {w for w in _re.findall(r"[a-z]{3,}", q.lower())}
+    nums = set(_re.findall(r"\d[\d.,]*\d", q))
+    year = int(r["fiscal_year"])
+    ranked = sorted(((len(words & set(_re.findall(r"[a-z]{3,}", l.lower()))) + 2 * len(nums & set(_re.findall(r"\d[\d.,]*\d", l))), -i) for i, l in enumerate(lines) if raw and raw in l), reverse=True)
+    if not ranked:
+        return "no line"
+    i = -ranked[0][1]
+    toks = _re.sub(r"(?<=\d)(?=[A-Za-z]{3,})|(?<=[a-z)])(?=\d{1,3}(?:,\d{3})+)", " ", lines[i]).split()
+    strip = lambda t: _re.sub(r"[*†‡#^§]+$", "", t.strip("();:"))
+    spots = [k for k, t in enumerate(toks) if strip(t).rstrip("%") == strip(raw).rstrip("%")]
+    if not spots:
+        return "glued"
+    verdicts = []
+    for at in spots:
+        a = b = at
+        while a and CELL.match(toks[a - 1]) and not (_re.fullmatch(r"\d", strip(toks[a - 1])) and a >= 2 and _re.search(r"scope|and|&|\+|,$|category", toks[a - 2], _re.I)):
+            a -= 1
+        while b + 1 < len(toks) and CELL.match(toks[b + 1]):
+            b += 1
+        run = list(range(a, b + 1))
+        plain = [k for k in run if k == at or not toks[k].endswith(("%", "%)"))]
+        small = lambda k: _re.fullmatch(r"\(?\d{1,2}(?:,\d{1,2})*\)?", toks[k]) is not None and k != at
+        options = [run, plain]
+        big = [k for k in plain if len(_re.sub(r"\D", "", toks[k])) >= 3]
+        if len(big) >= 1 and at in big:
+            cut = plain[:]
+            while cut and small(cut[0]):
+                cut = cut[1:]
+            options.append(cut)
+            cut2 = cut[:]
+            while cut2 and small(cut2[-1]):
+                cut2 = cut2[:-1]
+            options += [cut2, [k for k in plain if not small(k)]]
+        options = [o for o in options if at in o]
+        if any(len(o) == 1 for o in options[1:2]):
+            own = {y for y in years_plain(lines[i]) if 1990 <= y <= 2030}
+            if own == {year}:
+                return "ok"
+            for u in range(i - 1, max(-1, i - 13), -1):
+                ys = {y for y in years_plain(lines[u]) if 1990 <= y <= 2026}
+                if ys:
+                    verdicts.append("ok" if ys == {year} else f"lone:{sorted(ys)[:4]}")
+                    break
+            else:
+                verdicts.append("lone:none")
+            continue
+        heads = []
+        for u in range(i - 1, max(-1, i - 46), -1):
+            ys = years_plain(lines[u])
+            if len(set(ys)) >= 2:
+                heads.append((u, ys))
+                for v in (u - 1, u - 2, u + 1):
+                    if 0 <= v < i and v != u and (more := years_plain(lines[v])) and not set(more) & set(ys):
+                        heads.append((u, sorted(ys + more, reverse=ys[0] > ys[-1])))
+            if len(heads) >= 6:
+                break
+        got = None
+        for u, ys in heads:
+            for o in options:
+                if len(ys) == len(o):
+                    got = "ok" if ys[o.index(at)] == year else f"year:{ys[o.index(at)]}"
+                    break
+                if len(ys) == 2 * len(o) and ys[:len(o)] == ys[len(o):]:
+                    got = "ok" if ys[o.index(at)] == year else f"year:{ys[o.index(at)]}"
+                    break
+            if got:
+                break
+        verdicts.append(got or f"no count {[len(o) for o in options][:3]} {[len(y) for _, y in heads][:3]}")
+    return "ok" if "ok" in verdicts else verdicts[0]
+
+
 SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
       "energy_total": "EN", "energy_renewable_pct": "RE", "electricity_renewable_pct": "REL", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
 part = sys.argv[1] if len(sys.argv) > 1 else "audit"
@@ -231,7 +308,10 @@ for i in range(0, len(ids), 80):
                     o = other_reader(r, texts.get((r["report_id"], r["page"]), ""))
                     n["other reader " + o[0] + ("" if o[0] != "ONE" else " same" if o[1] == {int(r["fiscal_year"])} else " several" if int(r["fiscal_year"]) in o[1] else " none" if not o[1] else " another")] += 1
                     if o[0] != "OK" and not (o[0] == "ONE" and o[1] == {int(r["fiscal_year"])}) and not confirmed(r, rs, checks):
-                        lines.append(f"W {o[0]}|{rs[0]['name'][:18]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|{r['report_id']}:{r['page']}|{r['raw_value']}|{kk.seen}|{kk.unit}|{(r['method'] or '')[:5]}|{float(fixes[r['id']][0] if r['id'] in fixes else r['value']):.6g}")
+                        two = once_more(r, texts.get((r["report_id"], r["page"]), ""))
+                        n["other reader, second look " + ("ok" if two == "ok" else two.split(":")[0][:8])] += 1
+                        if two != "ok":
+                            lines.append(f"W {two[:34]}|{rs[0]['name'][:18]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|{r['report_id']}:{r['page']}|{r['raw_value']}|{kk.seen}|{kk.unit}|{(r['method'] or '')[:5]}|{float(fixes[r['id']][0] if r['id'] in fixes else r['value']):.6g}")
                     if o[0] in ("YEAR", "YEAR?") or (o[0] == "ONE" and o[1] and int(r["fiscal_year"]) not in o[1]):
                         lines.append(f"X {o[0]}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{str(o[1])[:40]}|{o[2]}|{kk.seen}/{kk.year}|{confirmed(r, rs, checks)}")
                 UNITS[r["id"]] = (k.unit if (k := seen.get((r["id"], float(r["value"])))) else "-")

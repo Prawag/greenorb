@@ -508,7 +508,9 @@ def method_below(lines: list[str], i: int) -> str | None:
     top = i
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
         top -= 2                          # figures, method, figures, method: which of the two comes first?
-    return None if named(top - 1) else named(i + 1)
+    if named(top - 1) or top >= 2 and not _figures(lines[top - 1]) and named(top - 2):
+        return None                       # a label of two lines at the top: "Location-based Scope 2 | emissions (production | companies) 3.520"
+    return named(i + 1)
 
 
 def method_word(label: str) -> str | None:
@@ -578,9 +580,28 @@ def told_after(lines: list[str], i: int, raw: str, label: str, metric: str) -> s
         return "the starting point of a change (\"from ... to ...\")"
     if metric == "ghg_scope3" and (m := _CATEGORY.match(rest)):
         return f"one category of Scope 3 ({m.group(1).lower()})"
-    if metric == "ghg_scope3" and (m := next((m for x in lines[i + 1: i + 4] if (m := re.fullmatch(r"\W*category\s+(\d{1,2})\W*", x, re.I))), None)):
+    if metric == "ghg_scope3" and (m := next((m for x in lines[i + 1: i + 4] if (m := re.fullmatch(r"\s*\(\s*category\s+(\d{1,2})\s*\)\W*", x, re.I))), None)):
         return f"one category of Scope 3 (category {m.group(1)})"          # "Scope 3 Emissions 132 | arising from the end use of sold products | (Category 11)"
     return None
+
+
+_A_UNIT = r"(?:(?:metric|short|tonnes?|tons?|t|mt|kt|tco\w*|mtco\w*|ktco\w*|co2\w*|e|eq|equivalents?|million|thousand|of|carbon|dioxide|emissions?|ghg|greenhouse|gas(?:es)?)\b\W*){1,8}"
+_SCOPE_AFTER = re.compile(rf"^\W*{_A_UNIT}(?P<verb>(?:(?:were|was|are|is|in|from|for|under|as|to|being|correspond\w*|relat\w+|belong\w*|attribut\w+|classified|direct|indirect|our|the)\b\W*){{0,5}})"
+                          r"scopes?\s*(?P<n>[123])\b(?!\s*(?:and|&|\+|,|/|-)\s*(?:scopes?\s*)?[123]\b)(?P<rest>[^.;,\d]{0,40})", re.I)
+
+
+def scope_after(lines: list[str], i: int, raw: str) -> tuple[int, str | None] | None:
+    """(scope, "market" or "location") when a sentence names the scope behind the number: "147,758 tCO2e were Scope 1, and
+    25,035 tCO2e were Scope 2 market-based (156,753 tCO2e Scope 2 location-based)". In "Scope 1 98 t Scope 2 35 t" the
+    word behind 98 t belongs to the next number: without a verb, it counts only inside brackets."""
+    rest = " ".join([lines[i].partition(raw)[2], *lines[i + 1: i + 3]])
+    m = _SCOPE_AFTER.match(rest)
+    if m is None or not (m.group("verb").strip() or re.match(r"[^()\d]*\)", rest[m.start("rest"):])):
+        return None
+    if m.group("verb").strip().lower().rstrip(" ,") in ("our", "the", "direct", "indirect") or re.match(r"[^.;()]{0,25}\b(?:were|was|are|is|amounted|totall?ed|stood|of)\s+\d", rest[m.end("n"):], re.I):
+        return None                       # "... tonnes. Our Scope 2 emissions were 35"
+    how = _METHOD.search(m.group("rest"))
+    return int(m.group("n")), how.group(1).lower() if how else None
 
 
 def beside_another(line_label: str, label: str) -> str | None:
@@ -1311,11 +1332,11 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
             verdict, why = None, f"on the page this number stands beside \"{other}\""
     elif line_row:
         label = line_row[0]
-        joined = bool(out.line) and re.match(r"\W*[a-z]", label) and not _figures(lines[out.line - 1].replace("100%", ""))
+        joined = bool(out.line) and re.match(r"\W*[a-z]", label) and not _figures(lines[out.line - 1].replace("100%", "")) and not re.search(r"[A-Za-z]{3}", lines[out.line].partition(raw)[2])
         if joined:
             label = f"{lines[out.line - 1].strip()} {label}"          # "Data centers matched with 100% | renewable electricity 12%"
         verdict, why = row_verdict(f"{label} {line_row[2]}", raw, " ".join(line_row[1]), around)
-        final = joined and verdict is None and is_final(why) and not why.startswith("words")
+        final = bool(joined) and verdict is None and is_final(why)
     if table:
         final = is_final(why) or len(parts[-1].split()) > 1
     if verdict is None and out.line is not None and not final:
@@ -1437,6 +1458,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.why["scopes"] = f"the label goes on: \"{whole[-60:]}\""
         wants = _OF_METRIC.get(metric)
         beside = scopes_in(line_row[0]) if line_row else set()
+        after = scope_after(lines, out.line, raw) if wants and not table and out.line is not None and raw in lines[out.line] else None
+        if after:
+            beside = {after[0]}           # the words behind the number name it, not those before
+            out.why.pop("scopes", None)
         if wants and beside and (beside - wants or not beside & wants or (table and len(wants) == 2 and beside != wants and _ends_there(lines, out.line, line_row[0]))):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
@@ -1444,7 +1469,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw, metric, f"{line_row[0]} {line_row[2]}" if line_row else "")):
             says = f"a part: \"{hit}\""
-        if not says and wants and line_row and out.line is not None:
+        if not says and wants and line_row and out.line is not None and not after:
             says = total_of_another_scope(lines, out.line, line_row[0], wants) or block_of_another_scope(lines, out.line, line_row[0], wants)
         if not says and line_row and out.line is not None:
             own = line_row[0]
@@ -1555,7 +1580,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.label = "extra"                # "all other indirect GHG emissions (Scope 3) | 18": the number of a note
             out.why["label"] = "a lone number of one or two digits with no unit of its own, which may be a note's"
         below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
-        if below:
+        if after and after[1] and metric.startswith("ghg_scope2"):
+            out.metric = f"ghg_scope2_{after[1]}" if metric != f"ghg_scope2_{after[1]}" else None
+        elif below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
         elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None)
                                                                            or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):
@@ -1686,6 +1713,9 @@ def under_relative_years(lines: list[str], i: int, reach: int = REACH) -> bool:
     return False
 
 
+_AIMED = re.compile(r"\btargets?\b|\bmilestones?\b|\bgoals?\b|\b20(?:2[89]|[345]\d)\b", re.I)
+
+
 def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: str, table: bool, parts: list[str], line_row, doc_year: int | None) -> None:
     """The year: the heading over this column, counted."""
     label_of_year = str(row.get("period_label") or "")
@@ -1703,8 +1733,10 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         spot = by_change(lines, out.line, cells, spots[0], year, doc_year) or spot
     printed_row, places = _row_cells(lines, out.line, raw, False, parts, line_row) if line_row else (cells, spots)          # the reader may have kept one cell of it
     if spot and spot.kind in ("exact", "agrees") and spot.year == year and spot.line is not None and len(places) == 1 and (latest := latest_by_changes(lines, out.line, printed_row)) is not None:
-        heads = {y for u in range(max(0, spot.line - 2), min(out.line, spot.line + 3)) if u == spot.line or len(lines[u].split()) <= 12 for y in years_in(lines[u]) if doc_year is None or y <= doc_year}
-        if heads and (year == max(heads)) != (places[0] == latest):
+        block = range(max(0, spot.line - 2), min(out.line, spot.line + 3))
+        heads = {y for u in block if u == spot.line or len(lines[u].split()) <= 12 for y in years_in(lines[u]) if doc_year is None or y <= doc_year}
+        aims = any(_AIMED.search(lines[u]) or any(y >= 2028 for y in years_in(lines[u])) for u in block)           # its changes may be those of a milestone
+        if heads and not aims and (year == max(heads)) != (places[0] == latest):
             # "2021 | 2022 | 2022 after recalculation | 2023": 16,169 12,824 20,463 18,545 44.61% -9.38% (Eurobank).
             out.year, out.seen = CONFLICT, "change"
             out.why["year"] = f"the changes printed in its row say that {printed_row[latest]} is the latest year's figure"
