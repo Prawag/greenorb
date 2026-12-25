@@ -48,6 +48,7 @@ class Look:
     seen: str = ""                          # where the year was found: exact, agrees, row, beside, told, line, block, page ... (for listing the figures that rest on little)
     metric: str | None = None               # the measure its words name, when the metric has two (renewable energy, renewable electricity)
     parts: tuple[str, ...] = ()             # what the rows right under it print as "of which", in the figure's own column
+    newest: int | None = None               # the latest year in the heading its column was counted under
     why: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -1877,6 +1878,10 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     if total is None and len(spots) == 1 and not (spot and spot.kind in ("exact", "share") and spot.year == year):
         spot = by_change(lines, out.line, cells, spots[0], year, doc_year) or spot
     printed_row, places = _row_cells(lines, out.line, raw, False, parts, line_row) if line_row else (cells, spots)          # the reader may have kept one cell of it
+    if spot and spot.kind in ("exact", "agrees") and spot.line is not None:
+        block = range(max(0, spot.line - 1), min(out.line, spot.line + 2))
+        if not any(_AIMED.search(lines[u]) for u in block):
+            out.newest = max((y for y in years_in(lines[spot.line])), default=None)
     if spot and spot.kind in ("exact", "agrees") and spot.year == year and spot.line is not None and len(places) == 1 and (latest := latest_by_changes(lines, out.line, printed_row)) is not None:
         block = range(max(0, spot.line - 2), min(out.line, spot.line + 3))
         heads = {y for u in block if u == spot.line or len(lines[u].split()) <= 12 for y in years_in(lines[u]) if doc_year is None or y <= doc_year}
