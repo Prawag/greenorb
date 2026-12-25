@@ -144,3 +144,51 @@ def test_a_form_that_covers_the_year_after_the_one_in_its_file_name():
 def test_employees_that_became_workers():
     rows = [row("employees_total", y, v, 3) for y, v in ((2022, 13080), (2023, 16456), (2024, 16550), (2025, 3390))]
     assert set(company_checks(rows)) == {rows[3]["id"]}
+
+
+def test_a_part_or_a_slip_beside_the_intensity_says_nothing():
+    q = "Water intensity per rupee of turnover (Total water consumption / Revenue from operations)"
+    # Cartrade: 5,387 kl withdrawn, "131" consumed, and 0.0000029 kl per rupee of a turnover of 187 crore.
+    rows = [row("water_withdrawal", 2024, 5387, 30), row("water_consumption", 2024, 131, 30), row("intensity_water_revenue", 2024, 29, 30, "0.0000029", quote=q), row("revenue", 2024, 186.68, 5),
+            row("energy_total", 2024, 649.444, 29), row("intensity_energy_revenue", 2024, 3.6111, 29, "0.0000013")]
+    assert held(rows) == set()
+    # Adani Energy Solutions: the page has the total from renewable sources, the total of both stands in another report.
+    rows = [row("energy_total", 2023, 3435.6, 351), row("intensity_energy_revenue", 2023, 661.865, 351, "0.0002382715"), row("energy_total", 2023, 9160518, 147, report=2),
+            row("water_consumption", 2023, 26854, 360), row("intensity_water_revenue", 2023, 1.94, 360, "0.0000001940", quote=q)]
+    assert held(rows, {rows[0]["id"]: ("label", "the renewable part")}) == set()
+    # A row nobody can name beside it (one port of Adani Ports) is no better.
+    rows = [row("energy_total", 2019, 3350, 51), row("intensity_energy_revenue", 2019, 49.1667, 50, "177"), row("energy_total", 2019, 583611, 55), row("intensity_waste_revenue", 2019, 0.57, 153, "0.57"), row("waste_generated", 2019, 6800, 154)]
+    assert held(rows, {rows[0]["id"]: ("unproven", "the row's label could not be read")}) == {("intensity_energy_revenue", 2019), ("intensity_waste_revenue", 2019)}
+    assert turnover_holds(rows, {rows[0]["id"]: ("unproven", "")}, set(), {rows[0]["id"]}) == {}
+
+
+def test_one_year_corrected_is_not_another_way_of_counting():
+    """Adobe's waste of 2020 was 1,802 t in one report and 803 t in the next, which still prints 1,850 t for 2019."""
+    from greenorb_worker.audit import counted_the_old_way
+    q, q2 = "Total waste generated (metric tons) | 1,581 1,850 1,802", "Total waste generated | 1,850 803 1,189"
+    rows = [row("waste_generated", y, v, 25, quote=q, report_year=2020) for y, v in ((2018, 1581), (2019, 1850), (2020, 1802))]
+    rows += [row("waste_generated", y, v, 29, report=2, quote=q2, report_year=2021) for y, v in ((2019, 1850), (2020, 803), (2021, 1189))]
+    found, over = {rows[2]["id"]: ("rivals", "")}, {rows[2]["id"]: (803 / 1802, 2021)}
+    assert counted_the_old_way(rows, found, over) == {}
+    rows[3]["value"] = 900.0               # the newer report gives 2019 anew as well
+    assert counted_the_old_way(rows, {**found, rows[1]["id"]: ("rivals", "")}, {**over, rows[1]["id"]: (900 / 1850, 2021)}) == {rows[0]["id"]: counted_the_old_way(rows, {**found, rows[1]["id"]: ("rivals", "")}, {**over, rows[1]["id"]: (900 / 1850, 2021)})[rows[0]["id"]]}
+
+
+def test_a_report_dated_anew_stays_as_it_is():
+    """What the first run moves with its report, the next one finds in place."""
+    from greenorb_worker.audit import settle
+    from greenorb_worker.evidence import look
+    page = {33: "7. Details of greenhouse gas emissions\nParameter FY 2024-25 FY 2023-24\nTotal Scope 1 emissions (tCO2e) 23,000 24,000\nTotal Scope 2 emissions (tCO2e) 71,000 73,000",
+            4: "20. Details as at the end of Financial Year:\n3. Total employees (D + E) 48222 44941 93.20% 3281 6.80%"}
+    base = {"report_id": 1327, "report_year": 2024, "method": "table", "raw_unit": "tonnes", "period_label": "FY 2023-24", "confidence": 0.9, "verified": False}
+    rows = [{**base, "id": 1, "metric": "ghg_scope1", "fiscal_year": 2024, "value": 24000.0, "raw_value": "24,000", "page": 33, "quote": "Total Scope 1 emissions (tCO2e) | 23,000 24,000"},
+            {**base, "id": 2, "metric": "ghg_scope2", "fiscal_year": 2024, "value": 73000.0, "raw_value": "73,000", "page": 33, "quote": "Total Scope 2 emissions (tCO2e) | 71,000 73,000"},
+            {**base, "id": 3, "metric": "employees_total", "fiscal_year": 2024, "value": 48222.0, "raw_value": "48222", "raw_unit": "people", "period_label": None, "page": 4, "quote": "3. | Total employees (D + E) | 48222 | 44941 | 93.20% | 3281 | 6.80%"}]
+    see_ = lambda r: look(r, page[r["page"]], company="Bharat Heavy Electricals", doc_year=r.get("report_year"))  # noqa: E731
+    one = settle(rows, country="India", today=2026, look_at=see_)
+    assert (one.holds, one.reports, one.years, one.dated) == ({}, {1327: 2025}, {3: 2025}, {3})
+    rows[2].update(fiscal_year=2025, period_label="FY2025 (report year)")
+    for r in rows:
+        r["report_year"] = 2025
+    two = settle(rows, country="India", today=2026, look_at=see_)
+    assert (two.holds, two.reports, two.years, two.values) == ({}, {}, {}, {})

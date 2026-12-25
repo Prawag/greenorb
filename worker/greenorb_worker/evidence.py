@@ -1860,6 +1860,7 @@ def under_relative_years(lines: list[str], i: int, reach: int = REACH) -> bool:
 
 
 _AIMED = re.compile(r"\btargets?\b|\bmilestones?\b|\bgoals?\b|\b20(?:2[89]|[345]\d)\b", re.I)
+_NOT_YET = re.compile(r"\bplan(?:ned)?\b|\bforecasts?\b|\bbudget|\bexpected\b|\boutlook\b|\bprojected\b|\bestimate[ds]?\b", re.I)       # "2013 2014 2015 2016 (Plan)"
 
 
 def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: str, table: bool, parts: list[str], line_row, doc_year: int | None) -> None:
@@ -1880,7 +1881,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     printed_row, places = _row_cells(lines, out.line, raw, False, parts, line_row) if line_row else (cells, spots)          # the reader may have kept one cell of it
     if spot and spot.kind in ("exact", "agrees") and spot.line is not None:
         block = range(max(0, spot.line - 1), min(out.line, spot.line + 2))
-        if not any(_AIMED.search(lines[u]) for u in block):
+        if not any(_AIMED.search(lines[u]) or _NOT_YET.search(lines[u]) for u in block):
             out.newest = max((y for y in years_in(lines[spot.line])), default=None)
     if spot and spot.kind in ("exact", "agrees") and spot.year == year and spot.line is not None and len(places) == 1 and (latest := latest_by_changes(lines, out.line, printed_row)) is not None:
         block = range(max(0, spot.line - 2), min(out.line, spot.line + 3))
