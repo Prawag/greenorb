@@ -991,12 +991,19 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
 _ABLED = re.compile(r"differently\s+abled", re.I)
 
 
+_ANNUAL = re.compile(r"\b(?:annual|integrated)\s+(?:integrated\s+)?report\s*(?:FY\s*)?((?:19|20)\d\d)\s*[-–/]\s*((?:20)?\d\d)(?!\d)", re.I)
+
+
 def _look_at_denominator(out: Look, row: dict, lines: list[str], page_text: str, raw: str, doc_year: int | None) -> None:
     """Turnover and headcount of BRSR Section A, read again with today's rules on the page's text. Both are the report's
     own year's (or the date's the sentence gives)."""
     out.unit = ROW
     year = int(row["fiscal_year"])
     out.year, out.firm = COVER if doc_year == year else NEARBY, True
+    if len(said := {int(m.group(1)) + 1 for m in _ANNUAL.finditer(page_text) if (int(m.group(1)) + 1) % 100 == int(m.group(2)[-2:])}) == 1 and said != {year}:
+        # "Annual Report 2022-23" at the foot of a page filed under 2022.
+        out.year, out.firm, out.fiscal_year, out.counted = CONFLICT, False, next(iter(said)), True
+        out.why["year"] = f"the page is of the annual report for {out.fiscal_year}"
     if row["metric"] == "revenue":
         hit = read_turnover(page_text)
         if hit is None:

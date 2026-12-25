@@ -639,6 +639,25 @@ def test_which_pages_a_second_reader_is_shown(conn):
     assert asked() == {12}                                                              # read once, not asked again
 
 
+def test_a_report_read_again_keeps_what_the_second_reader_said(conn):
+    from types import SimpleNamespace
+
+    from greenorb_worker.pipeline import READER_VERSION
+    from greenorb_worker.tables import Candidate
+    c, r = _report(conn, "Read Again Co", status="processed", fiscal_year=2024, file_sha256="a1" * 32)
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2023, 2024), (1_100, 1_200), page=11)
+    raws = {y: _row(conn, "metrics", i)["raw_value"] for y, i in ids.items()}
+    db.save_second(conn, {ids[2024]: {"v": 1, "by": "t", "figures": []}})
+    assert db.report_with_sha(conn, "a1" * 32)["reader"] == 1                            # read before readers were numbered
+    read = lambda y, raw: Candidate("ghg_scope1", y, float(raw.replace(",", "")), "tCO2e", raw, "tonnes", 11, f"Scope 1 | {raw}")  # noqa: E731
+    result = {"candidates": [read(2024, raws[2024]), read(2023, "999")], "flags": [], "chunks": [], "assurance": SimpleNamespace(level="none", provider=None, page=None), "page_count": 20, "fiscal_year": 2024,
+              "period_label": "2024", "frameworks": [], "stats": {"reader": READER_VERSION, "llm_status": "used"}}
+    db.save_results(conn, report=db.load_report(conn, r), result=result)
+    now = {m["raw_value"]: m["second_read"] for m in conn.execute("SELECT raw_value, second_read FROM esg.metrics WHERE report_id = %s", (r,)).fetchall()}
+    assert now[raws[2024]] == {"v": 1, "by": "t", "figures": []} and now["999"] is None   # another number, another question
+    assert db.report_with_sha(conn, "a1" * 32)["reader"] == READER_VERSION
+
+
 def test_history_holds_only_earlier_reports(conn):
     c, early = _report(conn, "History Co", status="processed", fiscal_year=2024)
     late = conn.execute("""INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year)

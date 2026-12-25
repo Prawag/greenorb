@@ -256,3 +256,19 @@ def test_the_total_under_a_title_by_country():
     assert see(page, "Total energy consumption (MWh) | 457,054 489,094 528,894", "528,894", 2023, "energy_total", company="Bank of Montreal").whole
     page = ["CATEGORY 2021 2022 2023", "Activity related to energy consumption (not 16,210 75,272 42,809", "scope 1 or scope 2)", "Investments 27,022 94,076 124,639", "Total (tCO2e) 2,436,684 2,764,889 5,870,253"]
     assert see(page, "Total Scope 3 | 2,436,684 2,764,889 5,870,253", "5,870,253", 2023, "ghg_scope3").label == "total"
+
+
+def test_intensities_that_are_something_else():
+    from greenorb_worker.audit import label_hold, series_holds, Point
+    row = lambda label, metric="intensity_water_revenue": dict(metric=metric, method="table", quote=f"{label} | KL | 19,643 20,880", raw_value="19,643", raw_unit="KL")  # noqa: E731
+    assert "Two rows" in label_hold(row("Total volume of water consumption (in kilolitres) 1 Water intensity per rupee of turnover"))
+    assert "Another intensity" in label_hold(row("Energy intensity per rupee of turnover adjus", "intensity_energy_revenue"))
+    assert label_hold(row("Water intensity per rupee of turnover (Total water consumption / Revenue from operations)")) is None
+    assert set(series_holds([Point(1, 2023, 4000.0), Point(2, 2025, 3.437)], "both", 8.0, 0.0)) == {1, 2}
+    assert not series_holds([Point(1, 2024, 0.05), Point(2, 2025, 0.56)], "both", 8.0, 0.0)
+
+
+def test_the_year_of_the_annual_report_a_page_belongs_to():
+    page = ["23. Whether CSR is applicable as per section 135 of Companies Act, 2013: Yes", "Turnover Rs. 8,684.3 Cr.", "Net worth (in Rs.) Rs. 6,286.9 Cr.", "Annual Report 2022-23 5"]
+    k = see(page, "…Whether CSR is applicable as per section 135 of Companies Act, 2013: Yes Turnover Rs. 8,684.3 Cr.", "8,684.3", 2022, "revenue", method="text", doc=2022, company="Dabur India")
+    assert (k.year, k.fiscal_year, k.counted) == ("conflict", 2023, True)

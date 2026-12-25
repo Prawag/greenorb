@@ -226,7 +226,8 @@ becomes "Tata Steel Ltd") and matches it to existing companies, ignoring suffixe
 notes in brackets. File names that carry no company name ("2025_q-1,2_…") are skipped. Files are
 de-duplicated by SHA-256 across all companies, so one PDF saved under several names is read once. It
 processes each batch before reading more, so figures appear while it runs, and it can be stopped and
-restarted. `--retry-empty` re-reads reports whose earlier pass found no figures. Jobs for local files are
+restarted. `--retry-empty` re-reads reports whose earlier pass found no figures, `--retry-old` those that an earlier
+version of the table reader read (`pipeline.READER_VERSION`). Jobs for local files are
 only taken by a worker on the same machine; the GitHub Actions worker leaves them alone. Add `--store-files`
 to keep the PDFs in Postgres so "Open PDF" works (this uses database storage; page text is always kept,
 so the evidence view works without it).

@@ -635,7 +635,7 @@ def _report_llm(settings: Settings) -> bool:
 
 def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, process: bool, pattern: str, batch: int,
              retry_empty: bool = False, workers: int = 1, screen: bool = True, db_limit_mb: float = 0,
-             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False, retry_suspect: bool = False) -> int:
+             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False, retry_suspect: bool = False, retry_old: bool = False) -> int:
     """Register local PDFs and read them, so figures appear while it runs.
 
     Safe to stop and restart: files already registered (by content hash) are skipped. Files that are not
@@ -645,6 +645,8 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
     conn = _connect(settings)
+    from .pipeline import READER_VERSION
+
     suspect_ids: set[int] = set()
     if retry_suspect:
         from .units import SUSPECT_BELOW
@@ -718,7 +720,8 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
             sha = hashlib.sha256(data).hexdigest()
             same = db.report_with_sha(conn, sha)
             redo = same and same["status"] in ("processed", "failed") and (
-                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")) or same["id"] in suspect_ids)
+                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")) or same["id"] in suspect_ids
+                or (retry_old and same["reader"] < READER_VERSION))
             if same and not redo:
                 counts["known"] += 1  # the old downloader saved one PDF under several names and years
                 continue
@@ -732,10 +735,10 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
                     skip(f, verdict.reason)
                     continue
             if same:
-                job_id = db.requeue_local(conn, same, str(f.resolve()), "Read again: the earlier pass found no figures")
+                job_id = db.requeue_local(conn, same, str(f.resolve()), "Read again with the current reader")
                 counts["reread"] += 1
                 pending += 1
-                log.info("re-reading %s (report #%s had no figures, job #%s)", f.name, same["id"], job_id)
+                log.info("re-reading %s (report #%s, job #%s)", f.name, same["id"], job_id)
             else:
                 company = db.resolve_company(conn, name)
                 report_id, job_id, created = db.register_local_report(
@@ -1099,6 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--retry-empty", action="store_true", help="also re-read files whose earlier pass found no figures")
     b.add_argument("--retry-no-llm", action="store_true", help="also re-read files read while no LLM was available (needs a working key)")
     b.add_argument("--retry-suspect", action="store_true", help="also re-read files with a figure too small for its unit (see `suspects`)")
+    b.add_argument("--retry-old", action="store_true", help="also re-read files that an earlier version of the table reader read; stop and start it as you like")
     b.add_argument("--workers", type=int, default=1, help="read this many PDFs at once (default 1; 3 suits most laptops)")
     b.add_argument("--no-screen", action="store_true", help="load every PDF, even ones that don't look like this company's sustainability report")
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
@@ -1198,7 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "bulk":
         return cmd_bulk(settings, args.folder, args.limit, args.store_files, not args.no_process, args.pattern, args.batch,
                         args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest,
-                        retry_no_llm=args.retry_no_llm, retry_suspect=args.retry_suspect)
+                        retry_no_llm=args.retry_no_llm, retry_suspect=args.retry_suspect, retry_old=args.retry_old)
     return 1
 
 
