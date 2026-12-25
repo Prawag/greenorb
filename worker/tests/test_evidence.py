@@ -762,3 +762,39 @@ def test_a_scope_that_was_taken_for_the_first_figure():
     k = see(page, "Total emissions: Scope 1, 2 (market) and | 3 109,926 818,802 831,524 862,092", "818,802", 2019, "ghg_scope12_total")
     assert k.label == "part" and "and 3" in k.why["label"]
     assert see(page, "Total Scope 1 and Scope 2 (market) | 73,757 637,798 655,167 675,073", "637,798", 2019, "ghg_scope12_total").label == "total"
+
+
+def test_a_scope_1_row_beside_a_goal_for_both_scopes():
+    """British American Tobacco: the goal in the left column ends on the row's line, "Scope 1 and 2 CO2e emissions by 2030"."""
+    page = ["Focus area Targets/ambitions Metric 2023 2022 2021 Status Assured", "change Scope 1 and 2 CO2e (thousand tonnes)",
+            "emissions by 2030 1 Total Scope 1 emissions - including 299 329 N/A n Y vs (2020 baseline) fugitive emissions (thousand tonnes)", "Carbon neutral by Total Scope 2 CO2e emissions 95 113 170 n Y",
+            "emissions) Total Scope 1 and Scope 2 CO2e 362 420 495 n N", "emissions (thousand tonnes)"]
+    k = see(page, "Scope 1 and 2 CO2e (thousand tonnes) emissions by 2030 1 Total Scope 1 emissions - including | 299 329 N/A", "329", 2022, "ghg_scope12_total", factor=1000.0)
+    assert k.label == "part" and "about Scope 1" in k.why["label"]
+    assert see(page, "emissions) Total Scope 1 and Scope 2 CO2e emissions (thousand tonnes) | 362 420 495", "420", 2022, "ghg_scope12_total", factor=1000.0).label != "part"
+
+
+def test_a_reduction_told_in_a_sentence_of_two_columns():
+    page = ["households. These action plans generated annual energy-saving benefits", "payback period of 8.2 years.The total greenhouse gas (GHG) emission GHG Reduction (tCO2e) GHG Reduction (tCO2e) GHG Reduction (tCO2e)",
+            "1. Accelerating Low-Carbon Solutions reduction from these actions reached 88,647 tons CO2e, including 23,828 62,730 13,037 10,466 tons CO2e from Scope 1 and 64,818 tons CO2e from Scope 2. The total"]
+    k = see(page, "The total greenhouse gas (GHG) emission reduction from these actions reached 88,647 tons CO2e, including 23,828 tons CO2e from Scope 1 and 64,818 tons CO2e from Scope 2", "64,818", 2024, "ghg_scope2", method="llm", doc=2024)
+    assert k.label == "part" and "avoided" in k.why["label"]
+
+
+def test_the_main_plants_are_not_all_of_them():
+    page = ["[ In addition to absolute GHG emissions, we also continue to monitor changes in specific emissions at our main", "production sites*. Specific emissions are determined on the basis of direct (Scope 1) emissions of 0.87 million",
+            "metric tons of CO2 equivalents and indirect (Scope 2) emissions of 4.06 million metric tons of CO2 equivalents, as"]                                                                    # Covestro
+    k = see(page, page[1] + " " + page[2], "4.06", 2023, "ghg_scope2", method="llm", doc=2023, factor=1e6)
+    assert k.label == "part" and "main" in k.why["label"]
+
+
+def test_a_page_for_the_head_office_only():
+    page = ["Highlights Scope 1 365", "Scope 2 554 30%", "2021 GHG Emissions Intensity 1.44 tCO2e/FTE", "1 These indicators cover the operations of ADCB-Egypt's Head office building only. ADCB Academy celebrated the graduation and"]
+    k = see(page, "Scope 1 | 365", "365", 2021, doc=2021)
+    assert k.label == "part" and "head office only" in k.why["label"]
+
+
+def test_the_headquarters_and_the_branches_side_by_side():
+    page = ["Disclosure metrics: Energy consumption", "Headquarters Branches", "GHG Emissions Intensity (tCO2e/FTE) 1.71 1.53 5.33", "2022 2023 2023", "Total Energy Consumption (GJ) 10,339 10,043 18,178"]
+    k = see(page, "Total Energy Consumption (GJ) | 10,339 10,043 18,178", "10,339", 2022, "energy_total", factor=1 / 3.6)
+    assert not k.whole or k.label == "part"

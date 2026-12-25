@@ -548,6 +548,7 @@ def method_above(lines: list[str], i: int) -> str | None:
     return None
 
 
+_ONE_SCOPE_WHOLE = re.compile(r"\bscope\s*[123]\s+(?:(?:co2e?|ghg|greenhouse\s+gas|carbon)\s+)?emissions?\b(?!\s*(?:and|&|\+|,)\s*(?:scope\s*)?[123]\b)(?!.*\bscope)", re.I)      # "Total Scope 1 emissions - including | fugitive emissions"
 _SCOPES_GO_ON = re.compile(r"\bscopes?\b.*(?:\band|&|\+|,)\s*$", re.I)
 _SCOPE_1_AND = re.compile(r"\bscopes?\s*1\s*(?:and|&|\+)\s*$", re.I)
 
@@ -1008,10 +1009,26 @@ _ALSO_IN_TITLES = frozenset("total group global summary overview data performanc
                             "greenhouse gas ghg carbon co2 co2e environment environmental sustainability climate metrics kpis operations operational".split())
 
 
+# "Headquarters Branches | 2022 2023 2023": a column for each, and none for both.
+_SIDE_BY_SIDE = re.compile(r"\b(?:head\s*office|headquarters?|HQ)\b\W+(?:branch(?:es)?|stores?|plants?|sites?|factor(?:y|ies)|subsidiaries|warehouses?|shops?|mills?)\b(?!.*\b(?:total|group|overall|all)\b)", re.I)
+_OFFICE_ONLY = re.compile(r"\b(?:indicators?|figures?|data|emissions?|numbers|kpis?|metrics|calculations?|footprint|inventory|performance)\b[^.;:]{0,70}\b(?:cover\w*|relat\w+|refer\w*|pertain\w*|limited|restricted|calculated|reported|collected|are|is|for|of)\b[^.;:]{0,60}?"
+                          r"\b(?:head\s*office|headquarters?|HQ|corporate\s+office|main\s+office)(?:\s+building)?\s+only\b", re.I)
+
+
+def of_the_office_only(lines: list[str]) -> str | None:
+    """A note for the whole page: "These indicators cover the operations of ADCB-Egypt's Head office building only"."""
+    for j, line in enumerate(lines):
+        if re.search(r"\bonly\b", line, re.I) and (m := _OFFICE_ONLY.search(f"{lines[j - 1] if j else ''} {line}")):
+            return " ".join(m.group(0).split())[-70:]
+    return None
+
+
 def title_of_part(lines: list[str], u: int, known: frozenset[str] = frozenset()) -> str | None:
     """The part of the company that a table's title or heading (line u) names: "(PFRL Division)", "of Subsidiary HQ
     Buildings", "U.S. rental facilities and fleet". None when it names none."""
     for line in lines[max(0, u - 3): u + 1]:
+        if (m := _SIDE_BY_SIDE.search(line)) and not _figures(line):
+            return " | ".join(m.group(0).split())
         if (m := _BUILDINGS.search(line)) or (len(line.split()) <= 24 and (m := _some_part(line)) and not _figures(line) and not _is_prose(line)):
             return " ".join(m.group(0).split())
         # "TOTAL GHG EMISSIONS BY ORIGIN - BIOTEST*": a subsidiary's table, titled in capitals like the group's.
@@ -1151,9 +1168,10 @@ def one_gas(lines: list[str], i: int, own: str) -> str | None:
     return None
 
 
+_MAIN_SITES = re.compile(r"\b(?:at|for|of|from|in)\s+(?:our|its|the)\s+(?:main|major|key|largest|principal|most\s+important)\s+(?:(?:production|manufacturing|operating|own)\s+)?(?:sites?|plants?|facilities|factories|locations?)\b", re.I)
 _PART_OF = re.compile(r"\b\d{1,3}(?:\.\d+)?\s?%\s+of\s+(?:[\w'’-]+\s+){0,4}?(?:scopes?\b|emissions?\b|ghg\b)[^.;()]{0,40}\(\s*$"             # "77% of Scope 1 and 2 emissions (153,958 tCO2e)"
                       r"|\b(?:includ(?:es|ing|ed)|exclud(?:es|ing|ed))\s+(?:about\s+|approximately\s+|around\s+)?$", re.I)      # "Scope 1 emissions includes 40,000 MT of"
-_AVOIDED = re.compile(r"\b(?:emissions?|co2e?|carbon|ghg\))\s+(?:savings?|reductions?)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was|equal\w*|estimated)\b|\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
+_AVOIDED = re.compile(r"\b(?:reductions?|savings?)\s+(?:resulting\s+|achieved\s+)?(?:from|through|by|due\s+to)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was)\b|\b(?:emissions?|co2e?|carbon|ghg\))\s+(?:savings?|reductions?)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was|equal\w*|estimated)\b|\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
 
 
 _REDUCTION_TITLE = re.compile(r"\b(?:reductions?|savings?|avoided(?:\s+emissions)?)\b[^.;:\d]{0,25}\(\s*(?:in\s+)?(?:[kM]?t|mt|metric|tonnes?|tons?|thousands?|kilo\w*)\b[^)]*\)(?!\s*[-–—|]?\s*[\d(])", re.I)
@@ -1504,7 +1522,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if after:
             beside = {after[0]}           # the words behind the number name it, not those before
             out.why.pop("scopes", None)
-        if wants and beside and (beside - wants or not beside & wants or (table and len(wants) == 2 and beside != wants and _ends_there(lines, out.line, line_row[0]))):
+        if wants and beside and (beside - wants or not beside & wants or (table and len(wants) == 2 and beside != wants and (_ends_there(lines, out.line, line_row[0]) or _ONE_SCOPE_WHOLE.search(line_row[0])))):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
         if wants and 1 not in wants and out.line and not after and (cut := _SCOPE_1_AND.search(lines[out.line - 1])):
             out.why["scopes"] = f"the label begins on the line above: \"{cut.group(0).strip()}\""          # "GHG Emissions - Total Scope 1 and | 70,660 50,409 48,454 Scope 2 (Market-Based)" (FIS)
@@ -1525,6 +1543,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                    (f"the head office: the table is titled \"{hit}\"" if (hit := page_of_an_office(lines, out.line)) else None)
         if not says and wants and out.line is not None and not re.search(r"\breduc", label, re.I) and (hit := of_reductions(lines, out.line, raw)):
             says = f"by how much it fell, not how much it was: \"{hit}\""
+        if not says and family in ("ghg", "energy", "water", "waste") and (hit := of_the_office_only(lines)):
+            says = f"the head office only: \"{hit}\""
         if not says and out.line is not None and (hit := leaves_out(lines, out.line)):
             says = f"a part: the label goes on with \"{hit}\""
         if not says and out.line is not None and page_number(lines, out.line, raw, family):
@@ -1536,6 +1556,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 says = "what the sentence says is a share of the total, not the total"
             elif _AVOIDED.search(sentence):
                 says = "what was avoided, not what was emitted"
+            elif family in ("ghg", "energy", "water", "waste") and (hit := _MAIN_SITES.search(sentence) or _MAIN_SITES.search(" ".join(told.split()[-60:]))):
+                says = f"a part: \"{hit.group(0)}\""
         if not says and out.line is not None and (hit := less_than_the_group(lines, out.line, label, raw)):
             says = f"less than the group's total beside it ({hit:,.10g})"
         if not says and out.line is not None and (hit := in_ratios(lines, out.line) or (family == "ghg" and under_a_ratio(lines, out.line))):
