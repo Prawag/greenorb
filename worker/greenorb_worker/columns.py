@@ -1,0 +1,267 @@
+"""Which year stands over a number, told from the page's text alone.
+
+The table reader finds a number's column by where things stand on the page. This module checks it by counting: the
+heading "2024 2023 2022" has three columns, the row "Scope 1 | 190,984 178,001 179,211" three figures, so 178,001 is
+2023's. Most mistakes about years (a base-year column, a heading of the table next door, a "Previous year" that was not)
+show up as a count that does not fit.
+
+Headings are untidy, and so are rows. Years carry footnotes ("20242" is 2024 with note 2), two tables share one line of
+text, notes and changes in percent stand beside the figures. What is known about these is written down here, once.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+
+from .numbers import find_periods, parse_number
+
+REACH = 45                       # lines above a row in which its heading can stand
+
+_DASHES = str.maketrans("‐‑‒–—−", "------")
+_PREFIX = r"\b(?:[FCPR]\.?Y\.?|fiscal|financial\s+year)\s*[-']?\s*"
+_RANGE = re.compile(rf"(?:{_PREFIX})?(?<![\d.,])(?:(?:19|20)\d{{2}}|\d{{2}})\s*[-/]\s*'?(?:(?:19|20)\d{{2}}|\d{{2}})(?![\d.,]\d|\d)", re.I)
+_NAMED = re.compile(rf"{_PREFIX}((?:19|20)\d{{2}}|\d{{2}})(\d)?(?![\d,.]*\d)", re.I)
+_SHORT = re.compile(r"\bF\s?'?(\d{2})(?!\d)")                                                    # "F21 F22 F23"
+_YEAR = re.compile(r"(?<![\d.,/\-])((?:19[89]|20[0-4])\d)([1-9]\d?)?(?!\d|,\d|\.\d|\s*[-/]\s*\d{2,4}\b)")
+# "2030 target", "target 2030", "by 2030", "2019 Goals": one column, and not a year reported on.
+_AIM = re.compile(r"\b(?:by|targets?|goals?|ambition)\s*(?:for\s+|by\s+|:\s*)?(?:20[1-5]\d)\b|\b20[1-5]\d\s*(?:targets?|goals?|ambitions?)\b", re.I)
+_CHANGE = re.compile(
+    r"%\s*(?:change|chg|var\w*)|(?:%|percent\w*)?\s*(?:change|variance|variation|difference|deviation|trend|evolution|growth|yoy|y-o-y|cagr)\b(?:\s*\(?%\)?)?"
+    r"|\btargets?\b|\bgoals?\b|\bstatus\b|[Δ∆]|\(\+/-\)|\+/-", re.I)
+_GAP_WORDS = (r"current|previous|prior|last|this|reporting|comparative|base(?:line)?|reference|restated|revised|updated|audited|unaudited|assured|financial|fiscal|calendar|"
+              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|ended|ending|to|as|at|on|of|the|and|"
+              r"jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|\d{1,2}(?:st|nd|rd|th)?|note|notes|kpmg|[ivx]{1,5}|[a-z]")
+_GAP = re.compile(rf"^(?:[\s*†‡§#^|()\[\]{{}}·•,;:/.%'\"+-]|\b(?:{_GAP_WORDS})\b|\d\)?)*$", re.I)
+
+
+@dataclass(frozen=True)
+class Column:
+    start: int
+    end: int
+    year: int | None             # None: a change, a trend or a target
+
+
+@lru_cache(maxsize=50_000)
+def columns(line: str) -> tuple[Column, ...]:
+    """The columns a heading names, from left to right."""
+    t = line.translate(_DASHES)
+    found: list[Column] = []
+
+    def add(a: int, b: int, year: int | None) -> None:
+        if all(b <= c.start or a >= c.end for c in found):
+            found.append(Column(a, b, year))
+
+    for m in _AIM.finditer(t):
+        add(*m.span(), None)
+    for m in _RANGE.finditer(t):
+        if (p := find_periods(m.group(0))):
+            add(*m.span(), p[0][0])
+    for m in _NAMED.finditer(t):
+        y = int(m.group(1))
+        year = y if y >= 1900 else 2000 + y if y <= 50 else None
+        if year and (m.group(2) is None or y >= 1900):
+            add(*m.span(), year)
+    plain = [(m, int(m.group(1))) for m in _YEAR.finditer(t)]
+    several = len(plain) >= 2
+    for m, year in plain:
+        if m.group(2) is None or several:
+            add(*m.span(), year)
+    short = list(_SHORT.finditer(t))
+    if len(short) >= 2:
+        for m in short:
+            add(*m.span(), 2000 + int(m.group(1)))
+    for m in _CHANGE.finditer(t):
+        add(*m.span(), None)
+    return tuple(sorted(found, key=lambda c: c.start))
+
+
+@lru_cache(maxsize=50_000)
+def runs(line: str) -> tuple[tuple[int | None, ...], ...]:
+    """The headings on a line that stand together: "2024 2025 | Description | 2019 2023 2024 2025" is two tables. A sentence
+    that mentions years ("in 2021, compared with 2020") has none."""
+    out: list[list[int | None]] = []
+    last: Column | None = None
+    for c in columns(line):
+        gap = line[last.end: c.start].translate(_DASHES) if last else ""
+        if last is not None and len(gap) <= 60 and _GAP.match(gap):
+            out[-1].append(c.year)
+        else:
+            out.append([c.year])
+        last = c
+    return tuple(tuple(r) for r in out if len({y for y in r if y is not None}) >= 2)
+
+
+def years_in(text: str) -> list[int]:
+    """Every year a text names, in order."""
+    return [c.year for c in columns(text) if c.year is not None]
+
+
+# ── the row ────────────────────────────────────────────────────────────────────────────────────
+_MARKS = re.compile(r"[*†‡#^§]+$")
+_BARE_YEAR = re.compile(r"^(?:19|20)\d\d$")
+_SMALL = re.compile(r"^\(?\d{1,2}\)?$")
+
+
+def join_percent(cells: list[str]) -> list[str]:
+    """"770 %" is one cell."""
+    out: list[str] = []
+    for c in cells:
+        if c in ("%", "%)", "％") and out and re.search(r"\d", out[-1]):
+            out[-1] += "%"
+        else:
+            out.append(c)
+    return out
+
+
+def _value(cell: str) -> float | None:
+    t = _MARKS.sub("", cell)
+    return parse_number(t, "us") if re.search(r"\d", t) and not t.endswith("%") else None
+
+
+def _variants(cells: list[str], at: int) -> list[tuple[list[str], int, bool]]:
+    """The row's cells as they can be meant, and where the figure stands in each: all of them; without the years of the
+    next table's heading; without note numbers on either side; without changes at the end. The last member says whether
+    the variant is as good as the row itself."""
+    out = [(cells, at, True)]
+
+    def without(keep: list[bool], base: tuple[list[str], int], strong: bool = False) -> tuple[list[str], int]:
+        c, k = base
+        if all(keep) or not keep[k]:
+            return base
+        new = ([x for x, ok in zip(c, keep) if ok], k - keep[:k].count(False))
+        out.append((*new, strong))
+        return new
+
+    base = (cells, at)
+    n_years = sum(1 for c in cells if _BARE_YEAR.match(_MARKS.sub("", c)))
+    if n_years >= 2:
+        base = without([not _BARE_YEAR.match(_MARKS.sub("", c)) for c in cells], base, True)
+    big = abs(_value(base[0][base[1]]) or 0)
+
+    def ends(c: list[str], drop) -> tuple[int, int]:
+        a, b = 0, len(c)
+        while a < b and drop(c[a]):
+            a += 1
+        while b > a and drop(c[b - 1]):
+            b -= 1
+        return a, b
+
+    if big >= 100:
+        a, b = ends(base[0], lambda x: bool(_SMALL.match(_MARKS.sub("", x))))
+        for lo, hi in ((a, len(base[0])), (0, b), (a, b)):
+            without([lo <= k < hi for k in range(len(base[0]))], base)
+    if big >= 10:
+        def slight(x: str) -> bool:
+            v = _value(x)
+            return x.endswith("%") or x.startswith(("+", "(<", "<")) or (v is not None and abs(v) < 100 and abs(v) * 10 < big) or x in ("-", "–", "—")
+        b = len(base[0])
+        while b > base[1] + 1 and slight(base[0][b - 1]):
+            b -= 1
+            without([k < b for k in range(len(base[0]))], base)
+        a, _ = ends(base[0], lambda x: bool(_SMALL.match(_MARKS.sub("", x))))
+        if a and b < len(base[0]):
+            without([a <= k < b for k in range(len(base[0]))], base)
+    return out
+
+
+def _readings(run: tuple[int | None, ...]) -> list[tuple[list[int | None], bool]]:
+    """The columns a heading can have: all it names; its years only; without a year that belongs to the title ("Indicator
+    for 2020 | 2016 2017 2018 2019 2020"); with a column in front that it names in words ("baseline")."""
+    years = [y for y in run if y is not None]
+    ahead = next(k for k, y in enumerate(run) if y is not None)
+    # "Variance | Variance | 2020 2021 2022": read out of order, the change columns stand at the end of the table.
+    out: list[tuple[list[int | None], bool]] = [(list(run), not ahead)]
+    if ahead:
+        out.insert(0, ([*run[ahead:], *run[:ahead]], False))
+    if len(years) != len(run):
+        out.append((list(years), True))
+    if len(years) > 2 and years[0] in years[1:]:
+        out.append((list(years[1:]), True))
+    if len(years) > 2 and years[-1] in years[:-1]:
+        out.append((list(years[:-1]), True))
+    return out
+
+
+@dataclass(frozen=True)
+class Place:
+    kind: str                    # exact | agrees | names | other | parts | share | none
+    year: int | None = None      # exact, share: the year counted (None under a change or target column)
+    line: int | None = None      # the heading's line
+    why: str = ""
+
+
+def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int = REACH, elsewhere: int | None = None) -> Place:
+    """Where the figure cells[at] of the row on line i stands under the nearest heading above it.
+
+    exact    the heading has as many columns as the row has figures: `year` is what it says over this one
+    agrees   they are as many once notes, changes or a baseline are set aside, and then it says the stored year
+    names    the heading names the stored year, but the columns cannot be counted
+    parts    each year stands over several columns: segments, regions, the parent and the group
+    share    each year stands over an amount and its percentage, and this is the percentage
+    other    the headings above name other years, and not the stored one
+    none     no heading with two or more years stands above
+    `elsewhere` is how many figures stand together with this one on the page, when the row as it was read has more."""
+    cells = join_percent(cells)
+    if at >= len(cells):
+        return Place("none")
+    nearest: Place | None = None
+    named_in: int | None = None
+    for u in range(i - 1, max(-1, i - 1 - reach), -1):
+        found = runs(lines[u])
+        if not found:
+            continue
+        baseline = bool(re.search(r"\bbase(?:line|\s+year)?\b", lines[u], re.I))
+        for run in found:
+            for heading, plain in _readings(run):
+                for row, k, strong in _variants(cells, at):
+                    if len(row) == len(heading):
+                        y = heading[k]
+                        if y is not None and heading.count(y) > 1:
+                            return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")
+                        if strong and plain and nearest is None:
+                            return Place("exact", y, u)
+                        if y == year:
+                            return Place("agrees", y, u)
+                    if baseline and len(row) == len(heading) + 1 and k >= 1 and heading[k - 1] == year and heading.count(year) == 1:
+                        return Place("agrees", year, u)
+        if nearest is None:
+            run = next((r for r in found if year in r), found[0])
+            years = [y for y in run if y is not None]
+            nearest = _uncounted(lines, u, years, cells, at, year, elsewhere)
+            if nearest.kind in ("share", "parts") or (nearest.kind == "exact"):
+                return nearest
+        if named_in is None and any(year in r for r in found):
+            named_in = u
+    if nearest is None:
+        return Place("none")
+    if nearest.kind == "other" and named_in is not None:
+        return Place("names", None, named_in)
+    return nearest
+
+
+def _uncounted(lines: list[str], u: int, years: list[int], cells: list[str], at: int, year: int, elsewhere: int | None) -> Place:
+    """The heading and the row have different numbers of columns."""
+    distinct = list(dict.fromkeys(years))
+    values = [_value(c) for c in cells]
+    figures = [v for c, v in zip(cells, values) if v is not None and not _BARE_YEAR.match(_MARKS.sub("", c))]
+    if len(cells) == 2 * len(years) and len(distinct) == len(years):
+        pairs = [(cells[k], cells[k + 1], values[k], values[k + 1]) for k in range(0, len(cells), 2)]
+        share = [0 if a.endswith("%") and not b.endswith("%") else 1 if b.endswith("%") and not a.endswith("%") else None for a, b, _, _ in pairs]
+        if len(set(share)) == 1 and share[0] is None and all(v is not None and w is not None for _, _, v, w in pairs):
+            firsts, seconds = [abs(p[2]) for p in pairs], [abs(p[3]) for p in pairs]
+            marks = re.findall(r"%|\bt\s?co2\w*|\bmtco2\w*|\btonn?e?s?\b|\bton\b|\bmwh\b|\bgj\b|\bm3\b", " ".join(lines[u: u + 4]).lower())
+            if max(firsts) <= 100 < max(seconds) or (marks.count("%") >= len(years) and marks[0] == "%"):
+                share = [0]
+            elif max(seconds) <= 100 < max(firsts) or marks.count("%") >= len(years):
+                share = [1]
+            elif all(min(a, b) >= 10 and 0.2 <= a / b <= 5 for a, b in zip(firsts, seconds)):
+                return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)")
+        if len(set(share)) == 1 and share[0] is not None:
+            return Place("share", years[at // 2], u) if at % 2 == share[0] else Place("exact", years[at // 2], u)
+    count = min(len(figures), elsewhere) if elsewhere else len(figures)
+    if len(years) > len(distinct) and count > len(distinct) and years.count(year) != 1:
+        return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")
+    if len(distinct) >= 2 and count >= 2 * len(distinct):
+        return Place("parts", None, u, f"the row prints {count} figures under {len(distinct)} years")
+    return Place("names", None, u) if year in years else Place("other", None, u, f"the heading above it names {', '.join(map(str, sorted(set(years))))} and not {year}")

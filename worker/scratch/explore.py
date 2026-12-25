@@ -34,8 +34,13 @@ for i in range(0, len(ids), 80):
         def look_at(r):
             seen[(r["id"], float(r["value"]))] = k = look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year"))
             return k
-        checks, fixes, renamed = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
+        done = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
+        checks, fixes, renamed = done.holds, done.values, done.metrics
         for r in rs:
+            if r["id"] in done.years:
+                n["years moved"] += 1
+                lines.append(f"M {rs[0]['name'][:24]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}->{done.years[r['id']]}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{r['period_label']}|{(r['quote'] or '')[:90]}")
+                r["fiscal_year"] = done.years[r["id"]]
             if r["metric"] == "energy_renewable_pct":
                 c = checks.get(r["id"])
                 lines.append(f"R {'-' if c else 'OK'}|{SH.get(renamed.get(r['id'], r['metric']))}|{rs[0]['name'][:22]}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['method'][:6]}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][:90]}|{(c[0] + ': ' + c[1][:110]) if c else ''}")

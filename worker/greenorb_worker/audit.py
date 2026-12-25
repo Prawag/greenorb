@@ -88,6 +88,15 @@ OFFICE_CEILING = {"ghg_scope1": 1_000_000, "ghg_scope2": 3_000_000, "ghg_scope2_
                   "ghg_scope2_market": 3_000_000, "ghg_scope12_total": 4_000_000}
 
 
+@dataclass
+class Settled:
+    """What the checks decided for one company's figures, each by figure id."""
+    holds: dict[int, tuple[str, str]]            # not shown: (rule, reason)
+    values: dict[int, tuple[float, str]]         # corrected: (value, note)
+    metrics: dict[int, str]                      # really another measure
+    years: dict[int, int]                        # really another year's
+
+
 @dataclass(frozen=True)
 class Point:
     id: int
@@ -337,6 +346,16 @@ def look_fix(row: dict, look: "Look | None") -> tuple[float, str] | None:
     if not (lo <= look.value <= hi and plausible_for(row["metric"], look.value)):
         return None
     return round(look.value, 4), f"Corrected from {float(row['value']):,.6g}: {look.why.get('unit', 'the unit printed beside it is another one')}, and that had not been applied."
+
+
+def year_fix(row: dict, look: "Look | None") -> int | None:
+    """The year a table figure really belongs to, where the heading right above it has exactly as many columns as the row
+    has figures and says another year over this one: "FY 2023-24 | FY 2022-23" read as "current" and "previous" year of
+    the wrong report, or a base-year column taken for the year after it."""
+    if look is None or look.year != "conflict" or not look.counted or not look.fiscal_year or row.get("verified") or look.label == "part" \
+            or row.get("method") not in ("table", "table+llm") or abs(look.fiscal_year - int(row["fiscal_year"])) > 12:
+        return None
+    return look.fiscal_year
 
 
 def scale_hold(row: dict) -> str | None:
@@ -922,10 +941,8 @@ _SCALE_RULES = ("scale", "rivals", "series", "scale_step", "ceiling", "floor", "
 
 
 def settle(rows: list[dict], *, sector: str | None = None, name: str | None = None, country: str | None = None,
-           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None,
-           ) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[float, str]], dict[int, str]]:
-    """({figure id: (rule, reason)}, {figure id: (corrected value, note)}, {figure id: the metric it really is}) for one
-    company's figures.
+           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None) -> Settled:
+    """Check one company's figures and decide which are shown, and which are corrected first.
 
     `look_at` takes the second look at a row (evidence.look on its page's text); it is asked again for a corrected
     value. Without it only the older checks run."""
@@ -936,6 +953,11 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         k = looks.get(r["id"])
         if k and k.metric and k.metric != r["metric"] and not r.get("verified"):
             r["metric"] = renamed[r["id"]] = k.metric
+    years: dict[int, int] = {}
+    for r in rows:
+        if (to := year_fix(r, looks.get(r["id"]))):
+            r["fiscal_year"] = years[r["id"]] = to
+            looks[r["id"]] = look_at(r)
     fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
 
     def checked(pre: dict[int, tuple[str, str]] | None = None) -> tuple[list[dict], dict[int, tuple[str, str]]]:
@@ -960,7 +982,7 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         fixes = {i: f for i, f in fixes.items() if i not in unfit}
         _, checks = checked(unfit)
     # Only a figure that is then shown is corrected: one that is held for its label or its year keeps what was read.
-    return checks, {i: f for i, f in fixes.items() if i not in checks}, renamed
+    return Settled(checks, {i: f for i, f in fixes.items() if i not in checks}, renamed, {i: y for i, y in years.items() if i not in checks})
 
 
 def company_holds(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, str]:
