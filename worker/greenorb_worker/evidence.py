@@ -23,7 +23,7 @@ from .labels import _COMMON_WORDS, contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
 from .share import KEYS as SHARES, row_verdict, sentence_verdict
-from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, scale_label
+from .units import credible_total, match_row_unit, match_unit, plausible_for, scale_label, SCALED_LABELS, UnitMatch
 
 VERSION = 1          # raise when the questions change: stored answers are then asked again
 
@@ -497,8 +497,12 @@ def beside_another(line_label: str, label: str) -> str | None:
 
 
 # ── how the page prints its numbers ────────────────────────────────────────────────────────────
-_US_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d+(?![\d,])|(?<![\d.,])\d{1,3}(?:,\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,2}(?:,\d{2})+,\d{3}(?![\d,])|(?<![\d.,])\d{1,3}\.\d{1,2}\s?%")
-_EU_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:\.\d{3})+,\d+(?![\d.])|(?<![\d.,])\d{1,3}(?:\.\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,3},\d{1,2}\s?%")
+_US_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d+(?![\d,])|(?<![\d.,])\d{1,3}(?:,\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,2}(?:,\d{2})+,\d{3}(?![\d,])|(?<![\d.,])\d{1,3}\.\d{1,2}[ \t]?%"
+                      r"|(?<![\d.,])0\.\d+(?![\d.,]*\d)")           # "0.496": nobody writes a thousand like that, so "1.986" beside it is two
+_EU_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:\.\d{3})+,\d+(?![\d.])|(?<![\d.,])\d{1,3}(?:\.\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,3},\d{1,2}[ \t]?%"
+                      r"|(?<![\d.,])0,(?!000)\d+(?![\d.,]*\d)")
+_DECIMAL_POINT = re.compile(r"(?<![\d.,])\d{1,4}\.\d{1,2}(?![\d.,]*\d)")
+_DECIMAL_COMMA = re.compile(r"(?<![\d.,])\d{1,4},\d{1,2}(?![\d.,]*\d)")
 _COMMA_THREE = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?![\d.,]*\d)")
 _POINT_THREE = re.compile(r"(?<![\d.,])\d{1,3}\.\d{3}(?![\d.,]*\d)")
 
@@ -507,12 +511,17 @@ def page_style(text: str) -> str | None:
     """"us" (1,234.5) or "eu" (1.234,5) when the page's numbers say so. "8,983" alone can be read both ways, and read
     the wrong way it hides a lost scale: 8,983 thousand tonnes stored as 8,983 t looks like 8.983 thousand tonnes."""
     us, eu = len(_US_MARK.findall(text)), len(_EU_MARK.findall(text))
+    commas, points = len(_COMMA_THREE.findall(text)), len(_POINT_THREE.findall(text))
     if us >= 3 * eu and us:
         return "us"
-    if eu >= 3 * us and eu:
+    if eu >= 3 * us and eu and not (commas >= 3 * max(1, points) and commas > eu):       # one "1,2 %" of footnotes among eighteen "8,327"
         return "eu"
-    commas, points = len(_COMMA_THREE.findall(text)), len(_POINT_THREE.findall(text))
-    return "us" if commas >= 3 and commas >= 3 * points else "eu" if points >= 3 and points >= 3 * commas else None
+    if commas >= 3 and commas >= 3 * points or points >= 3 and points >= 3 * commas:
+        return "us" if commas > points else "eu"
+    if us or eu:
+        return None
+    dot, comma = len(_DECIMAL_POINT.findall(text)), len(_DECIMAL_COMMA.findall(text))
+    return "us" if dot >= 5 and dot >= 5 * comma else "eu" if comma >= 5 and comma >= 5 * dot else None
 
 
 # ── units ──────────────────────────────────────────────────────────────────────────────────────
@@ -542,6 +551,10 @@ def _figures(line: str) -> int:
     t = re.sub(r"(?<![\d,.])(?:1[,. ]?000|10[,.]?000|0?00s?)(?=\s*(?:metric|t\b|ton|tco|mt|kt|co2|m3|cubic|kl|mwh|gj|kwh))", " ", line, flags=re.I)
     t = _YEARISH.sub(" ", t)
     return sum(1 for m in _NUM.finditer(t) if len(re.sub(r"\D", "", m.group(0))) >= 3 or re.search(r"\d[.,]\d", m.group(0)))
+
+
+# "market-based method, we are reporting 783,000 tonnes of | Scope 3 807 814": the unit of an amount in the next column.
+_AN_AMOUNT = re.compile(r"(?<![\w.,])(?!1[,. ]?000\b|10[,. ]?000\b|100[,. ]?000\b)\d{1,3}(?:[.,]\d{3})+(?:\.\d+)?\s*(?:million\s+|thousand\s+)?(?:metric\s+)?(?:tonnes?|tons?|mt|tco2\w*|t|mwh|gwh|kwh|gj|tj|m3|m³|kl)\b(?:\s+of\b)?", re.I)
 
 
 def _with_scale(text: str, u: UnitMatch) -> UnitMatch:
@@ -596,6 +609,18 @@ def scaled_above(lines: list[str], i: int, family: str, own: UnitMatch) -> str |
     return None
 
 
+def scale_over_two_lines(lines: list[str], i: int) -> tuple[float, str] | None:
+    """A unit printed around the row, its scale above and its name below: "1,000 Metric | Indirect (Scope 2) GHG Emissions
+    53 48 50 49 43 | Tonnes CO2e"."""
+    if not 0 < i < len(lines) - 1 or _figures(lines[i + 1]) or not re.search(r"\b(?:tonnes?|tons?)\b", lines[i + 1], re.I):
+        return None
+    m = re.search(r"(?:^|\s|\()(1[,. ]?000|thousands?|millions?|mn)\s+metric\s*$", lines[i - 1], re.I)
+    return None if m is None else (1e6, "million tonnes") if m.group(1).lower().startswith("m") else (1e3, "thousand tonnes")
+
+
+_OTHER_AIR = re.compile(r"\bair\s+(?:emissions?|pollut\w+)|\b[ns]ox\b|\bvocs?\b|\bsul(?:ph|f)ur\b|\bnitrogen\s+oxides?|\bparticulate|\bdust\b|\bozone", re.I)
+
+
 def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
     """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ. The
     unit of a ratio is not it: "GHG emissions intensity | (tons CO2 | equivalents/million $ sales" next to kilotons that
@@ -607,6 +632,8 @@ def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
         goes_on = " ".join(lines[j: j + 4]) if line.count("(") > line.count(")") else line
         if _RATIO.search(goes_on) or (j and _RATIO.search(lines[j - 1]) and not _figures(lines[j - 1])):
             continue
+        if family == "ghg" and _OTHER_AIR.search(f"{lines[j - 1] if j else ''} {line}"):
+            continue                       # "305-7 Significant air emissions | (tons)": nitrogen oxides and dust
         found[u.factor] = u
     return next(iter(found.values())) if len(found) == 1 else None
 
@@ -1363,9 +1390,12 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     numbers = {n for s in ((style,) if style else ("us", "eu")) if (n := parse_number(raw, s))}
     own = None
     for text in ((unit_cell, label) if table else (str(row.get("raw_unit") or ""), label)):
+        text = _AN_AMOUNT.sub(" ", text or "")
         if text and (u := match_row_unit(text, family)):
             own = _with_scale(text, u)
             break
+    if family in ("ghg", "waste") and out.line is not None and (own is None or own.factor == 1.0) and (split := scale_over_two_lines(lines, out.line)):
+        own = UnitMatch(split[0], METRICS[metric].unit, split[1])
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
     if own is None and out.line is not None:
         if (above := unit_above(lines, out.line, family)):
@@ -1380,6 +1410,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.why["unit"] = f"\"{raw}\" can be read two ways, a thousand times apart"
         elif fits(unit.factor) or (unit.label == "Mt (megatonnes)" and fits(1.0)):
             out.unit = where
+        elif where != ROW and not any(plausible_for(metric, n * unit.factor) and credible_total(metric, n * unit.factor) for n in numbers):
+            out.unit = NONE            # "642,885" under another table's "in million t": that unit is not this row's
         else:
             out.unit = CONFLICT
             out.why["unit"] = f"{'its own unit' if where == ROW else 'the only unit on the page' if where == PAGE else 'the unit printed above it'} is \"{unit.label}\""

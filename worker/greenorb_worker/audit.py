@@ -182,6 +182,29 @@ def total_holds(totals: list[Point], scope1: dict[int, float], scope2: dict[int,
     return out
 
 
+def restated_since(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
+    """A Scope 1 + 2 whose two parts a later report has changed: 51,636 t = 14,843 + 36,793 in the report for 2023, and
+    11,648 + 24,629 for the same year in the one after it. Beside the new parts the old total is wrong."""
+    out: dict[int, str] = {}
+    usable = [r for r in rows if r["value"] and (r["id"] not in found or found[r["id"]][0] == "rivals")]
+    for t in usable:
+        if t["metric"] != "ghg_scope12_total" or t["id"] in found or t.get("verified") or not t.get("report_year"):
+            continue
+        year = [r for r in usable if r["fiscal_year"] == t["fiscal_year"] and r["metric"] in ("ghg_scope1", *SCOPE2)]
+        parts = lambda report: ([r for r in year if r.get("report_id") == report and r["metric"] == "ghg_scope1"], [r for r in year if r.get("report_id") == report and r["metric"] in SCOPE2])  # noqa: E731,B023
+        mine = [(a, b) for a in parts(t.get("report_id"))[0] for b in parts(t.get("report_id"))[1] if _near(a["value"] + b["value"], t["value"])]
+        if not mine:
+            continue
+        for later in {r.get("report_id") for r in year if (r.get("report_year") or 0) > t["report_year"]}:
+            new = [(a, b) for a in parts(later)[0] for b in parts(later)[1] if a["id"] not in found and b["id"] not in found]
+            if not new or any(abs(a["value"] + b["value"] - t["value"]) <= 0.03 * t["value"] for a, b in new):
+                continue
+            if any(not _near(a["value"], o["value"], 0.02) or (b["metric"] == p["metric"] and not _near(b["value"], p["value"], 0.02)) for a, b in new for o, p in mine):
+                a, b = new[0]
+                out[t["id"]] = f"A later report restates this year: its Scope 1 and Scope 2 add up to {a['value'] + b['value']:,.0f}."
+    return out
+
+
 _A_SOURCE = re.compile(r"\belectricity\s*$|\bsteam\s*$|\b(?:natural\s+)?gas\s*$|\bdiesel\s*$|\bfuels?\s*$|\bheat(?:ing)?\s*$|\brefrigerants?\s*$|\bvehicles?\s*$", re.I)
 
 
@@ -682,12 +705,13 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
             in_row.setdefault((*place(r), r["metric"], r.get("quote")), []).append(r)
         for r in rows:
             if twin[r["id"]]:
-                out[r["id"]] |= {"label", "unit", "year"}
+                # Where the page names two scales, another report with the same slip does not say which one is right.
+                out[r["id"]] |= {"label", "year"} if (k := looks.get(r["id"])) and k.unit == "conflict" else {"label", "unit", "year"}
                 # Next year's report repeats the segment's row as well: "Sugar | Scope 2 | 142". Only one that says so is the group's.
                 if any(o.get("method") == "xbrl" or _WHOLE.search((o.get("quote") or "").split(" | ")[0]) for o in twins[r["id"]]):
                     out[r["id"]].add("whole")
             elif any(twin[o["id"]] for o in in_row[(*place(r), r["metric"], r.get("quote"))] if o is not r):
-                out[r["id"]] |= {"label", "unit"}
+                out[r["id"]] |= {"label"} if (k := looks.get(r["id"])) and k.unit == "conflict" else {"label", "unit"}
         # A year that is only seen above the row is settled when another year's report gives the same number for it, or
         # when others confirm two figures of the row: then its columns were read in the right places.
         for r in rows:
@@ -873,9 +897,11 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
                         if apart is not None and (r.get("report_year") or 0) <= since and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
                             apart[r["id"]] = by
         else:
+            years = {r.get("report_year") or 0 for r in rs}
             for r in rs:
                 out[r["id"]] = f"The company's reports give {shown} for {year}, and nothing on their pages says which is the whole company's."
-                if apart is not None and (by := values[-1] / r["value"]) >= 3:
+                # The latest report is the company's current statement: what an older one says beside it is doubted first.
+                if apart is not None and (by := values[-1] / r["value"]) >= 3 and (len(years) == 1 or (r.get("report_year") or 0) < max(years)):
                     apart[r["id"]] = by
     return {i: why for i, why in out.items() if not next(r for r in rows if r["id"] == i).get("verified")}
 
@@ -1062,6 +1088,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         for check in (far_from_the_other_method, beside_a_larger_total, less_than_its_total):
             for pid, why in check(live()).items():
                 hold(pid, "scale" if check is far_from_the_other_method else "label", why)
+        for pid, why in restated_since(rows, found).items():
+            hold(pid, "total_vs_parts", why)
         for metric in OFFICE_CEILING:
             for pid, why in sector_holds(points(metric), metric, sector).items():
                 hold(pid, "sector", why)
