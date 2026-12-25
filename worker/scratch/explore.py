@@ -46,11 +46,6 @@ for i in range(0, len(ids), 80):
                 r["fiscal_year"], r["period_label"] = done.years[r["id"]], f"FY{done.years[r['id']]} (its column's heading)"
             r["report_year"] = done.reports.get(r["report_id"], r["report_year"])
             r["held_reason"] = checks[r["id"]][1] if r["id"] in checks else None
-        best = {}
-        for r in sorted(after, key=lambda r: (r["held_reason"] is None, {"consolidated": 2, "": 1}.get((r["boundary"] or "").lower(), 0), r["report_year"] or 0, float(r["confidence"] or 0), r["id"])):
-            best[(r["metric"], r["fiscal_year"])] = r["id"]
-        for r in after:
-            r["rank"] = [int(best[(r["metric"], r["fiscal_year"])] == r["id"]), *r["rank"][1:]]
         if after:
             two = settle(after, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], misfiled={k: o.reason() for k, o in mis.items()},
                          look_at=lambda r: look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year")))

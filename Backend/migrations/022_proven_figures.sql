@@ -92,6 +92,10 @@ SELECT m.*
    -- 4. held by the cross-check of the company's own figures
    AND (m.status = 'verified' OR m.held_reason IS NULL);
 
+-- Products read from the company's own reports.
+CREATE OR REPLACE VIEW esg.public_products AS
+SELECT p.* FROM esg.products p JOIN esg.reports r ON r.id = p.report_id WHERE r.status <> 'misfiled';
+
 -- As in migration 021, without the signals of somebody else's report.
 CREATE OR REPLACE VIEW esg.public_flags AS
 SELECT f.*
