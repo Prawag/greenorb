@@ -109,7 +109,7 @@ def _kinds(tokens: list[str]) -> list[str]:
 def row_in_line(line: str, raw: str) -> tuple[str, list[str], str] | None:
     """(label, the run of figures it stands before, the units among them) of the row a printed number belongs to, when
     one line of page text holds several ("Scope 1 12,345 11,002 Water withdrawal 88,120"). None when it is not there."""
-    tokens = line.split()
+    tokens = re.sub(r"(?<=\d)(?=[A-Z][a-z]{2,})", " ", line).split()          # "625,294.6032Scope 2)": the next column, glued on
     want = [_MARKS.sub("", t) for t in raw.split()]
     if not want:
         return None
@@ -303,8 +303,10 @@ def heading_columns(line: str) -> list[int | None]:
         taken.append(m.span())
     for m in re.finditer(r"(?:\b[FCP]\.?Y\.?\s*'?\s*)?(?<![\d.,])(?:(?:19|20)\d{2}|\d{2})\s*[-–/]\s*'?(?:(?:19|20)\d{2}|\d{2})(?![\d.,]\d|\d)|\b[FC]\.?Y\.?\s*'?\s*(?:(?:19|20)\d{2}|\d{2})(?![\d.,]*\d)", line, re.I):
         p = find_periods(m.group(0))
-        if p and free(*m.span()):
-            found.append((m.start(), p[0][0]))
+        alone = re.fullmatch(r"\W*[CF]\.?Y\.?\s*'?\s*(?:20)?(\d{2})", m.group(0), re.I)
+        year = p[0][0] if p else 2000 + int(alone.group(1)) if alone and int(alone.group(1)) <= 50 else None
+        if year and free(*m.span()):
+            found.append((m.start(), year))
             taken.append(m.span())
     for m in _PLAIN.finditer(line):
         if free(*m.span()):
@@ -333,6 +335,60 @@ def year_above(lines: list[str], i: int, cells: list[str], position: int, reach:
         if len(plain) == len(years) == len(set(years)) and cells[: len(plain)] == plain and position < len(plain):
             return years[position], u, years
         return None
+    return None
+
+
+_SCOPES = re.compile(r"\bscopes?\s*[-:–]?\s*([1-3](?:\s*(?:\+|&|and|,|/|[-–])\s*(?:scopes?\s*)?[1-3])*)", re.I)
+_OF_METRIC = {"ghg_scope1": {1}, "ghg_scope2": {2}, "ghg_scope2_location": {2}, "ghg_scope2_market": {2}, "ghg_scope3": {3}, "ghg_scope12_total": {1, 2}}
+
+
+def scopes_in(text: str) -> set[int]:
+    found: set[int] = set()
+    for m in _SCOPES.finditer(text):
+        digits = [int(d) for d in re.findall(r"[1-3]", re.sub(r"scopes?", " ", m.group(1), flags=re.I))]
+        found |= set(range(min(digits), max(digits) + 1)) if re.search(r"[1-3]\s*[-–]\s*[1-3]", m.group(1)) else set(digits)
+    return found
+
+
+def whole_label(lines: list[str], i: int, label: str) -> str:
+    """The label with a bracket that opens on its line and closes on the next ones, or the other way round, made whole:
+    "TOTAL (Total Scope 1 + Scope 2" continues "Market based + Scope 3)"."""
+    if label.count("(") > label.count(")"):
+        for line in lines[i + 1: i + 4]:
+            head = line.split(")")[0] if ")" in line else line
+            head = re.split(r"(?<![\w.,])\d[\d.,]{2,}", head)[0]
+            if len(head.split()) > 12:
+                break
+            label = f"{label} {head.strip()}"
+            if ")" in line:
+                return label + ")"
+    elif label.count(")") > label.count("("):
+        for line in reversed(lines[max(0, i - 3): i]):
+            if "(" in line:
+                return f"{line[line.rindex('('):].strip()} {label}"
+    return label
+
+
+def share_columns(lines: list[str], i: int, cells: list[str], position: int, reach: int = 45) -> tuple[int, bool] | None:
+    """(year, whether the cell is a share) for a row with two figures under each year: "% tCO2 % tCO2", or an amount and
+    its intensity. None when the row is not laid out that way."""
+    for u in range(i - 1, max(-1, i - 1 - reach), -1):
+        years = [c for c in heading_columns(lines[u]) if c is not None]
+        if len(set(years)) < 2:
+            continue
+        if len(cells) != 2 * len(years):
+            return None
+        firsts, seconds = _numbers(cells[0::2]), _numbers(cells[1::2])
+        marks = re.findall(r"%|\bt\s?co2\w*|\btonn?e?s?\b|\bton\b|\bmwh\b|\bgj\b|\bm3\b", " ".join(lines[u: i]).lower())
+        if marks.count("%") >= len(years):
+            share = 0 if marks[0] == "%" else 1
+        elif firsts and seconds and max(firsts) <= 100 < max(seconds):
+            share = 0
+        elif firsts and seconds and max(seconds) <= 100 < max(firsts):
+            share = 1
+        else:
+            return None
+        return years[position // 2], position % 2 == share
     return None
 
 
@@ -427,7 +483,16 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     if label:
         said = f"{label} {unit_cell}" if table else label
         out.left = left_over(said, metric, company, aliases)
-        says = contradiction(said, metric) or changed_by(label) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
+        if out.line is not None and label.count("(") != label.count(")"):
+            whole = whole_label(lines, out.line, label)
+            said = f"{whole} {unit_cell}" if table else whole
+            if whole != label and scopes_in(whole) - _OF_METRIC.get(metric, scopes_in(whole)):
+                out.why["scopes"] = f"the label goes on: \"{whole[-60:]}\""
+        wants = _OF_METRIC.get(metric)
+        beside = scopes_in(line_row[0]) if line_row else set()
+        if wants and beside and (beside - wants or not beside & wants):
+            out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
+        says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if says or is_part(label, metric):
             out.label = "part"
             out.why["label"] = says or "one source, place or business"
@@ -487,6 +552,15 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if adds_up(bare):
             out.year = CONFLICT
             out.why["year"] = "the row adds up to its own total, so its columns are parts and not years"
+        elif spots and (pair := share_columns(lines, out.line, bare, spots[0])):
+            if pair[1]:
+                out.year = CONFLICT
+                out.why["year"] = "it stands in the column of percentages, beside the amount"
+            elif pair[0] == year:
+                out.year = HEADING
+            else:
+                out.year, out.fiscal_year = CONFLICT, pair[0]
+                out.why["year"] = f"the heading over this number says {pair[0]}"
         elif got:
             years = {g[0] for g in got}
             if year in years:
@@ -502,9 +576,16 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.year = HEADING if named_by_label else INFERRED       # the table reader saw the heading over the column
         else:
             # One figure, no columns to count: a year printed beside it or in the lines just above.
+            after = re.split(r"(?<![\w.,])\d{1,3}(?:[,.]\d{3})+|[.;]\s", lines[out.line].split(raw, 1)[-1], maxsplit=1)[0] if raw in lines[out.line] else ""
+            told = {y for y in heading_columns(after) if y}      # "26,682 metric tons of CO2e for CY22, 26,442 for CY21"
             near = " ".join(lines[max(0, out.line - 6): out.line + 1])
             named = {y for y in heading_columns(re.sub(re.escape(raw), " ", lines[out.line])) if y} or {y for y in heading_columns(re.sub(re.escape(raw), " ", near)) if y}
-            if named == {year}:
+            if len(told) == 1 and not table:
+                out.year = NEARBY if told == {year} else CONFLICT
+                if told != {year}:
+                    out.fiscal_year = next(iter(told))
+                    out.why["year"] = f"the text after it says {out.fiscal_year}"
+            elif named == {year}:
                 out.year = NEARBY
             elif not named and len(_numbers(bare)) == 1 and doc_year == year and re.search(rf"(?<!\d){year}(?!\d)|(?<!\d){year - 1}\s*[-–/]\s*{str(year)[2:]}(?!\d)|\bFY\s?'?{str(year)[2:]}(?!\d)", page_text):
                 out.year = NEARBY            # the only figure of its row, on a page that names the report's year and no other near it

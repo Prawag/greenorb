@@ -925,6 +925,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
         def look_at(r: dict, name: str = rs[0]["name"], also: list[str] = also):
             return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, aliases=also, doc_year=r.get("report_year"))
         checks, fixes = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
+                               text_of=lambda r: texts.get((r["report_id"], r["page"]), ""),
                                misfiled={rid: o.reason() for rid, o in misfiled.items()})
         for r in rs:
             if r["id"] in fixes:

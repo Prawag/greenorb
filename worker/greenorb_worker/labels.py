@@ -103,6 +103,7 @@ _CONTRADICTS = {
         (r"\bsent\s+out\b|\bsold\b|\bdeliver(?:ed|y)\b|\bexport", "energy supplied, not used"),
         (r"\bdegree[\s-]day|\bnormali[sz]ed\b|\blike[\s-]for[\s-]like\b", "an adjusted figure"),
         (r"\bfossil\s+sources?\b(?!.*\brenewable)|\bexcluding\b", "a part"),
+        (r"\bfrom\s+(?:purchased\s+)?(?:electricity|heat|steam|vehicles?|buildings?)\b(?!\s*(?:,|and|&|\+))", "one source"),
         (r"\bdikirim|\bbatubara\b|\bdespatch|\bshipped\b", "another measure"),
         (r"\(\s*d\s*\+\s*e\s*\+\s*f\s*\)", "the non-renewable part"),
         (r"\bkiln\b|\bplant\)", "one part of the works"),

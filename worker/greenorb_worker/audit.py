@@ -668,6 +668,28 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
     return None
 
 
+_AIM = re.compile(r"\b(?:targets?|goals?|aims?|aiming|aspir\w+|commit\w*|ambitions?|pledg\w+|intend\w*|plans?\s+to|planned|will\s+(?:reach|increase|be|source|have)|should\s+(?:be|have)|to\s+reach|by\s+(?:the\s+end\s+of\s+)?(?:fy\s?)?20[2-5]\d)\b", re.I)
+_SHARE_OF_PART = re.compile(r"\b(?:for|of)\s+(?:the\s+)?(?:district\s+heating|heating|combustibles|fuels?|vehicles?|fleet|lighting|cooling|one\s+plant|the\s+site)\b", re.I)
+
+
+def share_hold(row: dict, page_text: str) -> str | None:
+    """Why a renewable share is held: the sentence states an aim ("to increase the share of renewable energy to 30%"),
+    or the share of one use of energy."""
+    if row["metric"] != "energy_renewable_pct" or row.get("method") == "xbrl":
+        return None
+    raw, quote = str(row.get("raw_value") or "").strip(), row.get("quote") or ""
+    lines = page_text.split("\n")
+    at = next((k for k, line in enumerate(lines) if raw and raw in line and re.search(r"renewable|\bgreen\b|\bre\b", " ".join(lines[max(0, k - 2): k + 2]), re.I)), None)
+    around = " ".join(lines[max(0, at - 2): at + 2]) if at is not None and " | " not in quote else quote.split(" | ")[0] if " | " in quote else quote
+    if at is not None and " | " in quote and quote.split(" | ")[-1].strip() == raw:
+        around = " ".join(lines[max(0, at - 2): at + 2])           # one number: a sentence cut in two, not a table
+    if _AIM.search(around):
+        return "The text states an aim, not what was reached."
+    if _SHARE_OF_PART.search(around):
+        return "The share of one use of energy, not of all of it."
+    return None
+
+
 _US_UNITS = re.compile(r"mm\s?btu|\bbtu\b|\bgallons?\b|short\s+tons?", re.I)
 
 
@@ -809,6 +831,17 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(e["id"], "energy", f"Scope 2 for {year} would be {rate:,.1f} t per MWh of this, more than any grid: one of the two is wrong.")
                 for s in failing:
                     hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}, more than any grid: one of the two is wrong.")
+        # Hardly any emissions for a lot of energy: "330 t" of Scope 2 beside 2.4 million MWh lost its "thousand".
+        for e in energy_rows:
+            year = e["fiscal_year"]
+            if e["id"] in found or e["value"] < 20_000:
+                continue
+            s1, s2l, s2, s12 = (best(k).get(year) for k in ("ghg_scope1", "ghg_scope2_location", "ghg_scope2", "ghg_scope12_total"))
+            for parts, least in (((s1, s2l), 0.004), ((s1, s2), 0.0006), ((s12,), 0.0006)):
+                if all(parts) and 0 < sum(p["value"] for p in parts) / e["value"] < least:
+                    total = sum(p["value"] for p in parts)
+                    for r in (*parts, e):
+                        hold(r["id"], "energy", f"Only {total:,.0f} t for {e['value']:,.0f} MWh of energy in {year}: one of the two has the wrong scale.")
         for e in energy_rows:
             if e["id"] not in found and any(e["value"] / v < FACTOR and v / e["value"] < FACTOR for v in too_small):
                 hold(e["id"], "energy", "At the same level as a year of this company's energy that is too small for its emissions.")
@@ -830,7 +863,8 @@ _SCALE_RULES = ("scale", "rivals", "series", "scale_step", "ceiling", "floor", "
 
 
 def settle(rows: list[dict], *, sector: str | None = None, name: str | None = None, country: str | None = None,
-           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None
+           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None,
+           text_of: Callable[[dict], str] | None = None
            ) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[float, str]]]:
     """({figure id: (rule, reason)}, {figure id: (corrected value, note)}) for one company's figures.
 
@@ -839,11 +873,12 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
     rows = [r for r in rows if r["value"] is not None]
     looks = {r["id"]: look_at(r) for r in rows} if look_at else {}
     fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
+    shares = {r["id"]: ("label", why) for r in rows if text_of and not r.get("verified") and (why := share_hold(r, text_of(r)))}
 
     def checked(pre: dict[int, tuple[str, str]] | None = None) -> tuple[list[dict], dict[int, tuple[str, str]]]:
         fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else dict(r) for r in rows]
         seen = {**looks, **{r["id"]: look_at(r) for r in fixed if r["id"] in fixes}} if look_at else None
-        return fixed, company_checks([dict(r) for r in fixed], sector, name, pre=pre, country=country, looks=seen, misfiled=misfiled)
+        return fixed, company_checks([dict(r) for r in fixed], sector, name, pre={**shares, **(pre or {})}, country=country, looks=seen, misfiled=misfiled)
 
     fixed, checks = checked()
     # Another company's figure is held, not corrected. A correction is kept only when the corrected figure passes every

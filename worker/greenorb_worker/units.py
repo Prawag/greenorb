@@ -18,7 +18,19 @@ class UnitMatch:
     ambiguous: bool = False
 
 
+# "10³ m³", "10^6 t", "(103m3)" with its superscript lost: a scale written as a power of ten.
+_POWERS = {"3": "thousand ", "4": "ten thousand ", "5": "lakh ", "6": "million ", "7": "crore ", "8": "hundred million ", "9": "billion "}
+_SUPERSCRIPTS = str.maketrans("³⁴⁵⁶⁷⁸⁹", "3456789")
+
+
+def _powers(s: str) -> str:
+    s = re.sub(r"(?<![\d.,])10\s?\^?\s?([³⁴⁵⁶⁷⁸⁹])\s*(?:[x×]\s*)?", lambda m: _POWERS[m.group(1).translate(_SUPERSCRIPTS)], s)
+    s = re.sub(r"(?<![\d.,])10\s?\^\s?([3-9])\s*(?:[x×]\s*)?", lambda m: _POWERS[m.group(1)], s)
+    return re.sub(r"((?:^|[(\[])\s*)10\s?([34689])\s?(?=(?:m\s?[3³]|t\b|tco|t\s?co|gj|mwh|kwh|tonn|tons?\b|metric|cubic|kg))", lambda m: m.group(1) + _POWERS[m.group(2)], s, flags=re.I)
+
+
 def _norm(s: str) -> str:
+    s = _powers(s)
     s = s.replace("₂", "2").replace("²", "2").replace("³", "3").replace("’", "'").replace("‘", "'").replace("´", "'")
     return re.sub(r"\s+", " ", s).strip()
 
@@ -26,7 +38,7 @@ def _norm(s: str) -> str:
 # Order matters: most specific first. Patterns run on the original-case text with re.I unless noted.
 # Chinese, Japanese and Korean reports count in ten thousands (万) and hundred millions (亿): "10,000 tonnes",
 # "Ten thousand tons of", "0,000s", "100 million tonnes". The figure beside them is that many times larger.
-_TEN_K = r"(?:\b(?:ten|10)[\s-]*thousands?|\b10\s?k\b|(?<![\d,.])10[,.]?000|(?<![\d,.])0,000s?|[万萬])"
+_TEN_K = r"(?:\b(?:ten|10)[\s-]*thousands?|\b10\s?k\b|(?<![\d,.])10[,. ]?000|(?<![\d,.])0,000s?|[万萬])"
 _HUNDRED_M = r"(?:\b(?:a\s+|one\s+)?(?:100|hundred)\s+millions?|[亿億])"
 _TONNE = r"\s*-?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?\b|tons?\b|mt\b|t\b|tco2|吨|噸)"
 # A tonne as it is written after a scale: "metric tons", "tCO2e", "MT", "t-CO2", "teq".

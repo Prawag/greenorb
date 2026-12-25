@@ -34,7 +34,7 @@ for i in range(0, len(ids), 80):
         def look_at(r):
             seen[(r["id"], float(r["value"]))] = k = look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year"))
             return k
-        checks, fixes = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
+        checks, fixes = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, text_of=lambda r: texts.get((r["report_id"], r["page"]), ""), misfiled={k: o.reason() for k, o in mis.items()})
         groups = collections.OrderedDict()
         for r in rs:
             was, now = r["held_reason"] is None, r["id"] not in checks

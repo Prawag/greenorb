@@ -56,7 +56,7 @@ _ONE_GAS = re.compile(r"^\W*(?:hydrofluoro|perfluoro|hfcs?\b|pfcs?\b|sf6\b|nf3\b
 _CATEGORY_ROW = re.compile(r"\bcategory\s*(?:[3-9]|1[0-5])\b|\bcat\.?\s*(?:[3-9]|1[0-5])\b|purchased\s+(?:goods|products)|business\s+travel|commuting|use\s+of\s+sold", re.I)
 # "Electricity usage (primary source of Scope 2 emissions)" is the electricity, in kWh.
 _ELECTRICITY_ROW = re.compile(r"^\W*(?:purchased\s+)?electricity\s+(?:usage|used?|consum\w+)\b", re.I)
-_S123 = re.compile(r"scopes?\s*(?:1|i)\d?\s*(?:,|and|&|\+|/)\s*(?:scope\s*)?(?:2|ii)\d?\s*(?:,\s*and|,\s*&|,|and|&|\+|/)\s*(?:scope\s*)?(?:3|iii)|scopes?\s*1\s*(?:[-–—]|to)\s*(?:scope\s*)?3\b", re.I)
+_S123 = re.compile(r"scopes?\s*(?:1|i)\d?\s*(?:,|and|&|\+|/)\s*(?:scope\s*)?(?:2|ii)\d?\s*(?:,\s*and|,\s*&|,|and|&|\+|/)\s*(?:scope\s*)?(?:3|iii)|scopes?\s*1\s*(?:[-–—]|to)\s*(?:scope\s*)?3\b|scope\s*1\b.{1,40}scope\s*2\b.{0,30}(?:\+|\band\b|&)\s*scope\s*3\b", re.I)
 _LOCATION = re.compile(r"location[- ]?based", re.I)
 _MARKET = re.compile(r"market[- ]?based", re.I)
 _ENERGY_TOTAL = re.compile(
