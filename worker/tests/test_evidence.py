@@ -299,3 +299,12 @@ def test_what_the_new_rules_must_leave_alone():
 def test_a_label_that_goes_on_to_leave_something_out():
     page = ["Scope (tCO2e) 2019 2020 2021 2022", "Other indirect GHG", "emissions (Scope 3), 161.4 165.2 189.4 4,241.7", "excluding Category 15"]
     assert see(page, "Other indirect GHG emissions (Scope 3), | 161.4 165.2 189.4 4,241.7", "4,241.7", 2022, "ghg_scope3").label == "part"
+
+
+def test_a_label_and_its_heading_in_two_scales():
+    page = ["Parameter (Jan'22 to Mar'23) Previous Year", "Water withdrawal by source (in 000’ kilolitres)", "(i) Surface water 1,603.6 1,834.0", "(ii) Groundwater 266.5 200.0", "(v) Others 44.4 10.0",
+            "Total volume of water withdrawal (in kilolitres) (i + ii + iii + iv + v) 13,079.5 2,044.0"]
+    row = "Total volume of water withdrawal (in kilolitres) (i + ii + iii + iv + v) | 13,079.5 2,044.0"
+    assert see(page, row, "13,079.5", 2023, "water_withdrawal").unit == "conflict"
+    page[1] = "Water withdrawal by source (in kilolitres)"
+    assert see(page, row, "13,079.5", 2023, "water_withdrawal").unit == "row"

@@ -537,6 +537,18 @@ def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[
     return sibling
 
 
+def scaled_above(lines: list[str], i: int, family: str, own: UnitMatch) -> str | None:
+    """A scale that the table's heading states and the row's own label does not: "Water withdrawal by source (in 000'
+    kilolitres) | ... | Total volume of water withdrawal (in kilolitres) 13,079.5". One of the two is a slip."""
+    for u in range(i - 1, max(-1, i - 11), -1):
+        if _figures(re.sub(r"(?<!\d)0{3}(?!\d)", " ", lines[u])) or not re.search(r"\bwater\b|\bwaste\b|\benergy\b|\bemissions?\b", lines[u], re.I):
+            continue
+        said = stated_unit(lines[u], family)
+        if said is not None:
+            return said.label if any(abs(said.factor / own.factor / k - 1) < 0.001 for k in (1e3, 1e5, 1e6)) else None
+    return None
+
+
 def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
     """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ."""
     found = {u.factor: u for line in lines if (u := stated_unit(line, family))}
@@ -1258,6 +1270,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 heading = next((u for u in range(out.line - 1, max(-1, out.line - 41), -1) if len(set(years_in(lines[u]))) >= 2), None) if out.line is not None else None
                 out.near = where == ROW or (where == CAPTION and (out.line - at <= 12 or (heading is not None and at >= heading - 3)))
 
+    if out.unit == ROW and own is not None and out.line is not None and own.factor and (above := scaled_above(lines, out.line, family, own)):
+        out.unit = CONFLICT
+        out.why["unit"] = f"its label says \"{own.label}\", the heading of the table \"{above}\""
     if out.unit in (ROW, CAPTION, PAGE) and unit.label not in SCALED_LABELS and out.line is not None:
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
         if (scale := table_scale(lines, out.line, head.line if head else None)):
