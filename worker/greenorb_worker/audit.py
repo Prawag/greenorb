@@ -340,6 +340,30 @@ def less_than_its_total(rows: list[dict]) -> dict[int, str]:
     return out
 
 
+_SURELY_A_PART = re.compile(r"\b(?:head|corporate|registered)\s*office\b|\bbiogeni|^Read on its page: (?!.*\b(?:another year|not known)\b)", re.I)
+
+
+def a_part_elsewhere(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
+    """Figures that another page of the company's reports prints as its head office's: "Greenhouse gas emissions of Head
+    Office (Scope 2) 8,437.88" in the report for 2020 and the same number as plain Scope 2 in the one for 2021 (China
+    Merchants Bank). The year after, with all branches, was 28 times as much."""
+    parts: dict[tuple[str, int], list[dict]] = {}
+    for r in rows:
+        if r["id"] in found and found[r["id"]][0] == "label" and _SURELY_A_PART.search(found[r["id"]][1]) and r["value"]:
+            parts.setdefault((_kind(r["metric"]), r["fiscal_year"]), []).append(r)
+    out: dict[int, str] = {}
+    for r in rows:
+        if r["id"] in found or r.get("verified"):
+            continue
+        for o in parts.get((_kind(r["metric"]), r["fiscal_year"]), ()):
+            if (o.get("report_id"), o.get("page")) != (r.get("report_id"), r.get("page")) and _near(r["value"], o["value"]) and _as_printed(r, o) and len(re.sub(r"\D", "", str(r.get("raw_value") or "")).strip("0")) >= 2:
+                said = _SURELY_A_PART.search(found[o["id"]][1]).group(0)
+                out[r["id"]] = (f"Another page of its reports prints this number as a part of the company "
+                                f"({'its ' + said.lower() if 'office' in said.lower() else 'biogenic emissions' if 'biogen' in said.lower() else found[o['id']][1].removeprefix('Read on its page: ').rstrip('.')}).")
+                break
+    return out
+
+
 def one_year_twice(rows: list[dict]) -> dict[int, str]:
     """Two different figures of one row cannot be of one year: one of its columns was misread."""
     out: dict[int, str] = {}
@@ -1238,6 +1262,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             for pid, why in beside_a_loser(rows, found, apart).items():
                 hold(pid, "rivals", why)
         for pid, why in same_table_holds(rows, found).items():
+            hold(pid, "label", why)
+        for pid, why in a_part_elsewhere(rows, found).items():
             hold(pid, "label", why)
         for pid, why in one_year_twice(live()).items():
             hold(pid, "year", why)

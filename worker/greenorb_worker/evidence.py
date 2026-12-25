@@ -14,6 +14,7 @@ second reading would be. audit.py decides what to do about it.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
@@ -897,18 +898,25 @@ def _is_prose(line: str) -> bool:
     return len(words) >= 5 and (bool(_VERB.search(line)) or sum(1 for w in words if w.isalpha() and w.islower()) >= 9) or bool(re.search(r"\bfull\s+scope\b", line, re.I))
 
 
+_BIOGENIC = re.compile(r"\bbiogen(?:ic|iques?|ic[oa]s?|e[nrs]?|isch\w*)\b", re.I)
+
+
+def _unaccented(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
 def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str | None:
     """What the title of the row's own block says when that is a part. The title is the nearest line above that prints no
     figures and names what is measured, with the line before it: a table can hold one block for all operations and
     another for the plants."""
     for u in range(i - 1, max(-1, i - 14), -1):
-        line = lines[u]
-        if _figures(line) or len(line.split()) > 16 or not _MEASURE.search(line) or _is_prose(line):
+        line = _unaccented(lines[u])                 # "Émissions biogéniques 2024 | Scope 1 (tCO2) 193,11"
+        if _figures(line) or len(line.split()) > 16 or not (_MEASURE.search(line) or _BIOGENIC.search(line)) or _is_prose(line):
             continue
         for title in (line, lines[u - 1] if u and not _figures(lines[u - 1]) and len(lines[u - 1].split()) <= 16 else ""):
             if (m := _some_part(title)) and not _SOME.search(own) and not _is_prose(title):
                 return " ".join(title[max(0, m.start() - 30): m.end()].split())
-        if family == "ghg" and re.search(r"\bbiogenic\b", line, re.I) and not re.search(r"\bbiogenic\b|\btotal\b", own, re.I) and not re.search(r"\b(?:excluding|excl\.?|without|and|except|not\s+including|incl\w*)\b", line, re.I):
+        if family == "ghg" and _BIOGENIC.search(line) and not (_BIOGENIC.search(_unaccented(own)) or re.search(r"\btotal\b", own, re.I)) and not re.search(r"\b(?:excluding|excl\.?|without|and|except|not\s+including|incl\w*)\b", line, re.I):
             return " ".join(line.split())[:60]        # "Biogenic emissions 2025 2024 | Scope 1 (tCO2) 173 193"
         if family == "ghg" and _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
             return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
@@ -942,7 +950,7 @@ def page_of_an_office(lines: list[str], i: int) -> str | None:
 
 
 _IN_PLACE = re.compile(r"\b(?:in|for|of)\s+", re.I)
-_A_PLACE = re.compile(r"(?:Hong\s+Kong|Mainland\s+China|Taiwan|Singapore|Japan|Korea|South\s+Korea|India|Australia|New\s+Zealand|Canada|Mexico|Brazil|Chile|Spain|France|Germany|Italy|Portugal|Switzerland|Austria|"
+_A_PLACE = re.compile(r"(?:(?:South\s+African|Indian|Chinese|Japanese|Korean|Australian|Canadian|Brazilian|Mexican|Turkish|Egyptian|Spanish|French|German|Italian|Dutch|Swiss|Nigerian|Malaysian|Thai)\s+(?:operations|sites|business(?:es)?|entities)|South\s+Africa|Hong\s+Kong|Mainland\s+China|Taiwan|Singapore|Japan|Korea|South\s+Korea|India|Australia|New\s+Zealand|Canada|Mexico|Brazil|Chile|Spain|France|Germany|Italy|Portugal|Switzerland|Austria|"
                       r"Poland|Turkey|Türkiye|Ireland|the\s+(?:UK|US|USA|EU|United\s+(?:Kingdom|States)|Netherlands|Philippines)|UK|US|USA|EU)\b(?!\s*(?:and|&|,|\+|law|act|gaap))")
 
 
@@ -1015,11 +1023,20 @@ _OFFICE_ONLY = re.compile(r"\b(?:indicators?|figures?|data|emissions?|numbers|kp
                           r"\b(?:head\s*office|headquarters?|HQ|corporate\s+office|main\s+office)(?:\s+building)?\s+only\b", re.I)
 
 
-def of_the_office_only(lines: list[str]) -> str | None:
-    """A note for the whole page: "These indicators cover the operations of ADCB-Egypt's Head office building only"."""
+def of_the_office_only(lines: list[str], year: int) -> str | None:
+    """A note for the whole page: "These indicators cover the operations of ADCB-Egypt's Head office building only". "FY
+    2021-22 data is for corporate office only" says so of that year; a note that begins with a mark, of the marked figures."""
     for j, line in enumerate(lines):
-        if re.search(r"\bonly\b", line, re.I) and (m := _OFFICE_ONLY.search(f"{lines[j - 1] if j else ''} {line}")):
-            return " ".join(m.group(0).split())[-70:]
+        above = f"{lines[j - 1] if j else ''} "
+        both = above + line
+        if re.search(r"\bonly\b", line, re.I) and (m := _OFFICE_ONLY.search(both)):
+            begins = max((x.end() for x in re.finditer(r"[.;:]\s+(?=[A-Z*†‡#^])", both[: m.start()])), default=0)
+            if m.start() >= len(above) and (re.match(r"\s*[*†‡#^]", line) or _figures(above)):
+                begins = max(begins, len(above))                # the line above is a row of the table, not the beginning of this sentence
+            sentence = both[begins: m.end()].strip()
+            years = set(years_in(sentence))
+            if not re.match(r"[*†‡#^]", sentence) and (not years or year in years):
+                return " ".join(m.group(0).split())[-70:]
     return None
 
 
@@ -1081,6 +1098,8 @@ _NOTE_OF_PLACE = re.compile(r"\b(?:figures?|data|numbers?|values?|information|co
                             r"(?:UAE|United\s+Arab\s+Emirates|Saudi\s+Arabia|Egypt|Qatar|Kuwait|Bahrain|Oman|Hong\s+Kong|(?:mainland\s+)?China|Taiwan|Singapore|Japan|(?:South\s+)?Korea|India|Malaysia|Thailand|Indonesia|Vietnam|Philippines|Australia|New\s+Zealand|"
                             r"South\s+Africa|Canada|Mexico|Brazil|Chile|Colombia|Argentina|Peru|Spain|France|Germany|Italy|Portugal|Switzerland|Austria|Poland|Turkey|Türkiye|Ireland|UK|United\s+Kingdom|US|USA|United\s+States|Netherlands|Belgium|Sweden|Norway|Finland|"
                             r"Denmark|Greece|Israel|EU|Europe)\b(?!\s*(?:and|&|,|\+|law|act|gaap))")
+# "*Scope1andScope2emissionscoveronlyHeadOfficeandMegaProjectsoftheBank": a page whose text has lost its spaces.
+_SQUASHED_PART = re.compile(r"only(?:the|our|its)?(?:head|corporate|registered)office|(?:atthe|coveronlythe)(?:head|corporate|registered)office|noother(?:sites|branch)|notcoverany(?:ofthe)?(?:branches|sites)", re.I)
 # "* Our Scope 1 includes emissions from company-owned vehicles, diesel used in DG sets in our Head Office, HVAC systems",
 # "*Water withdrawal includes city water & ground water only": what the total is made of.
 _WHAT_IS_IN = re.compile(r"\b(?:includ\w+|compris\w+|consist\w*|constitut\w+)\b[^.;]{0,160}(?:\b(?:corporate|head|registered)\s+offices?(?!\s+only)|\b(?:water|gas|fuels?|electricity|diesel|petrol)\s+only\b)", re.I)
@@ -1097,10 +1116,13 @@ def note_of_part(lines: list[str], i: int, raw_printed: str, metric: str | None 
     for the Mumbai corporate office only"; "Total energy consumed* 650.42 GWh ... *All figures mentioned are for UAE"."""
     raw = re.escape(_MARKS.sub("", raw_printed))
     after = re.search(rf"(?<![\w.,]){raw}\s?([*†‡#^]+)", lines[i])
-    for mark in {*([after.group(1)] if after else []), *re.findall(r"(?<=[\w)])\s?([*†‡#^]+)(?=\W|$)", own)}:
+    on_words = [m.group(2) for m in re.finditer(r"(\S*[\w)])\s?([*†‡#^]+)(?=\W|$)", own) if not re.fullmatch(r"[(]?\d[\d.,]*\d[)]?", m.group(1))]      # "5.307* 18.46": the mark is the first figure's
+    for mark in {*([after.group(1)] if after else []), *on_words}:
         for line in lines[i + 1:]:
             for m in re.finditer(rf"(?:^|(?<=\s)){re.escape(mark)}\s?(?=[A-Za-z])([^*†‡#^]{{4,220}})", line):
                 note = m.group(1)
+                if re.search(r"\w{34,}", note) and (hit := _SQUASHED_PART.search(note)):
+                    return hit.group(0)
                 if metric == "ghg_scope3" and (small := _SMALL_CATEGORIES.search(note)) and not _LARGE_CATEGORIES.search(note):
                     return " ".join(small.group(0).split())
                 if (hit := _NOTE_OF_PART.search(note) or _NOTE_OF_PLACE.search(note)) and not _NOT_ONLY.search(note) and not _WHAT_IS_IN.search(note) and (re.search(r"\bintensit", own, re.I) or not re.search(r"\bintensit", note, re.I)):
@@ -1543,7 +1565,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                    (f"the head office: the table is titled \"{hit}\"" if (hit := page_of_an_office(lines, out.line)) else None)
         if not says and wants and out.line is not None and not re.search(r"\breduc", label, re.I) and (hit := of_reductions(lines, out.line, raw)):
             says = f"by how much it fell, not how much it was: \"{hit}\""
-        if not says and family in ("ghg", "energy", "water", "waste") and (hit := of_the_office_only(lines)):
+        if not says and family in ("ghg", "energy", "water", "waste") and (hit := of_the_office_only(lines, int(row["fiscal_year"]))):
             says = f"the head office only: \"{hit}\""
         if not says and out.line is not None and (hit := leaves_out(lines, out.line)):
             says = f"a part: the label goes on with \"{hit}\""
