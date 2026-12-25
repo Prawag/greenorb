@@ -1419,7 +1419,7 @@ def _join_spaced(cells: list[str], raw: str) -> list[str]:
     return out
 
 
-_CHANGE = re.compile(r"\b(?:reduc\w*|decreas\w*|increas\w*|sav(?:ed?|ings?)|avoid\w*|cut|fell|rose|dropp?\w*|lower\w*|down|up)\b[^.;]{0,40}\b(?:by|of|approximately|about|around|nearly|over)\s*$", re.I)
+_CHANGE = re.compile(r"\b(?:reduc\w*|decreas\w*|increas\w*|sav(?:ed?|ings?)|avoid\w*|cut|fell|rose|dropp?\w*|lower\w*|(?<!break[-–—\s])(?:down|up))\b[^.;]{0,40}\b(?:by|of|approximately|about|around|nearly|over)\s*$", re.I)
 
 
 def changed_by(label: str) -> str | None:

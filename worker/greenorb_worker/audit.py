@@ -74,7 +74,9 @@ TOTAL_FACTOR_BOTH = 1.10     # location- and market-based both known: the total 
 ROW_FACTOR = 20.0            # further than this no company moves within a year: a slip in its own table ("10.79 0.22")
 SCOPE3_FACTOR = 100.0        # Scope 3 grows many-fold as categories are added; a hundred-fold is another unit
 HEADS_FACTOR = 3.0           # the form's "employees" can lose four fifths in a year when a company files most of its people as "workers" (Eicher)
-GRID_MAX = 1.5               # tCO2e per MWh: above the dirtiest grids (about 1.0 to 1.2)
+GRID_MAX = 1.15              # tCO2e per MWh: above the dirtiest grids (about 1.0 to 1.1), and all energy is more than what was bought
+COAL, GAS = 0.36, 0.18       # tCO2e per MWh of the dirtiest fuel and of the cleanest
+CLEAN_GRID = 0.05            # tCO2e per MWh: France, Norway, Sweden
 SCOPE1_PER_MWH_MAX = 3.0     # with Scope 2 also too high for the energy, the energy figure is the wrong one
 NO_ZERO = ("energy_total", "water_withdrawal", "waste_generated")
 # More than any company reports (tCO2e, MWh). Sector ceilings below are tighter for offices.
@@ -291,6 +293,44 @@ def energy_too_small(rows: list[dict]) -> dict[int, str]:
         for r in energy:
             if rate[r["id"]] > (8 if fits else 25) and not r.get("verified"):
                 out[r["id"]] = f"Too small for this year's emissions: Scope 1 alone would be {rate[r['id']]:,.0f} t per MWh" + ("; another reading for the year fits it." if fits else ".")
+    return out
+
+
+# Kilns, wells, mines, pipes and landfills give off more than what they burn.
+_NOT_ONLY_FUEL = re.compile(r"cement|building\s+(?:materials?|products?)|construction\s+materials?|\blime\b|\boil\b|\bgas(?:es)?\b|petrol|\bcoal\b|\bmin(?:ing|es|erals?)\b|\bwaste\b|agricult|\bagri|livestock|\bdairy|alumin", re.I)
+
+
+_BURNS_WHAT_GREW = re.compile(r"sugar|\bchini\b|paper|\bpulp|\bwood|timber|forest|biomass|bio-?(?:fuel|energy)|ethanol|distill|renewable|hydro|\bsolar|\bwind\b|\bpalm\b|\bagro", re.I)
+
+
+def energy_beside_its_emissions(rows: list[dict], sector: str | None, name: str | None) -> dict[int, str]:
+    """An energy total that cannot belong to the year's emissions.
+
+    Smaller than they need, even if all of it were coal and the grid the dirtiest there is: Sunflag's form adds up 2,441 TJ,
+    with 24,457 TJ of fuel in the row above, beside 1.6 million tonnes of Scope 1; Endurance's leaves its fuel out. Of 774
+    company-years with these figures, six companies without kilns, wells or mines are more than 1.6 times off, and the rest
+    nearly always below 1.2.
+
+    Or larger than they leave room for, even if all of it were gas and the grid nearly clean: CCL's form gives 14,142 TJ of
+    "non-renewable" energy beside 54,301 t. Only sugar mills, paper mills and others that burn what grew are like that."""
+    who = f"{sector or ''} {name or ''}"
+    out: dict[int, str] = {}
+    by: dict[tuple[str, int], list[float]] = {}
+    for r in rows:
+        if r["value"] and r["value"] > 0:
+            by.setdefault((r["metric"], r["fiscal_year"]), []).append(r["value"])
+    for r in rows:
+        if r["metric"] != "energy_total" or r.get("verified") or not r["value"] or r["value"] <= 0:
+            continue
+        year = r["fiscal_year"]
+        one, bought = by.get(("ghg_scope1", year)), next((v for k in ("ghg_scope2_location", "ghg_scope2", "ghg_scope2_market") if (v := by.get((k, year)))), None)
+        need = min(one or [0.0]) / COAL + min(bought or [0.0]) / GRID_MAX
+        if min(one or [0.0]) + min(bought or [0.0]) >= 10_000 and need > 1.6 * r["value"] and not _NOT_ONLY_FUEL.search(who):
+            out[r["id"]] = (f"Too small for this year's emissions: {min(one or [0.0]):,.0f} t of Scope 1 and {min(bought or [0.0]):,.0f} t of Scope 2 need {need:,.0f} MWh or more, "
+                            "even if all of it were coal and the dirtiest grid.")
+        elif one and bought and r["value"] >= 20_000 and r["value"] > 2.5 * (room := max(one) / GAS + max(bought) / CLEAN_GRID) and not _BURNS_WHAT_GREW.search(who):
+            out[r["id"]] = (f"Too large for this year's emissions: {max(one):,.0f} t of Scope 1 and {max(bought):,.0f} t of Scope 2 leave room for {room:,.0f} MWh, "
+                            "even if all of it were gas and a nearly clean grid.")
     return out
 
 
@@ -1245,7 +1285,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
                         out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
                         if overtaken is not None and restated(best):
                             overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], since)
-                        elif overtaken is not None and _the_parents_form(c, clusters) and best[0]["value"] >= 1.5 * r["value"]:
+                        elif overtaken is not None and best[0]["value"] >= 1.5 * r["value"] and (_the_parents_form(c, clusters) or (r.get("report_year") or 0) > since > 0):
                             overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], 0)       # the statutory form counts the parent company alone
                         if apart is not None and (r.get("report_year") or 0) <= since and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
                             apart[r["id"]] = by
@@ -1328,7 +1368,8 @@ def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], ove
     in one year. The same for the other years of a statutory form that counts the parent company alone. The replaced years
     have to be half as much again apart, or more. A number that the newer report still prints stays, and so does one that
     makes no jump beside the newer figure of the year next to it: then the older report had only that one year wrong."""
-    row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
+    # A figure read from running text is quoted with the words around it, and the next year's with others.
+    row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote") if " | " in (r.get("quote") or "") else None)  # noqa: E731
     lost: dict[tuple, dict[int, tuple[float, int]]] = {}
     for r in rows:
         if r["id"] in overtaken:
@@ -1357,7 +1398,9 @@ def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], ove
             when = " and ".join(map(str, sorted(years)))
             out[r["id"]] = (f"A later report gives {when} anew, {max(by, 1 / by):,.1f} times {'higher' if by > 1 else 'lower'} than the older one: {r['fiscal_year']} is still counted the old way here, and would read as a jump."
                             if newest else
-                            f"The statutory form counts the parent company alone: for {when} the group's own table gives {by:,.1f} times as much.")
+                            f"The statutory form counts the parent company alone: for {when} the group's own table gives {by:,.1f} times as much."
+                            if _FORM_ROW.search(r.get("quote") or "") else
+                            f"This report counts less of the company: for {when} the one before gives {by:,.1f} times as much.")
             break
     return out
 
@@ -1631,6 +1674,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                     hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}, more than any grid: one of the two is wrong.")
         for pid, why in above_the_location_based(live()).items():
             hold(pid, "rivals", why)
+        for pid, why in energy_beside_its_emissions(live(), sector, name).items():
+            hold(pid, "energy", why)
         # Hardly any emissions for a lot of energy: "330 t" of Scope 2 beside 2.4 million MWh lost its "thousand".
         for e in energy_rows:
             year = e["fiscal_year"]
