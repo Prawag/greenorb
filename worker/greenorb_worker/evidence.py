@@ -307,6 +307,7 @@ def rows_like(page_text: str, i: int, metric: str, raw: str) -> list[str]:
     return list(seen.values()) if n is not None and any(max(f) > n for f in seen) else []
 
 
+_REST = re.compile(r"\b(?:from\s+)?(?:all\s+)?other\s+sources\b|\bremaining\s+(?:sources|emissions)\b", re.I)
 _SOURCE = re.compile(r"\bgrid\b|\belectricity\b|\bpower\b|\bdiesel\b|\bfuels?\b|\bpetrol\b|\bgasoline\b|\b(?<!greenhouse )gas\b|\bsteam\b|\bheat\w*|\bcooling\b|\bcoal\b|\brefrigerants?\b|\blpg\b|\bfugitive\b|\bcombustion\b", re.I)
 
 
@@ -499,8 +500,8 @@ def method_below(lines: list[str], i: int) -> str | None:
 def method_in_the_rest(lines: list[str], i: int, label: str) -> str | None:
     """The method where a label's bracket goes on behind the figures or on the next line: "Scope 2 emissions (metric tons of CO2
     equivalent, 197,717 179,818 | location based) Ultrasound (EU) landfill weight (kg) 938"."""
-    if label.count("(") <= label.count(")") or _METHOD.search(label):
-        return None
+    if label.count("(") <= label.count(")") or re.search(r"\b(?:location|market)\b", label, re.I):
+        return None                        # "(Market and | Location based)" is both
     for text in (lines[i], *lines[i + 1: i + 3]):
         head, closed, _ = text.partition(")") if text is not lines[i] else ("", "", "")
         found = {m.group(1).lower() for m in _METHOD.finditer(head if closed else text)}
@@ -640,18 +641,20 @@ def _with_scale(text: str, u: UnitMatch) -> UnitMatch:
     return UnitMatch(u.factor * scale, u.canonical, f"{name} {u.label}" if name else u.label) if name else u
 
 
+# Two columns on one line: "... facilities, t CO2 equivalents in thou. 2020 2019 2018 2017 ...".
 _BEFORE_YEARS = re.compile(r"((?:[^\s\d]\S*\s+){1,6})(?:(?:FY\s?)?(?:19|20)\d\d[a-z*]?[\s,|]+){2,}", re.I)
 
 
 def stated_unit(line: str, family: str) -> UnitMatch | None:
     """The unit a heading or caption states: in brackets, after "Unit:", or a short line of its own. A unit inside a
     sentence ("we cut 1.2 million tonnes") says nothing about a table."""
+    before = _BEFORE_YEARS.search(line)
+    if before and (u := match_unit(before.group(1), family)) and not _RATIO.search(before.group(1)):
+        return _with_scale(before.group(1), u)      # "in t 2016 2017 2018 2019 2020 in kg": the table on the left is in tonnes
     spots = [m.group(1) for m in re.finditer(r"[\(\[（]([^()\[\]（）]{1,70})[\)\]）]", line)]
     spots += [m.group(1) for m in re.finditer(r"\bunits?\s*(?:of\s+measure\w*)?\s*[:：\-–]\s*([^|]{1,40})", line, re.I)]
     if len(line.split()) <= 12:
         spots.append(line)
-    elif (m := _BEFORE_YEARS.search(line)):
-        spots.append(m.group(1))           # two columns on one line: "... facilities, t CO2 equivalents in thou. 2020 2019 2018 2017 ..."
     for s in spots:
         if _RATIO.search(re.sub(r"\bt\s?/\s?a\b", "t", s)):
             continue
@@ -664,9 +667,12 @@ def stated_unit(line: str, family: str) -> UnitMatch | None:
 _OTHER_AIR = re.compile(r"\b(?:significant|other|non[\s-]?ghg)\s+air\s+emissions?|\bair\s+pollut\w+|\b[ns]ox\b|\bvocs?\b|\bsul(?:ph|f)ur\b|\bnitrogen\s+oxides?|\bparticulate|\bdust\b|\bozone", re.I)
 
 
+_GRI_CODE = re.compile(r"(?<![\d.,])[1-4]\d\d-\d{1,2}(?![\d.,])")
+
+
 def _of_other_air(lines: list[str], j: int) -> bool:
     """"305-7 Significant air emissions | (tons)": nitrogen oxides, sulphur and dust, not greenhouse gases."""
-    here = f"{lines[j - 1] if j and not _figures(lines[j - 1]) else ''} {lines[j]}"
+    here = f"{lines[j - 1] if j and not _figures(_GRI_CODE.sub(' ', lines[j - 1])) else ''} {lines[j]}"
     return bool(_OTHER_AIR.search(here)) and not re.search(r"\bt?co\s?2|\bghg|\bgreenhouse|\bcarbon|\bscope", here, re.I)
 
 
@@ -724,6 +730,18 @@ def scale_over_two_lines(lines: list[str], i: int) -> tuple[float, str] | None:
         return None
     m = re.search(r"(?:^|\s|\()(1[,. ]?000|thousands?|millions?|mn)\s+metric\s*$", lines[i - 1], re.I)
     return None if m is None else (1e6, "million tonnes") if m.group(1).lower().startswith("m") else (1e3, "thousand tonnes")
+
+
+def unit_around(lines: list[str], i: int, family: str) -> UnitMatch | None:
+    """"Ten Thousand Tons of carbon dioxide | Scope 1 14,639.19 13,939.26 | equivalent (tCO2e)": the row's unit cell has three
+    lines, and the scale stands on the first."""
+    if not 0 < i < len(lines) - 1 or _figures(re.sub(r"\bCO\s?2\w*", " ", lines[i + 1])) or not re.match(r"\W*equivalents?\b", lines[i + 1], re.I):
+        return None
+    above = lines[i - 1].strip()
+    if _figures(above) or len(above.split()) > 7 or not re.search(r"\bcarbon(?:\s+dioxide)?$|\bCO\s?2$", above, re.I):
+        return None
+    u = match_unit(above, family)
+    return u if u and u.factor > 1.0 else None
 
 
 def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
@@ -844,6 +862,9 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
 _OFFICE_TITLE = re.compile(r"(?:\b(?:emissions?|energy|water|waste|performance|consumption|ghg)\b.{0,20}\s[-–—:]\s*|^\W*)(?:our\s+|corporate\s+|own\s+|company\s+)?(?:head\s*(?:quarters?|offices?)|own\s+offices?|corporate\s+offices?)\b\s*(?:\(\d+/\d+\))?\W*$", re.I)
 
 
+_SITE_TITLE = re.compile(r"\b(?:emissions?|energy|electricity|water|waste|consumption)\b.{0,30}?\b(?:from|in|of|at|by)\s+(?:the\s+|our\s+)?((?:office|shore|terminal|warehouse|headquarters?|head\s*office|data\s+cent(?:er|re)|hotel|store|branch)\s*(?:buildings?|operations?|offices?|centres?|s)?)\b", re.I)
+
+
 def page_of_an_office(lines: list[str], i: int) -> str | None:
     """The table's title is the head office: "Energy and GHG emissions – Headquarter (3/6) | Number of assets 1 | Total
     indirect GHG emissions (Scope 2) tCO2e 51,2 42,0" of a company with hundreds of buildings."""
@@ -851,6 +872,8 @@ def page_of_an_office(lines: list[str], i: int) -> str | None:
     for u in range(i - 1, max(-1, i - 45), -1):
         if _OFFICE_TITLE.search(lines[u]) and not _figures(lines[u]) and len(lines[u].split()) <= 12:
             return " ".join(lines[u].split())[:60]
+        if (m := _SITE_TITLE.search(lines[u])) and re.search(r"\bstatistics\b|\btable\b|\bpast\s+\w+\s+years\b", lines[u], re.I) and not _figures(lines[u]) and len(lines[u].split()) <= 18:
+            return m.group(1)              # "Statistics of greenhouse gas emissions from office building in the past 3 years"
         if len(_YEARISH.findall(lines[u])) >= 2:
             headings += 1
             if headings == 2:
@@ -1316,6 +1339,9 @@ def _look_at_denominator(out: Look, row: dict, lines: list[str], page_text: str,
             return
 
 
+_ONE_SOURCE_TITLE = re.compile(r"\b(?:mobile|stationary)\s+(?:sources?|combustion)\b|\bfugitive\b|\b(?:vehicle|car)\s+fleet\b|\bbusiness\s+travel\b", re.I)
+
+
 def look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
     """Ask the three questions of one stored figure. `row` has metric, fiscal_year, value, raw_value, raw_unit, quote,
     method and period_label; `style` is how the report prints numbers ("us" or "eu") when that is known."""
@@ -1396,7 +1422,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = "the number of a page: the column in front of the figures says where to read about them"
         if not says and not table and out.line is not None:
             told = " ".join([*lines[max(0, out.line - 2): out.line], lines[out.line].partition(raw)[0]])
-            sentence = " ".join(re.split(r"(?<=[a-z0-9)%])[.;]\s+(?=[A-Z])", told)[-1].split()[-30:])
+            sentence = " ".join(re.split(r"(?<=[a-z0-9)%])[.;]\s+(?=[A-Z])", told)[-1].split()[-45:])
             if _PART_OF.search(told):
                 says = "what the sentence says is a share of the total, not the total"
             elif _AVOIDED.search(sentence):
@@ -1409,6 +1435,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = f"one of the parts: the page prints it as {hit}"
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
+        if not says and wants and (hit := _REST.search(said)):
+            says = f"a part: \"{hit.group(0)}\""
         if not says and wants and _FROM_SOURCE.match(label):
             says = "one source: its label begins with \"from\""
         if says or is_part(label, metric):
@@ -1468,6 +1496,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             if why:
                 out.whole = False
                 out.why["whole"] = why
+                if part and not n and _ONE_SOURCE_TITLE.search(part):
+                    out.label, out.why["label"] = "part", f"one source: the table is headed \"{part}\""       # "TOTAL ENERGY CONSUMED" of the cars
 
         if out.label == "total" and out.line is not None and adds_to_a_total(lines, out.line, label, raw):
             out.label, out.why["label"] = "part", "one source: the table adds it to others in a larger total"
@@ -1510,6 +1540,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             break
     if family in ("ghg", "waste") and out.line is not None and (own is None or own.factor == 1.0) and (split := scale_over_two_lines(lines, out.line)):
         own = UnitMatch(split[0], METRICS[metric].unit, split[1])
+    if family == "ghg" and out.line is not None and (own is None or own.factor == 1.0) and (whole_cell := unit_around(lines, out.line, family)):
+        own = whole_cell
     if own is None and family in ("ghg", "waste") and (cut := _CUT_SCALE.search(label)) and (cut.group(2) or out.line is not None and any(re.match(r"\W*(?:t\b|tons?\b|tonnes?\b|tco)", x, re.I) for x in lines[out.line + 1: out.line + 4])):
         own = UnitMatch(_named_scale(cut.group(1))[0], METRICS[metric].unit, _named_scale(cut.group(1))[1])       # "emissions (million metric | tons of CO2e)"
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
@@ -1522,6 +1554,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         # Tonnes are named somewhere else on the page. A total this short is as likely in thousands (Fresenius: "Scope 1 537").
         where, unit = NONE, None
         out.why["unit"] = "the page names tonnes only elsewhere, and a number this short may be in thousands"
+    if family == "ghg" and unit is not None and unit.factor == 1.0 and numbers and max(numbers) < 1_000 and "." in raw and at is not None and re.search(r"\bmt\s?-?co\s?2|\(\s*mt\s*\)", f"{unit_cell} {label} {lines[at]}", re.I) \
+            and not re.search(r"\bmetric\s+(?:tonnes?|tons?)", page_text, re.I):
+        out.why["unit"] = "\"mt\" is metric tonnes in some reports and million tonnes in others, and the number is short"
+        where, unit = NONE, None
     if unit is not None and numbers:
         fits = lambda f: any(abs(value - n * f) <= 0.011 * n * f for n in numbers)  # noqa: E731
         # "Mt" is megatonnes in some reports and metric tonnes in others; either reading of it is accepted here.

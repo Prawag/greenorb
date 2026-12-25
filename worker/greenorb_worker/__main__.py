@@ -255,13 +255,15 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
     if not db.checks_ready(conn):
         print("The API has not applied migration 022 yet; nothing to check.")
         return 0
+    # The log of a run on GitHub can be read by anybody while the repository is public: there, only the totals.
+    listing = os.environ.get("GITHUB_ACTIONS") != "true"
     todo = tidy(conn, apply=apply, force=not apply)
     if todo and any(todo[k] for k in ("country", "city", "sector", "aliases", "name", "merge", "report")):
         print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['city'])} cities, {len(todo['sector'])} sectors, {len(todo['aliases'])} other names, "
               f"{len(todo['merge'])} double entries merged, {len(todo['name'])} names, {len(todo['report'])} reports moved to the company they belong to.")
-        for keep, name, _dup, other in todo["merge"][:100]:
+        for keep, name, _dup, other in todo["merge"][:100] if listing else []:
             print(f"  {other} is {name}")
-        for rid, wrong, _to, right in todo["report"][:200]:
+        for rid, wrong, _to, right in todo["report"][:200] if listing else []:
             print(f"  report {rid} of {right} was filed under {wrong}")
     ids = db.stale_companies(conn) if apply and not everything else None
     if ids is not None and not ids:
@@ -275,6 +277,10 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
           f"{res['years']:,} reports with a corrected year, {len(res['misfiled']):,} reports that are not the company's own.")
     if res["by_rule"]:
         print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
+    if not listing:
+        print("  The list is left out here. Run this on your own computer to see each figure.")
+        conn.close()
+        return 0
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}
     limit = 12 if apply else 2000        # a dry run lists every correction, so each can be read before it is made
     for cid, mid, old, new in res["fixes"][:limit]:
