@@ -70,4 +70,42 @@ if part == "owner":
             if o.verdict in ("other", "unseen") or o.verdict == "own" and o.other_pages > o.own:
                 print(f"O {o.verdict:6}|{cname[have[rid]][:34]}|fy{title[rid][2]}|r{rid}|n{counts[rid]}|own {o.own} weak {o.weak} of {o.pages}|{', '.join(f'{a[:26]} {b}' for a, b in o.others[:3])}|{(title[rid][0] or '')[:50]}")
     print(verdicts, f"{time.time() - t0:.0f}s")
+if part == "names":
+    import math
+    import re
+    names = conn.execute("SELECT id, name, aliases FROM esg.companies").fetchall()
+    cname = {n["id"]: n["name"] for n in names}
+    have = {r["report_id"]: r["company_id"] for r in public}
+    counts = collections.Counter(r["report_id"] for r in public)
+    title = {r["id"]: (r["title"], r["file_name"], r["fiscal_year"]) for r in conn.execute("SELECT id, title, file_name, fiscal_year FROM esg.reports").fetchall()}
+    tok = re.compile(r"\b[A-Z][A-Za-z]+(?:[&'’.-][A-Za-z]+)*\b|\b[A-Z][A-Z&0-9]{1,6}\b")
+    ids, tf, df = sorted(have), {}, collections.defaultdict(set)
+    for i in range(0, len(ids), 200):
+        got = collections.defaultdict(list)
+        for r in conn.execute("SELECT report_id, page, array_agg(content ORDER BY ord) AS parts FROM esg.chunks WHERE report_id = ANY(%s) GROUP BY 1, 2", (ids[i:i + 200],)).fetchall():
+            got[r["report_id"]].append(db.stitch(r["parts"]))
+        for rid, texts in got.items():
+            c = collections.Counter()
+            for t in texts + [title[rid][0] or ""]:
+                found = collections.Counter(re.sub(r"['’]s$", "", w) for w in tok.findall(t))
+                for w, n in found.items():
+                    c[w] += 1 + min(n, 8) / 8
+            tf[rid] = (c, len(texts))
+            for w in c:
+                df[w].add(have[rid])
+    N = len(set(have.values()))
+    lowdf = collections.defaultdict(int)
+    for w, cs in df.items():
+        lowdf[w.lower()] = max(lowdf[w.lower()], len(cs))
+    shown = 0
+    for rid in ids:
+        c, pages = tf.get(rid, (collections.Counter(), 0))
+        best = sorted(((n * math.log(N / max(1, lowdf[w.lower()])), w, n) for w, n in c.items() if lowdf[w.lower()] < 0.06 * N), reverse=True)[:7]
+        own = core(cname[have[rid]]).split()
+        initials = "".join(w[0] for w in own if w not in ("of", "and", "the"))
+        ok = any(b[1].lower() in own or b[1].lower().replace("-", "") in own or b[1].lower() == initials or any(len(o) > 3 and o in b[1].lower() for o in own if lowdf.get(o, 0) < 0.06 * N) for b in best[:4])
+        if not ok:
+            shown += 1
+            print(f"N {cname[have[rid]][:30]}|fy{title[rid][2]}|r{rid}|n{counts[rid]}|p{pages}|{', '.join(f'{b[1]}:{b[2]:.0f}' for b in best[:6])}|{(title[rid][0] or '')[:36]}")
+    print("shown", shown, "of", len(ids), f"{time.time() - t0:.0f}s")
 conn.close()
