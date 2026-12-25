@@ -13,6 +13,9 @@ on:
         description: "Only list what the figure checks would correct and hold. Changes nothing, reads nothing new."
         type: boolean
         default: false
+      part:
+        type: string
+        default: "release"
 
 concurrency:
   group: greenorb-worker
@@ -53,7 +56,16 @@ jobs:
         # 20 MB from the database, so it is started by hand and not on the schedule.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: python -m greenorb_worker audit
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PART: ${{ inputs.part }}
+        run: |
+          case "$PART" in
+            why:*) python scratch/why.py "${PART#why:}";;
+            second:*) A="${PART#second:}"; python scratch/second_try.py "${A%%:*}" "${A##*:}";;
+            node) cd ../Backend && npm ci --omit=dev --ignore-scripts >/dev/null 2>&1; NODE_ENV=test node ../worker/scratch/node_check.mjs;;
+            *) python scratch/release.py audit;;
+          esac
       - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
         working-directory: worker
         # Accuracy first, before anything new is read. Both are quick and use no language model: check the figures of

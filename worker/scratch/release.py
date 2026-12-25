@@ -1,0 +1,181 @@
+"""Scratch: what the new checks would do on the live database. Reads only."""
+import collections
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from greenorb_worker import db
+from greenorb_worker.audit import settle
+from greenorb_worker.directory import aliases_of
+from greenorb_worker import evidence as ev
+from greenorb_worker.columns import years_in
+from greenorb_worker.evidence import look
+
+
+def shape(r, text):
+    """The years of the headings above a figure and the cells of its row: numbers only."""
+    lines = ev.clean_lines(text) if hasattr(ev, "clean_lines") else text.split("\n")
+    quote, raw = r["quote"] or "", str(r["raw_value"] or "").strip()
+    i = ev.find_row(lines, quote, raw)
+    if i is None:
+        return "not found"
+    table = r["method"] in ("table", "table+llm") and " | " in quote
+    parts = quote.split(" | ")
+    line_row = ev.row_in_line(lines[i], raw)
+    cells, spots = ev._row_cells(lines, i, raw, table, parts, line_row)
+    spot = ev._stand(lines, i, raw, table, parts, line_row, int(r["fiscal_year"]))
+    heads = [(i - u, years_in(lines[u])) for u in range(i - 1, max(-1, i - 46), -1) if len(set(years_in(lines[u]))) >= 2][:2]
+    one = [(i - u, years_in(lines[u])) for u in range(i - 1, max(-1, i - 25), -1) if len(set(years_in(lines[u]))) == 1][:2]
+    return f"{spot.kind if spot else None}|cells {' '.join(cells)[:90]}|at {spots}|line {len(line_row[1]) if line_row else None}|{heads}|{one}"
+
+SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
+      "energy_total": "EN", "energy_renewable_pct": "RE", "electricity_renewable_pct": "REL", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
+part = sys.argv[1] if len(sys.argv) > 1 else "audit"
+conn = db.connect(os.environ["DATABASE_URL"])
+print("TLS", conn.pgconn.ssl_in_use, conn.info.get_parameters().get("sslmode"), conn.execute("SELECT 1 AS one").fetchone())
+t0 = time.time()
+from greenorb_worker import directory
+ALL = db.audit_rows(conn)
+print("ROWS", len(ALL), f"{time.time() - t0:.0f}s")
+companies = {c["id"]: c for c in conn.execute("SELECT id, name, country, hq_city, hq_state, sector, aliases FROM esg.companies").fetchall()}
+todo = directory.plan(list(companies.values()))
+into = {dup: keep for keep, _, dup, _ in todo["merge"]}
+moves = {rid: to for rid, _, to, _ in directory.reports_to_move(conn)}
+print("DIRECTORY", {k: len(v) for k, v in todo.items()}, "reports to move", len(moves))
+country = {cid: new for cid, _, _, new in todo["country"]}
+sector = {cid: new for cid, _, new in todo["sector"]}
+have = {}
+for r in ALL:
+    have.setdefault(r["company_id"], set()).add(r["report_id"])
+for r in ALL:
+    r["was"] = r["company_id"]
+    cid = moves.get(r["report_id"], r["company_id"])
+    cid = into.get(cid, cid)
+    if cid != r["company_id"]:
+        c = companies[cid]
+        r.update(company_id=cid, name=c["name"], sector=c["sector"], country=c["country"], aliases=c["aliases"])
+    r["country"], r["sector"] = country.get(cid, r["country"]), r["sector"] or sector.get(cid)
+rows_of = {}
+for r in ALL:
+    rows_of.setdefault(r["company_id"], []).append(r)
+ids = sorted(rows_of)
+n = collections.Counter()
+rules = collections.Counter()
+keep, lost, lines, special = [], [], [], {}
+cov = {"before": set(), "after": set()}
+for i in range(0, len(ids), 80):
+    rows = [r for c in ids[i:i + 80] for r in sorted(rows_of[c], key=lambda r: (r["metric"], r["fiscal_year"], r["id"]))]
+    texts = db.page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
+    n["chars"] += sum(map(len, texts.values()))
+    mis = db.misfiled_reports(rows)
+    by = {}
+    for r in rows:
+        by.setdefault(r["company_id"], []).append(r)
+    for cid, rs in by.items():
+        seen = {}
+
+        def look_at(r):
+            seen[(r["id"], float(r["value"]))] = k = look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year"))
+            return k
+        done = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
+        checks, fixes, renamed = done.holds, done.values, done.metrics
+        # A second run on what the first one leaves must change nothing.
+        after = [dict(r) for r in rs]
+        for r in after:
+            if r["id"] in fixes:
+                r["value"] = fixes[r["id"]][0]
+            r["metric"] = renamed.get(r["id"], r["metric"])
+            if r["id"] in done.years:
+                r["fiscal_year"], r["period_label"] = done.years[r["id"]], f"FY{done.years[r['id']]} (its column's heading)"
+            r["report_year"] = done.reports.get(r["report_id"], r["report_year"])
+            r["held_reason"] = checks[r["id"]][1] if r["id"] in checks else None
+        if after:
+            two = settle(after, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], misfiled={k: o.reason() for k, o in mis.items()},
+                         look_at=lambda r: look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year")))
+            for r in after:
+                new = two.holds.get(r["id"], (None, None))[1]
+                if (new is None) != (r["held_reason"] is None) or r["id"] in two.values or r["id"] in two.metrics or r["id"] in two.years:
+                    n["second pass"] += 1
+                    lines.append(f"2 {rs[0]['name'][:22]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|{r['raw_value']}|{(r['held_reason'] or 'public')[:70]} -> {(new or 'public')[:90]}|{two.values.get(r['id'], '')}|{two.metrics.get(r['id'], '')}|{two.years.get(r['id'], '')}")
+                elif new != r["held_reason"]:
+                    n["second pass, other words"] += 1
+            for rid, y in two.reports.items():
+                n["second pass report years"] += 1
+        for rid, y in done.reports.items():
+            lines.append(f"Y r{rid} {rs[0]['name'][:24]} noted {next(r['report_year'] for r in rs if r['report_id'] == rid)} covers {y}")
+        for r in rs:
+            if r["id"] in done.years:
+                n["years moved"] += 1
+                lines.append(f"M {rs[0]['name'][:24]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}->{done.years[r['id']]}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{r['period_label']}|{(r['quote'] or '')[:90]}")
+                r["fiscal_year"] = done.years[r["id"]]
+            if r["metric"] == "energy_renewable_pct":
+                c = checks.get(r["id"])
+                lines.append(f"R {'-' if c else 'OK'}|{SH.get(renamed.get(r['id'], r['metric']))}|{rs[0]['name'][:22]}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['method'][:6]}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][:90]}|{(c[0] + ': ' + c[1][:110]) if c else ''}")
+            if r["id"] in renamed:
+                n["renamed " + r["metric"] + ">" + renamed[r["id"]]] += 1
+                r["metric"] = renamed[r["id"]]
+        groups = collections.OrderedDict()
+        for r in rs:
+            was, now = r["held_reason"] is None, r["id"] not in checks
+            n["rows"] += 1
+            if was:
+                cov["before"].add((cid, r["metric"], r["fiscal_year"]))
+            if now:
+                cov["after"].add((cid, r["metric"], r["fiscal_year"]))
+            n["public before"] += was
+            n["public after"] += now
+            if not now and checks[r["id"]][0] == "unproven" and "column could not be counted" in checks[r["id"]][1]:
+                lines.append(f"Z {r['id']}|{rs[0]['name'][:18]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{shape(r, texts.get((r['report_id'], r['page']), ''))}")
+            if was and not now and checks[r["id"]][0] == "unproven":
+                lost.append(r["id"])
+                k = seen.get((r["id"], float(r["value"])))
+                if k:
+                    bits = [f"L:{','.join(k.left[:6]) or k.why.get('label', '')[:50]}" if k.label != "total" else "", f"W:{k.why.get('whole', '')[:60]}" if not k.whole else "",
+                            f"U:{k.unit} {k.why.get('unit', '')[:60]}" if k.unit not in ("row", "caption", "page") else "", f"Y:{k.year} {k.why.get('year', '')[:70]}" if k.year not in ("heading", "nearby", "relative") else ""]
+                    lines.append(f"U {r['id']} " + " ; ".join(b for b in bits if b))
+            if now and (k := seen.get((r["id"], float(r["value"])))) and "text" in k.why:
+                lines.append(f"B {r['id']}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][-150:]}")
+            if now and (r["metric"].startswith("intensity") or r["metric"] in ("revenue", "employees_total")):
+                special.setdefault((r["metric"], rs[0]["name"][:24], r["report_id"], r["page"], (r["quote"] or "")[:75]), []).append(f"{str(r['fiscal_year'])[2:]}={r['raw_value']}→{float(r['value']):.5g}")
+            if now:
+                keep.append(r["id"])
+                n["company-metric-years after", ] += 0
+            if r["id"] in fixes:
+                k = seen.get((r["id"], float(r["value"])))
+                lines.append(f"F {rs[0]['name'][:24]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['method'][:7]}|{r['raw_value']}|{r['raw_unit']}|{float(r['value']):.6g}->{fixes[r['id']][0]:.6g}|{(k.why.get('unit') or '')[:60] if k else ''}|{(r['quote'] or '').split(' | ')[0][:50]}")
+            if r["id"] in checks:
+                rules[checks[r["id"]][0]] += 1
+            if was != now:
+                rule = checks[r["id"]][0] if not now else "released"
+                n[("new " if not now else "") + rule] += 1
+                groups.setdefault((rule, r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:70]), []).append(r)
+        for (rule, rid, page, metric, q), xs in groups.items():
+            if rule == "owner":
+                continue
+            r = xs[0]
+            k = seen.get((r["id"], float(r["value"])))
+            why = checks[r["id"]][1] if r["id"] in checks else ""
+            qn = ("L" if "label" in why else "") + ("U" if "unit" in why else "") + ("Y" if "year" in why or "heading" in why or "column" in why else "") if rule == "unproven" else ""
+            tail = f"{','.join(k.left[:5]) or (k.why.get('whole') or k.why.get('label') or '')[:60] if k else ''}|{k.unit if k else ''}{':' + k.why['unit'][-40:] if k and 'unit' in k.why else ''}|{k.year if k else ''}{':' + str(k.fiscal_year) if k and k.fiscal_year else ''}" if rule in ("unproven", "released", "label") else why[:90]
+            lines.append(f"H {rule[:8]}{'/' + qn if qn else ''}|{rs[0]['name'][:22]}|{SH.get(metric, metric)}|r{rid}:{page}|{','.join(str(x['fiscal_year'])[2:] for x in xs[:5])}|{' '.join(format(float(x['value']), '.5g') for x in xs[:4])}|{r['raw_value']}|{r['raw_unit'] or ''}|{(r['quote'] or '').split(' | ')[0][:80] if ' | ' in (r['quote'] or '') else '~' + (r['quote'] or '')[:80]}|{tail}")
+KEPT = set(keep)
+gained = {}
+for r in ALL:
+    if r["report_id"] in moves and r["id"] in KEPT:
+        gained[r["report_id"]] = gained.get(r["report_id"], 0) + 1
+print("MOVED reports with figures shown", len(gained), "figures", sum(gained.values()), "companies", len({moves[k] for k in gained}))
+for k, v in cov.items():
+    print("COV", k, "company-metric-years", len(v), "companies", len({c for c, _, _ in v}), "with scope 1 or 1+2", len({c for c, m, _ in v if m in ("ghg_scope1", "ghg_scope12_total")}), dict(collections.Counter(SH.get(m, m) for _, m, _ in v).most_common(12)))
+for k, v in sorted(n.items(), key=str):
+    print("N", k, v)
+print("RULES", dict(rules), f"{time.time() - t0:.0f}s")
+for x in lines:
+    print(x)
+for (m, c, rid, pg, q), v in sorted(special.items()):
+    print(f"I {m.replace('intensity_', 'i_')}|{c}|r{rid}:{pg}|{' '.join(v)}|{q}")
+for i in range(0, len(lost), 400):
+    print("L", " ".join(map(str, lost[i:i + 400])))
+for i in range(0, len(keep), 400):
+    print("K", " ".join(map(str, keep[i:i + 400])))
+conn.close()
