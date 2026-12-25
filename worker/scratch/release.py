@@ -32,6 +32,23 @@ def shape(r, text):
 SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
       "energy_total": "EN", "energy_renewable_pct": "RE", "electricity_renewable_pct": "REL", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
 part = sys.argv[1] if len(sys.argv) > 1 else "audit"
+import re
+FORM = re.compile(r"break\s*-?\s*up|\(?\s*A\s*\+\s*B|total\s+volume\s+of\s+water|\(\s*i\s*\+\s*ii|gross\s+(?:scope\s*[123]\s+ghg|location-based\s+scope|market-based\s+scope)|total\s+gross\s+indirect", re.I)
+groups_kept = {}
+
+
+def confirmed(r, rs, holds):
+    """By what a figure that passes is confirmed besides its own page."""
+    label = (r["quote"] or "").split(" | ")[0]
+    say = []
+    if r["method"] == "xbrl" or r.get("verified"):
+        say.append("filed")
+    if FORM.search(label):
+        say.append("form")
+    if any(o["id"] not in holds and o["report_id"] != r["report_id"] and o["metric"].split("_")[:2] == r["metric"].split("_")[:2] and o["fiscal_year"] == r["fiscal_year"]
+           and (o.get("report_year") or 0) != (r.get("report_year") or 0) and abs(float(o["value"]) - float(r["value"])) <= 0.005 * max(abs(float(r["value"])), 1e-9) for o in rs):
+        say.append("twin")
+    return "+".join(say)
 conn = db.connect(os.environ["DATABASE_URL"])
 print("TLS", conn.pgconn.ssl_in_use, conn.info.get_parameters().get("sslmode"), conn.execute("SELECT 1 AS one").fetchone())
 t0 = time.time()
@@ -139,6 +156,7 @@ for i in range(0, len(ids), 80):
             if now and (r["metric"].startswith("intensity") or r["metric"] in ("revenue", "employees_total")):
                 special.setdefault((r["metric"], rs[0]["name"][:24], r["report_id"], r["page"], (r["quote"] or "")[:75]), []).append(f"{str(r['fiscal_year'])[2:]}={r['raw_value']}→{float(r['value']):.5g}")
             if now:
+                groups_kept.setdefault((r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:80]), []).append((r["id"], r["fiscal_year"], r["raw_value"], confirmed(r, rs, checks), rs[0]["name"]))
                 keep.append(r["id"])
                 n["company-metric-years after", ] += 0
             if r["id"] in fixes:
@@ -174,6 +192,16 @@ for x in lines:
     print(x)
 for (m, c, rid, pg, q), v in sorted(special.items()):
     print(f"I {m.replace('intensity_', 'i_')}|{c}|r{rid}:{pg}|{' '.join(v)}|{q}")
+# An own row is as good as its best-confirmed figure: they stand in the same table.
+review = []
+for (rid, pg, m, q), xs in sorted(groups_kept.items(), key=lambda kv: str(kv[0])):
+    how = max((x[3] for x in xs), key=len)
+    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}")
+    if not how:
+        review.append(xs[0][0])
+print("REVIEW groups", len(groups_kept), "not confirmed otherwise", len(review))
+for i in range(0, len(review), 400):
+    print("V", " ".join(map(str, review[i:i + 400])))
 for i in range(0, len(lost), 400):
     print("L", " ".join(map(str, lost[i:i + 400])))
 for i in range(0, len(keep), 400):
