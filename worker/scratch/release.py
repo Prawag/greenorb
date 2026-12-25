@@ -35,6 +35,7 @@ part = sys.argv[1] if len(sys.argv) > 1 else "audit"
 import re
 FORM = re.compile(r"break\s*-?\s*up|\(?\s*A\s*\+\s*B|total\s+volume\s+of\s+water|\(\s*i\s*\+\s*ii|gross\s+(?:scope\s*[123]\s+ghg|location-based\s+scope|market-based\s+scope)|total\s+gross\s+indirect", re.I)
 groups_kept = {}
+UNITS = {}
 
 
 def confirmed(r, rs, holds):
@@ -156,6 +157,7 @@ for i in range(0, len(ids), 80):
             if now and (r["metric"].startswith("intensity") or r["metric"] in ("revenue", "employees_total")):
                 special.setdefault((r["metric"], rs[0]["name"][:24], r["report_id"], r["page"], (r["quote"] or "")[:75]), []).append(f"{str(r['fiscal_year'])[2:]}={r['raw_value']}→{float(r['value']):.5g}")
             if now:
+                UNITS[r["id"]] = (k.unit if (k := seen.get((r["id"], float(r["value"])))) else "-")
                 groups_kept.setdefault((r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:80]), []).append((r["id"], r["fiscal_year"], r["raw_value"], confirmed(r, rs, checks), rs[0]["name"], float(fixes[r["id"]][0] if r["id"] in fixes else r["value"])))
                 keep.append(r["id"])
                 n["company-metric-years after", ] += 0
@@ -196,7 +198,7 @@ for (m, c, rid, pg, q), v in sorted(special.items()):
 review = []
 for (rid, pg, m, q), xs in sorted(groups_kept.items(), key=lambda kv: str(kv[0])):
     how = max((x[3] for x in xs), key=len)
-    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}|{' '.join(format(x[5], '.6g') for x in sorted(xs, key=lambda x: x[1])[:4])}")
+    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}|{' '.join(format(x[5], '.6g') for x in sorted(xs, key=lambda x: x[1])[:4])} u:{UNITS.get(xs[0][0], '-')} r:{str(xs[0][2])[:16]}")
     if not how:
         review.append(xs[0][0])
 print("REVIEW groups", len(groups_kept), "not confirmed otherwise", len(review))

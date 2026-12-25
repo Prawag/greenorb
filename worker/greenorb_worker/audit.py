@@ -229,30 +229,6 @@ def beside_a_larger_total(rows: list[dict]) -> dict[int, str]:
     return out
 
 
-def part_beside_the_whole(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, str]:
-    """Two rows of one page claim the same metric and year, and one is three times the other or more: the smaller one is
-    a part (Apple's "Scope 3 265,800" of its offices beside "Product life gross emissions (Scope 3) 20,280,000"). So is
-    the same number wherever else it is printed: a part is repeated by next year's report just like the total."""
-    out: dict[int, str] = {}
-    pages: dict[tuple, list[dict]] = {}
-    for r in rows:
-        if r["value"] and r["value"] > 0 and r.get("page") and METRICS[r["metric"]].kind == "absolute":
-            pages.setdefault((r.get("report_id"), r["page"], r["metric"], r["fiscal_year"]), []).append(r)
-    for (_, _, metric, year), rs in pages.items():
-        big = max(rs, key=lambda r: r["value"])
-        k = looks.get(big["id"])
-        if k is None or k.label != "total" or k.unit not in ("row", "caption") or k.year not in ("heading", "nearby", "relative"):
-            continue
-        for r in rs:
-            fold = big["value"] / r["value"]
-            if fold < 3 or r.get("verified") or any(0.65 < fold / s < 1.5 for s in (1e3, 1e6)):
-                continue
-            for o in rows:
-                if o["metric"] == metric and o["fiscal_year"] == year and not o.get("verified") and _near(o["value"], r["value"], 0.005):
-                    out[o["id"]] = f"A part: one page prints both {r['value']:,.0f} and {big['value']:,.0f} for {year}."
-    return out
-
-
 def less_than_its_total(rows: list[dict]) -> dict[int, str]:
     """"Market-based Scope 2 emissions - Electricity 68,973", where the same report prints a "Total (Market-Based Scope 2)"
     of 80,885 for the year: one source."""
@@ -880,15 +856,21 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
         same_report = {r["report_id"] for r in best} & {r["report_id"] for c in ranked[1:] for r in c}
         values = sorted({c[len(c) // 2]["value"] for c in ranked})
         shown = " and ".join(f"{v:,.0f}" for v in values[:3])
-        if score(best) > score(next_) or (not same_report and len(clusters) == 2 and values[-1] / values[0] <= 3):
+        # Three times larger, and on the very page: the one that wins may be a part that next year's report repeats (the
+        # travel of Apple's staff, twice, against what its products emit, once), or the larger one a subsidiary's.
+        here = {(r["report_id"], r.get("page")) for r in best}
+        beside = metric not in ("ghg_scope2", "ghg_scope12_total") and METRICS[metric].kind == "absolute" and any(
+            r["value"] >= 3 * best[-1]["value"] and r.get("page") and (r["report_id"], r["page"]) in here for c in ranked[1:] for r in c)
+        if not beside and score(best) > score(next_) or (not same_report and len(clusters) == 2 and values[-1] / values[0] <= 3):
             if score(best) == score(next_):
                 newest = max((r.get("report_year") or 0, r["report_id"]) for r in rs)
                 best = next(c for c in clusters if any((r.get("report_year") or 0, r["report_id"]) == newest for r in c))
+            since = max(r.get("report_year") or 0 for r in best)
             for c in clusters:
                 if c is not best:
                     for r in c:
                         out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
-                        if apart is not None and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
+                        if apart is not None and (r.get("report_year") or 0) <= since and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
                             apart[r["id"]] = by
         else:
             for r in rs:
@@ -907,20 +889,28 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
     return None
 
 
+# A row of India's BRSR form or of Europe's ESRS tables: its label is defined by law, and every year's filing states two years.
+_FORM_ROW = re.compile(r"\(\s*A\s*\+\s*B|\bbreak-?\s*up\s+of\s+the\s+GHG|\(\s*i\s*\+\s*ii|\btotal\s+volume\s+of\s+water\s+(?:withdrawal|consumption)|\btotal\s+energy\s+consum\w+\s*\(\s*A", re.I)
+
+
 def beside_a_loser(rows: list[dict], found: dict[int, tuple[str, str]], apart: dict[int, float]) -> dict[int, str]:
     """The other years of a row that lost the comparison: "Consumed energy - mobile sources | Total energy consumed 26,096
     25,117 28,983", where another report gives fifty times the first of them. The row measures something else in every
-    column. A year for which a row of another table gives the same number stands on its own."""
+    column, or was restated since. A year for which a row of another table gives the same number stands on its own. Scope
+    2, and the total with it, differ by the method alone (location- or market-based), so they are not judged this way."""
     row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
     lost = {row_of(r): (r, apart[r["id"]]) for r in rows if r["id"] in apart}
     out: dict[int, str] = {}
     for r in rows:
-        if r["id"] in found or r.get("verified") or r.get("method") == "xbrl" or row_of(r) not in lost or not r.get("quote"):
+        if r["id"] in found or r.get("verified") or r.get("method") == "xbrl" or not r.get("quote") or row_of(r) not in lost \
+                or r["metric"] in ("ghg_scope2", "ghg_scope12_total") or METRICS[r["metric"]].kind != "absolute" or _FORM_ROW.search(r["quote"]):
             continue
+        first, by = lost[row_of(r)]
+        if not first["value"] or not 0.1 < r["value"] / first["value"] < 10:
+            continue                       # not even of its size
         if any(row_of(o) not in lost and o["id"] not in found and o["metric"] == r["metric"] and o["fiscal_year"] == r["fiscal_year"] and _near(o["value"], r["value"]) for o in rows):
             continue
-        l, by = lost[row_of(r)]
-        out[r["id"]] = f"The same row's figure for {l['fiscal_year']} is {by:,.3g} times away from the company's: this row is about something else."
+        out[r["id"]] = f"The same row's figure for {first['fiscal_year']} is {by:,.3g} times away from the company's: this row measures something else, or was restated since."
     return out
 
 
@@ -1059,8 +1049,6 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if looks:
             for pid, hit in unproven_holds(live(), looks).items():
                 hold(pid, *hit)
-            for pid, why in part_beside_the_whole(live(), looks).items():
-                hold(pid, "label", why)
             for pid, why in rival_holds(live(), confirmations(live(), looks), looks, apart).items():
                 hold(pid, "rivals", why)
             for pid, why in beside_a_loser(rows, found, apart).items():
