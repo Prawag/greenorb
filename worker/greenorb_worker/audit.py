@@ -229,6 +229,30 @@ def beside_a_larger_total(rows: list[dict]) -> dict[int, str]:
     return out
 
 
+def part_beside_the_whole(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, str]:
+    """Two rows of one page claim the same metric and year, and one is three times the other or more: the smaller one is
+    a part (Apple's "Scope 3 265,800" of its offices beside "Product life gross emissions (Scope 3) 20,280,000"). So is
+    the same number wherever else it is printed: a part is repeated by next year's report just like the total."""
+    out: dict[int, str] = {}
+    pages: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if r["value"] and r["value"] > 0 and r.get("page") and METRICS[r["metric"]].kind == "absolute":
+            pages.setdefault((r.get("report_id"), r["page"], r["metric"], r["fiscal_year"]), []).append(r)
+    for (_, _, metric, year), rs in pages.items():
+        big = max(rs, key=lambda r: r["value"])
+        k = looks.get(big["id"])
+        if k is None or k.label != "total" or k.unit not in ("row", "caption") or k.year not in ("heading", "nearby", "relative"):
+            continue
+        for r in rs:
+            fold = big["value"] / r["value"]
+            if fold < 3 or r.get("verified") or any(0.65 < fold / s < 1.5 for s in (1e3, 1e6)):
+                continue
+            for o in rows:
+                if o["metric"] == metric and o["fiscal_year"] == year and not o.get("verified") and _near(o["value"], r["value"], 0.005):
+                    out[o["id"]] = f"A part: one page prints both {r['value']:,.0f} and {big['value']:,.0f} for {year}."
+    return out
+
+
 def less_than_its_total(rows: list[dict]) -> dict[int, str]:
     """"Market-based Scope 2 emissions - Electricity 68,973", where the same report prints a "Total (Market-Based Scope 2)"
     of 80,885 for the year: one source."""
@@ -1035,6 +1059,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if looks:
             for pid, hit in unproven_holds(live(), looks).items():
                 hold(pid, *hit)
+            for pid, why in part_beside_the_whole(live(), looks).items():
+                hold(pid, "label", why)
             for pid, why in rival_holds(live(), confirmations(live(), looks), looks, apart).items():
                 hold(pid, "rivals", why)
             for pid, why in beside_a_loser(rows, found, apart).items():

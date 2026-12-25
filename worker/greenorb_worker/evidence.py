@@ -112,7 +112,9 @@ def _kinds(tokens: list[str]) -> list[str]:
     out: list[str] = []
     for k, tok in enumerate(tokens):
         b, before = _bare(tok), _bare(tokens[k - 1]) if k else ""
-        if re.fullmatch(r"[1-3](?:[+&/,-][1-3])*", b) and (before in ("scope", "scopes", "and", "&", "+", ",", "/", "category") or (out and out[-1] == "w" and re.search(r"scopes?\W*[1-3]?\W*(?:and|&|\+|,|/)?\W*$", " ".join(tokens[max(0, k - 3): k]), re.I))):
+        if before in ("category", "categories") and re.fullmatch(r"(?:[1-9]|1[0-5])", b):
+            out.append("w")                # "Total scope 3 emissions – Category 6 | 30 71 100"
+        elif re.fullmatch(r"[1-3](?:[+&/,-][1-3])*", b) and (before in ("scope", "scopes", "and", "&", "+", ",", "/", "category") or (out and out[-1] == "w" and re.search(r"scopes?\W*[1-3]?\W*(?:and|&|\+|,|/)?\W*$", " ".join(tokens[max(0, k - 3): k]), re.I))):
             out.append("w")
         elif re.fullmatch(r"(?:19|20)\d\d", b):
             out.append("y")
@@ -344,6 +346,31 @@ def whole_row_beside(page_text: str, i: int, metric: str, label: str, raw: str) 
         if j != i and abs(j - i) <= 12 and len(figures) == len(mine) and not _SOURCE.search(re.sub(r"\([^()]*\)", " ", other)) and not _PER_UNIT.search(other) and not _ONE_GAS.search(other) \
                 and contradiction(other, metric) is None and all(1.001 * a < b <= 20 * a for a, b in zip(mine, figures)):
             return figures[mine.index(n)] if (n := parse_number(raw, page_style(page_text) or "us")) in mine else figures[0]
+    return None
+
+
+_SAYS_TOTAL = re.compile(r"\b(?:total|overall|grand)\b", re.I)
+
+
+def total_beside(page_text: str, i: int, metric: str, label: str, raw: str) -> float | None:
+    """The larger figure of a row that calls itself the total of this very metric, where this row does not: Apple's
+    "Scope 3 265,800 108,400 287,000" (its offices) above "Total gross scope 3 emissions (corporate and product)
+    20,550,000 23,128,400 22,547,000"."""
+    if _SAYS_TOTAL.search(label):
+        return None
+    rows = [r for r in _named_rows(page_text) if r[2] == metric]
+    mine = next((r[3] for r in rows if r[0] == i), None)
+    if not mine or len(mine) < 2:
+        return None
+    for j, other, _, figures in rows:
+        if j == i or len(figures) != len(mine) or not _SAYS_TOTAL.search(other) or _PER_UNIT.search(other) or _ONE_GAS.search(other) or contradiction(other, metric) is not None:
+            continue
+        if not all(a and b > 1.02 * a for a, b in zip(mine, figures)):
+            continue
+        ratio = figures[0] / mine[0]
+        if all(abs(b / a / ratio - 1) < 0.01 for a, b in zip(mine, figures)) and any(abs(ratio / f - 1) < 0.02 or abs(ratio * f - 1) < 0.02 for f in _SAME_IN_ANOTHER_UNIT):
+            continue                       # the same row in another unit
+        return figures[mine.index(n)] if (n := parse_number(raw, page_style(page_text) or "us")) in mine else figures[0]
     return None
 
 
@@ -623,7 +650,7 @@ _SUM_OF_PLACES = re.compile(r"\b(?:group|global|consolidated|overall|grand\s+tot
 _SOME = re.compile(r"\bcommon\s+areas?\b|\bowned\s+(?:locations|sites|properties|buildings)\b|\bseparate\s+(?:financial\s+statements|basis)\b"
                    r"|\bmanufacturing\s+(?:facilit(?:y|ies)|sites?|plants?|locations?)\b(?!\s*(?:and|&|\+|,))|\b(?:at|for|in|of)\s+(?:our\s+|the\s+|its\s+)?(?:[\w-]+\s+){0,4}head\s*(?:offices?|quarters?)\b"
                    r"|\bdomestic\s+(?:operations|sites|workplaces)\b(?!\s*(?:and|&|\+))|\bdata\s+cent(?:re|er)s?\s+(?:energy|electricity|water|emissions|ghg|consumption)\b"
-                   r"|\b(?:plants?|sites?|offices?|operations|facilit(?:y|ies)|manufacturing|production|bank|parent|company)\s+only\b|\b(?:mobile|stationary)\s+sources?\b|\bEU\s+(?:ghg|co2|emissions|operations|sites)\b", re.I)
+                   r"|\b(?:plants?|sites?|offices?|operations|facilit(?:y|ies)|manufacturing|production|bank|parent|company)\s+only\b|\b(?:mobile|stationary)\s+sources?\b|\bin\s+industrial\s+processes\b|\bpurchased\s+from\s+(?:energy\s+)?suppliers\b|\bEU\s+(?:ghg|co2|emissions|operations|sites)\b", re.I)
 _BY_ROWS = re.compile(r"^\W*(?:country|region|site|plant|entity|subsidiary|segment|business\s+(?:unit|area|segment)|name\s+of\s+(?:the\s+)?(?:company|plant|site))\b", re.I)
 _MEASURE = re.compile(r"\bemissions?\b|\bghg\b|\benergy\b|\bwater\b|\bwaste\b|\bco\s?2|\bfootprint\b", re.I)
 _ENERGY_BLOCK = re.compile(r"\benergy\b.{0,40}\b(?:[gtpm]j|[kmgt]wh|(?:tera|giga|mega|peta)joules?|(?:kilo|mega|giga)watt)", re.I)
@@ -657,12 +684,31 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
         for title in (line, lines[u - 1] if u and not _figures(lines[u - 1]) and len(lines[u - 1].split()) <= 16 else ""):
             if (m := _some_part(title)) and not _SOME.search(own) and not _is_prose(title):
                 return " ".join(title[max(0, m.start() - 30): m.end()].split())
+        if family == "ghg" and re.search(r"\bbiogenic\b", line, re.I) and not re.search(r"\bbiogenic\b|\btotal\b", own, re.I) and not re.search(r"\b(?:excluding|excl\.?|without|and|except|not\s+including|incl\w*)\b", line, re.I):
+            return " ".join(line.split())[:60]        # "Biogenic emissions 2025 2024 | Scope 1 (tCO2) 173 193"
         if family == "ghg" and _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
             return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
         kinds = {k.lower().replace(" ", "").replace("-", "") for k in _ONE_WASTE.findall(line)}
         if re.search(r"\bwaste\b", line, re.I) and len(kinds) == 1 and not _ONE_WASTE.search(own) and re.search(r"\btotal\b", own, re.I) and (line.upper() == line or _WASTE_KPI.match(line)):
             return " ".join(line.split())[:60]        # "NON-HAZARDOUS WASTE AT OWNED LOCATIONS | Total waste generated 9,577"
         return None
+    return None
+
+
+_OFFICE_TITLE = re.compile(r"(?:\b(?:emissions?|energy|water|waste|performance|consumption|ghg)\b.{0,20}\s[-–—:]\s*|^\W*)(?:our\s+|corporate\s+|own\s+|company\s+)?(?:head\s*(?:quarters?|offices?)|own\s+offices?|corporate\s+offices?)\b\s*(?:\(\d+/\d+\))?\W*$", re.I)
+
+
+def page_of_an_office(lines: list[str], i: int) -> str | None:
+    """The table's title is the head office: "Energy and GHG emissions – Headquarter (3/6) | Number of assets 1 | Total
+    indirect GHG emissions (Scope 2) tCO2e 51,2 42,0" of a company with hundreds of buildings."""
+    headings = 0
+    for u in range(i - 1, max(-1, i - 45), -1):
+        if _OFFICE_TITLE.search(lines[u]) and not _figures(lines[u]) and len(lines[u].split()) <= 12:
+            return " ".join(lines[u].split())[:60]
+        if len(_YEARISH.findall(lines[u])) >= 2:
+            headings += 1
+            if headings == 2:
+                return None                # the title of another table
     return None
 
 
@@ -796,16 +842,22 @@ _WHAT_IS_IN = re.compile(r"\b(?:includ\w+|compris\w+|consist\w*|constitut\w+)\b[
 _NOT_ONLY = re.compile(r"\bnot\s+(?:only|limited)|\bnot\s+be\s+limited", re.I)
 
 
-def note_of_part(lines: list[str], i: int, raw_printed: str) -> str | None:
+# "*** Scope 3 emissions are calculated for business travel and employee commute categories": two small ones of the fifteen.
+_SMALL_CATEGORIES = re.compile(r"\bscope\s*3\b[^.;]{0,60}\b(?:calculated|measured|reported|limited|cover\w*|includ\w*|compris\w*|account\w*|consist\w*|represents?|relates?|refers?|only)\b[^.;]{0,40}\b(?:business\s+(?:air\w*\s+)?travel|(?:employee\s+)?commut\w+|waste)\b", re.I)
+_LARGE_CATEGORIES = re.compile(r"\bpurchased\s+goods|\bcapital\s+goods|\buse\s+of\s+sold|\binvest\w+|\bfinanced|\bfranchis|\bleased|\btransport|\blogistic|\bdistribution|\bsuppl|\bupstream|\bdownstream|\bfuel[\s-]+(?:and|&|related)|\ball\s+(?:relevant|material|15|categories)|\bother\b|\betc", re.I)
+
+
+def note_of_part(lines: list[str], i: int, raw_printed: str, metric: str | None = None, own: str = "") -> str | None:
     """What the note to a marked figure, or to a marked label, says when that is a part of the company: "18.46* ... *Data
     for the Mumbai corporate office only"; "Total energy consumed* 650.42 GWh ... *All figures mentioned are for UAE"."""
     raw = re.escape(_MARKS.sub("", raw_printed))
     after = re.search(rf"(?<![\w.,]){raw}\s?([*†‡#^]+)", lines[i])
-    before = re.search(rf"(?<=[A-Za-z)])\s?([*†‡#^]+)\s*[:=]?\s+(?:[\d.,()%–-]+\s+){{0,6}}{raw}(?![\d.,]*\d)", lines[i])
-    for mark in {m.group(1) for m in (after, before) if m}:
+    for mark in {*([after.group(1)] if after else []), *re.findall(r"(?<=[\w)])\s?([*†‡#^]+)(?=\W|$)", own)}:
         for line in lines[i + 1:]:
             for m in re.finditer(rf"(?:^|(?<=\s)){re.escape(mark)}\s?(?=[A-Za-z])([^*†‡#^]{{4,220}})", line):
                 note = m.group(1)
+                if metric == "ghg_scope3" and (small := _SMALL_CATEGORIES.search(note)) and not _LARGE_CATEGORIES.search(note):
+                    return " ".join(small.group(0).split())
                 if (hit := _NOTE_OF_PART.search(note) or _NOTE_OF_PLACE.search(note)) and not _NOT_ONLY.search(note) and not _WHAT_IS_IN.search(note):
                     return " ".join(note[max(0, hit.start() - 40): hit.end() + 10].split())
     return None
@@ -1182,7 +1234,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
             out.why["scopes"] = f"the words under it say Scope {' and '.join(map(str, sorted(under)))}"
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
-        if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw)):
+        if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw, metric, f"{line_row[0]} {line_row[2]}" if line_row else "")):
             says = f"a part: \"{hit}\""
         if not says and wants and line_row and out.line is not None:
             says = total_of_another_scope(lines, out.line, line_row[0], wants) or block_of_another_scope(lines, out.line, line_row[0], wants)
@@ -1190,7 +1242,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             own = line_row[0]
             says = (one_gas(lines, out.line, own) if family == "ghg" and not re.search(r"\btotal\s+(?:ghg|greenhouse)", label, re.I) else None) or \
                    (f"a part: its block is titled \"{hit}\"" if (hit := block_title(lines, out.line, f"{own} {label}", family)) else None) or \
-                   (f"one country: the table's total is \"{hit}\"" if (hit := total_of_a_place(lines, out.line)) else None)
+                   (f"one country: the table's total is \"{hit}\"" if (hit := total_of_a_place(lines, out.line)) else None) or \
+                   (f"the head office: the table is titled \"{hit}\"" if (hit := page_of_an_office(lines, out.line)) else None)
         if not says and out.line is not None and (hit := leaves_out(lines, out.line)):
             says = f"a part: the label goes on with \"{hit}\""
         if not says and out.line is not None and page_number(lines, out.line, raw, family):
@@ -1272,6 +1325,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.label, out.why["label"] = "part", "one source: the table adds it to others in a larger total"
         if out.label == "total" and out.line is not None and (whole := whole_row_beside(page_text, out.line, metric, label, raw)):
             out.label, out.why["label"] = "part", f"one source: another row of the page prints {whole:,.10g} for all of them"
+        if out.label == "total" and out.line is not None and (whole := total_beside(page_text, out.line, metric, line_row[0] if line_row else label, raw)):
+            out.label, out.why["label"] = "part", f"a part: another row of the page prints {whole:,.10g} as the total"
         if out.label == "total" and family == "ghg" and out.line is not None and only_carbon_dioxide(page_text, out.line, metric, said, raw):
             out.label, out.why["label"] = "part", "carbon dioxide only: the page also prints all greenhouse gases"
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None

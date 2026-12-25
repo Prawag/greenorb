@@ -335,6 +335,49 @@ def test_total_waste_under_the_hong_kong_kpi_for_one_kind():
     assert see(page, "Total waste | Tonne | 114.49 2,570.66 2,317.09", "114.49", 2022, "waste_generated", company="China Taiping Insurance").label == "part" or not see(page, "Total waste | Tonne | 114.49 2,570.66 2,317.09", "114.49", 2022, "waste_generated").whole
 
 
+def test_scope_3_of_one_or_two_categories():
+    page = ["2021 2022 2023", "Total scope 2 emissions (Tonnes CO2e) 20,112 12,367* 13,310", "Total scope 3 emissions – Category 6 30 71 100", "(Tonnes CO2e)"]
+    assert see(page, "…20,112 12,367* 13,310 Total scope 3 emissions – Category 6 30 71 100 (Tonnes CO2e)", "100", 2023, "ghg_scope3", method="text", company="ADIB").label == "part"
+    page = ["2022 2023 2024", "Scope 3*** Emissions 71 100 347", "* Scope 1 emissions encompass stationary, mobile, and fugitive *** Scope 3 emissions are calculated for business travel and employee commute categories, using a fuel-based"]
+    assert see(page, "Scope 3*** Emissions | 71 100 347", "347", 2024, "ghg_scope3", company="ADIB").label == "part"
+    page[2] = "*** Scope 3 emissions are calculated for purchased goods, business travel and employee commute categories"
+    assert see(page, "Scope 3*** Emissions | 71 100 347", "347", 2024, "ghg_scope3", company="ADIB").label == "total"
+    page = ["2022 2023 2024", "Total Scope 3 (Categories 1, 3, 4, 6, 7 and 13) 768,659 557,455 618,011"]
+    assert see(page, "Total Scope 3 (Categories 1, 3, 4, 6, 7 and 13) | 768,659 557,455 618,011", "618,011", 2024, "ghg_scope3", company="BNY").label == "total"
+
+
+def test_totals_with_scope_2_in_them_and_biogenic_blocks():
+    page = ["TYPE OF EMISSION CATEGORY 2022 2021 2020", "TOTAL DIRECT EMISSIONS - SCOPE 1 313 359 328", "TOTAL INDIRECT EMISSIONS – SCOPE 2 460 495 554 (Location-based)102", "TOTAL OTHER INDIRECT EMISSIONS – SCOPE 3 47 64 104",
+            "TOTAL EMISSIONS (with Scope 2 - “Location-based”) 819 918 985"]
+    assert see(page, "TOTAL EMISSIONS (with Scope 2 - “Location-based”) | 819 918 985", "819", 2022, "ghg_scope2_location", company="FinecoBank").label == "part"
+    assert see(page, "TOTAL INDIRECT EMISSIONS – SCOPE 2 | 460 495 554", "460", 2022, "ghg_scope2", company="FinecoBank").label == "total"
+    page = ["separately, in accordance with the recommendations of the GHG Protocol.", "GHG intensity", "Biogenic emissions 2025 2024", "Scope 1 (tCO2) 173 193", "Scope 2 (tCO2) 0 0", "Scope 3 (tCO2) 79,413 71,359"]
+    assert see(page, "Scope 1 (tCO2) | 173 193", "173", 2025, company="Financiere de l'Odet").label == "part"
+    assert see(page, "Scope 3 (tCO2) | 79,413 71,359", "79,413", 2025, "ghg_scope3", company="Financiere de l'Odet").label == "part"
+    page = ["GHG emissions excluding biogenic emissions 2025 2024", "Scope 1 (tCO2e) 173,000 193,000"]
+    assert see(page, "Scope 1 (tCO2e) | 173,000 193,000", "173,000", 2025, company="Financiere de l'Odet").label == "total"
+
+
+def test_parts_beside_a_row_that_says_total():
+    """Apple prints the travel of its staff as "Scope 3" and, further down, the total with its products: 77 times more."""
+    page = ["2022 2021 2020 2019 2018", "Corporate emissions Gross emissions 324,100 166,380 334,430 573,730 586,170", "(metric tons CO2e)2 Scope 1 55,200 55,200 47,430 52,730 57,440", "Scope 3 265,800 108,400 287,000 521,000 520,000",
+            "Product life Gross emissions (Scope 3) 20,280,000 23,020,000 22,260,000 24,460,000 24,550,000", "Total gross scope 3 emissions (corporate and product) 20,550,000 23,128,400 22,547,000 24,980,000 25,070,000"]
+    k = see(page, "Scope 3 | 265,800 108,400 287,000 521,000 520,000", "265,800", 2022, "ghg_scope3", company="Apple")
+    assert k.label == "part" and "20,550,000" in k.why["label"]
+    assert see(page, "Total gross scope 3 emissions (corporate and product) | 20,550,000 23,128,400 22,547,000 24,980,000 25,070,000", "20,550,000", 2022, "ghg_scope3", company="Apple").label != "part"
+    page = ["2023 2022", "Energy consumption (MWh) 30,000 31,000", "Total energy consumption (GJ) 108,000 111,600"]                          # one row in two units
+    assert see(page, "Energy consumption (MWh) | 30,000 31,000", "30,000", 2023, "energy_total").label != "part"
+    # The other titles found by reading every confirmed figure on 25 Dec 2026.
+    page = ["Energy and GHG emissions – Headquarter (3/6)*", "Results (2/4)", "HEADQUARTER", "Indicator Unit 2021 2022 % change", "Number of assets 1 1 -", "Total direct GHG emissions (Scope 1) tCO2e 0 0 0,0%", "Total indirect GHG emissions (Scope 2) tCO2e 51,2 42,0 -18,1%"]
+    assert see(page, "Total indirect GHG emissions (Scope 2) | tCO2e | 51,2 42,0 -18,1%", "51,2", 2021, "ghg_scope2", company="Gecina").label == "part"
+    page = ["Headquarters", "Energy 2022 2021", "Total energy (MWh) 1,250 1,300", "Portfolio", "Energy 2022 2021", "Total energy (MWh) 251,250 251,300"]
+    assert see(page, "Total energy (MWh) | 251,250 251,300", "251,250", 2022, "energy_total", company="Gecina").label != "part"
+    page = ["Energy consumption purchased from energy suppliers", "In kWh 2020 2019", "Electricity 4,458,798 5,710,499", "Natural gas - 178,800", "Total energy consumption (in 1,000 kWh) 4,459 5,889"]
+    assert see(page, "Total energy consumption (in 1,000 kWh) | 4,459 5,889", "4,459", 2020, "energy_total", company="Asr Nederland").label == "part"
+    page = ["2016 2017", "Greenhouse gas emission related to substances in industrial processes", "– Calculated CO2 emissions7 (tons) – Scope 1 92,385 68,106", "– Total CO2 emissions – Scope 1 and 2 338,486 335,904"]
+    assert see(page, "– Calculated CO2 emissions7 (tons) – Scope 1 | 92,385 68,106", "92,385", 2016, company="Assa Abloy").label == "part"
+
+
 def test_titles_that_name_a_part():
     page = ["Indicators Unit 2024 2023 2022", "Greenhouse Gas (GHG) Emissions from the Company (Bank Only)", "Direct GHG Emissions (Scope 1) ton CO2e 46,741 43,077 42,698"]
     assert see(page, "Direct GHG Emissions (Scope 1) | ton CO2e | 46,741 43,077 42,698", "46,741", 2024, company="Bank Mandiri").label == "part"

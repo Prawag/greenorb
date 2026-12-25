@@ -496,3 +496,19 @@ def test_the_other_years_of_a_row_that_lost_the_comparison():
     apart = {}
     found = {i: ("rivals", why) for i, why in rival_holds(close, apart=apart).items()}
     assert found and not apart and not beside_a_loser(close, found, apart)                         # half as much again is a restatement
+
+
+def test_a_part_that_two_reports_repeat_beside_the_whole():
+    """Apple's office emissions stood in two reports and its product emissions in one: the part won the comparison."""
+    from greenorb_worker.audit import part_beside_the_whole
+    from greenorb_worker.evidence import Look
+    s3 = lambda value, report, page, year=2022: fig("ghg_scope3", year, value, report_id=report, page=page, quote="q")  # noqa: E731
+    rows = [s3(265_800, 1, 77), s3(265_800, 2, 77), s3(20_280_000, 2, 77), s3(412_800, 2, 77, 2023)]
+    proven = lambda: Look(line=1, label="total", unit="row", year="heading")  # noqa: E731
+    looks = {r["id"]: proven() for r in rows}
+    assert set(part_beside_the_whole(rows, looks)) == {rows[0]["id"], rows[1]["id"]}
+    looks[rows[2]["id"]].label = "extra"                                         # the larger one is not proven: nothing is said
+    assert not part_beside_the_whole(rows, looks)
+    looks = {r["id"]: proven() for r in rows}
+    rows[2]["value"] = 265_800_000.0                                             # a thousand times: one of the two lost its scale
+    assert not part_beside_the_whole(rows, looks)
