@@ -1017,6 +1017,8 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
             noted, r["report_year"] = r.get("report_year"), covers[r["report_id"]]
             if not to and int(r["fiscal_year"]) == noted and not r.get("verified") and k and k.year in ("report", "cover", "inferred", "relative"):
                 to = r["report_year"]
+            elif not to and look_at:
+                looks[r["id"]] = look_at(r)             # its year may follow from the report's, which is another now
         if not to and r.get("report_id") in off and not r.get("verified") and (
                 METRICS[r["metric"]].kind == "denominator" or (k and k.year in ("relative", "report", "cover", "inferred") and re.search(r"current|previous|inferred|report", str(r.get("period_label") or ""), re.I))):
             to = int(r["fiscal_year"]) + off[r["report_id"]]

@@ -153,3 +153,17 @@ def test_a_base_year_printed_apart_is_left_open():
 
 def test_two_years_and_their_change():
     assert _by_change("2019 2023 Change", "Scope 1 | 200 150 -25%", "150", 2019, 2023).year == 2023
+
+
+def test_a_heading_printed_on_two_lines():
+    more = ("GHG emissions and energy usage Units 2020* 2021* 2022", "Base Year Reporting Year", "Greenhouse gas emissions")
+    see = lambda raw, year: at("2019* 2023", "577 478 481 472 429", raw, year, between=more)  # noqa: E731
+    assert (see("429", 2023).kind, see("577", 2019).kind, see("478", 2020).kind) == ("agrees", "agrees", "agrees")
+    assert see("429", 2022).year == 2023
+
+
+def test_columns_of_the_same_year():
+    assert at("2021 (in. GV) 2021 (ex. GV) 2020 2019", "52,807 45,317 46,011 49,547", "46,011", 2020).kind == "agrees"
+    group = at("2024 2023 2024 2023", "12,368 12,758 11,271 11,524", "12,758", 2023)
+    assert (group.kind, group.pair) == ("parts", 11524)
+    assert at("2022 2021", "5,626.12 9,576.29 5,762.63 9,257.38", "5,762.63", 2021).pair == 9257.38

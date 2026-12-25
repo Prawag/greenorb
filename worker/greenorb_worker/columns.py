@@ -358,13 +358,17 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
         if counted is not None and counted.line - u > 12:
             break
         baseline = bool(re.search(r"\bbase(?:line|\s+year)?\b", lines[u], re.I))
-        for run in found:
+        every = tuple(years_in(lines[u]))
+        whole_line = [(every, False)] if len(every) > max(map(len, found)) and len(lines[u].split()) <= 30 else []      # "2021 (incl. GV) 2021 (excl. GV) 2020 2019"
+        for run, sure in [*((r, True) for r in found), *whole_line]:
             for heading, plain in _readings(run):
+                plain = plain and sure
                 for row, k, strong in variants:
                     if len(row) == len(heading):
                         y = heading[k]
                         if y is not None and heading.count(y) > 1:
-                            parts = parts or Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")
+                            others = [abs(v) for j, h in enumerate(heading) if h == y and j != k and (v := _value(row[j])) is not None]
+                            parts = parts or Place("parts", y if y == year else None, u, "each year stands over several columns, for parts of the company side by side", pair=max(others, default=None))
                         elif y == year:
                             near = counted is None and parts is None and u == above[0][0]
                             return Place("exact" if strong and plain and near and _in_order(heading) else "agrees", y, u)
@@ -375,19 +379,29 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     if counted is not None or parts is not None:
         return counted or parts
     u, found = above[0]
+    # "2019* 2023" over "Units 2020* 2021* 2022": one heading printed on two or three lines, its years in order.
+    block = [years_in(lines[v]) for v in range(max(0, u - 2), min(i, u + 3))]
+    apart = [y for ys in block for y in ys]
+    if sum(1 for ys in block if ys) >= 2 and len(set(apart)) == len(apart):
+        longest = max(block, key=len)
+        ordered = sorted(apart, reverse=len(longest) >= 2 and longest[0] > longest[-1])
+        for row, k, _ in variants:
+            if len(row) == len(ordered):
+                return Place("agrees", ordered[k], u)
     run = next((r for r in found if year in r), found[0])
-    nearest = _uncounted(u, [y for y in run if y is not None], cells, at, year, elsewhere)
+    named = [y for y in run if y is not None]
+    nearest = _uncounted(u, named, cells, at, year, elsewhere, alone=len(years_in(lines[u])) == len(named))
     if nearest.kind == "other" and (named := next((v for v, rs in above if any(year in r for r in rs)), None)) is not None:
         return Place("names", None, named)
     return nearest
 
 
-def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, elsewhere: int | None) -> Place:
-    """The nearest heading and the row have different numbers of columns."""
+def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, elsewhere: int | None, alone: bool = True) -> Place:
+    """The nearest heading and the row have different numbers of columns. `alone`: its line names no other year."""
     distinct = list(dict.fromkeys(years))
     values = [_value(c) for c in cells]
     figures = [v for c, v in zip(cells, values) if v is not None and not _BARE_YEAR.match(_MARKS.sub("", c))]
-    if len(cells) == 2 * len(years) and len(distinct) == len(years):
+    if alone and len(cells) == 2 * len(years) and len(distinct) == len(years):
         firsts, seconds = cells[0::2], cells[1::2]
         a, b = [abs(v or 0) for v in values[0::2]], [abs(v or 0) for v in values[1::2]]
         small_first = all(c.endswith("%") for c in firsts) or max(a) <= 100 < max(b)
@@ -398,6 +412,11 @@ def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, e
         both = [(x, y) for x, y, p, q in zip(a, b, values[0::2], values[1::2]) if p is not None or q is not None]      # "- -": neither had any that year
         if both and all(min(x, y) >= 10 and 0.2 <= x / y <= 5 for x, y in both):
             return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)", pair=values[at + 1 if at % 2 == 0 else at - 1])
+    if alone and len(cells) == 3 * len(years) and len(distinct) == len(years) and None not in values:
+        threes = [values[k: k + 3] for k in range(0, len(values), 3)]
+        for whole in (2, 0):                             # "Company A | Company B | Together" under each year, or the sum in front
+            if all(t[whole] > 0 and abs(sum(t) - 2 * t[whole]) <= 0.005 * t[whole] for t in threes):
+                return Place("names" if at % 3 == whole else "parts", None, u, "three columns stand under each year, two parts and their sum", pair=None if at % 3 == whole else threes[at // 3][whole])
     count = min(len(figures), elsewhere) if elsewhere else len(figures)
     if len(years) > len(distinct) and count > len(distinct) and years.count(year) != 1:
         return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")

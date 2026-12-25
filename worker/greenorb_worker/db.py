@@ -875,7 +875,10 @@ def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -
     whose_ = ("r.owner" if has_column(conn, "reports", "owner") else "NULL::jsonb AS owner") + (", m.second_read" if has_column(conn, "metrics", "second_read") else "")
     return conn.execute(
         f"""SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
-                  ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
+                  -- the order of esg.recompute_primary without its holds, so that a figure's place does not depend on the last check
+                  ARRAY[(m.status = 'verified')::int, (m.method = 'manual')::int, (m.method = 'xbrl')::int,
+                        CASE lower(coalesce(m.boundary, '')) WHEN 'consolidated' THEN 2 WHEN '' THEN 1 ELSE 0 END, coalesce(r.fiscal_year, 0),
+                        m.grounded::int, (m.confidence * 1000)::int, m.id::int] AS rank, c.sector,
                   c.name, c.country, c.aliases, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page, m.boundary,
                   r.file_name, r.fiscal_year AS report_year, r.page_count, r.status AS report_status, {whose_}
              FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id LEFT JOIN esg.reports r ON r.id = m.report_id

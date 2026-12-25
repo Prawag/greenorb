@@ -24,7 +24,7 @@ import logging
 import re
 
 from .evidence import page_style, stated_unit
-from .llm import LLMClient
+from .llm import LLMClient, LLMUnavailable
 from .metrics import METRICS
 from .numbers import parse_number
 from .share import KEYS as SHARES
@@ -84,6 +84,8 @@ def _same_number(a: object, b: object, style: str | None) -> bool:
     x, y = _digits(a), _digits(b)
     if len(x) >= 4 and x == y:
         return True
+    if len(x) != len(y) and len(x.rstrip("0")) >= 3 and x.rstrip("0") == y.rstrip("0"):
+        return True                                  # "758,000" and "758 (thousand tonnes)"
     p, q = parse_number(str(a), style or "us"), parse_number(str(b), style or "us")
     return p is not None and q is not None and p != 0 and abs(p - q) <= 1e-6 * abs(p)
 
@@ -171,6 +173,56 @@ def second_reading(client: LLMClient, name: str, page: str, rows: list[dict]) ->
                         "figures": [{k: (str(f[k])[:80] if isinstance(f[k], str) else f[k]) for k in ("measure", "year", "value", "unit", "covers", "part") if f.get(k) is not None}
                                     for f in about[:8]]}
     return out
+
+
+OBJECTS = ("part", "year", "measure", "other")
+
+
+def readers(settings) -> list[LLMClient]:
+    """One client for each provider. A light model with a large free allowance reads first; the others are asked only
+    about what it objects to."""
+    out = []
+    for p in LLMClient(settings).providers:
+        one = LLMClient(settings)
+        one.providers = [q for q in one.providers if q.name == p.name]
+        if p.name == "gemini":
+            q = one.providers[0]
+            q.fallbacks = [LIGHT, *(m for m in [q.model, *q.fallbacks] if m != LIGHT)]
+            q.model = q.fallbacks.pop(0)
+        out.append(one)
+    return sorted(out, key=lambda c: c.providers[0].name != "gemini")
+
+
+LIGHT = "gemini-3.5-flash-lite"
+
+
+def read_until_agreed(clients: list[LLMClient], name: str, page: str, rows: list[dict]) -> dict[int, dict]:
+    """The records of the first reader that answers; where it objects to a figure, another one is asked, and an objection
+    stands only when both have one. In a trial on 210 public figures the light model confirmed 194 and objected to 13,
+    four of them rightly: a second opinion keeps the four and gives most of the others back."""
+    records: dict[int, dict] = {}
+    last: LLMUnavailable | None = None
+    for client in clients:
+        doubted = [r for r in rows if r["id"] not in records or verdict({**r, "second_read": records[r["id"]]})["says"] in OBJECTS]
+        if not doubted:
+            break
+        try:
+            new = second_reading(client, name, page, rows)
+        except LLMUnavailable as exc:
+            last = exc
+            continue
+        if not records:
+            records = new
+            continue
+        for r in doubted:
+            if verdict({**r, "second_read": new[r["id"]]})["says"] == "yes":
+                records[r["id"]] = {**new[r["id"]], "against": records[r["id"]]["by"]}
+            else:
+                records[r["id"]]["seconded"] = new[r["id"]]["by"]
+        break
+    if not records and last:
+        raise last
+    return records
 
 
 def verdict(row: dict) -> dict | None:

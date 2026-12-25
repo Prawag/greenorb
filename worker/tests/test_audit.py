@@ -395,3 +395,85 @@ def test_two_readers_have_to_agree():
     rows[0]["second_read"], rows[1]["second_read"] = said(2023, "1,200"), said(2022, "1,100", covers="part", part="Headquarters")
     holds = settle(rows, look_at=see).holds
     assert set(holds) == {2} and holds[2][0] == "second"
+
+
+# ── what the second reader and the ESRS tables taught (25 Dec 2026) ────────────────────────────
+def _see(page, metric, raw, year, quote, **k):
+    from greenorb_worker.evidence import look
+    row = {"metric": metric, "fiscal_year": year, "value": float(raw.replace(",", "").strip("*")), "raw_value": raw, "raw_unit": "tonnes", "method": "table", "period_label": str(year), "quote": quote, **k}
+    return look(row, page, company=k.get("company"), doc_year=k.get("doc_year"))
+
+
+def test_the_parent_companys_column_is_not_the_groups():
+    page = "CARBON FOOTPRINT (TCO2EQ)\n2022 2021*\nParent S.A. Group Parent S.A. Group\nScope 1 5,626.12 9,576.29 5,762.63 9,257.38\nTotal Scope 3 12,205.96 15,258.72 17,774.91 17,774.91"
+    k = _see(page, "ghg_scope1", "5,762.63", 2021, "Scope 1 | 5,626.12 9,576.29 5,762.63 9,257.38")
+    assert k.label == "part" and "smaller of two columns" in k.why["label"]
+    assert _see(page, "ghg_scope3", "17,774.91", 2021, "Total Scope 3 | 12,205.96 15,258.72 17,774.91 17,774.91").whole      # both columns say the same
+
+
+def test_a_sentence_about_the_prior_year_is_no_heading():
+    page = "Comparing the Selected Information to the prior year amounts,\nof April 1, 2020 through March 31, 2021\nand China in FY2020 Scope 1 602,203 CO2 from energy use"
+    assert _see(page, "ghg_scope1", "602,203", 2019, "Scope 1 | 602,203", period_label="Previous year").year == "claimed"
+    page = "Parameter (Current Financial Year) (Previous Financial Year)\nTotal Scope 1 emissions 1,635 1,700"
+    assert _see(page, "ghg_scope1", "1,700", 2023, "Total Scope 1 emissions | 1,635 1,700", period_label="Previous year").year == "relative"
+
+
+def test_a_source_that_a_table_adds_up_and_a_scope_that_it_does_not():
+    page = "Scope 2 Emission (tCO2e) FY22 FY23 FY24\nGrid electricity 55,381 58,448 48,524\nElectricity from the exchange 39,499 41,831\nTotal 97,947 90,355"
+    assert _see(page, "ghg_scope2", "58,448", 2023, "Scope 2 Emission (tCO2e) Grid electricity | 55,381 58,448 48,524").label == "part"
+    page = "Emissions (tCO2e) 2022 2023\nGreenhouse gas emissions (Scope 1) 100 120\nGreenhouse gas emissions (Scope 2) 200 210\nTotal greenhouse gas emissions 300 330"
+    assert _see(page, "ghg_scope1", "120", 2023, "Greenhouse gas emissions (Scope 1) | 100 120").label == "total"
+
+
+def test_carbon_dioxide_alone_and_a_subsidiarys_table():
+    page = "METRIC UNIT 2019 2020\nTotal Scope 1 greenhouse gas (GHG) emissions (CO2e) 6,789,317 6,151,019\nScope 1 carbon dioxide (CO2) Metric tons CO2 6,740,560 6,082,968"
+    assert "carbon dioxide only" in _see(page, "ghg_scope1", "6,740,560", 2019, "Scope 1 carbon dioxide (CO2) | Metric tons CO2 | 6,740,560 6,082,968").why["label"]
+    page = "TOTAL GHG EMISSIONS BY ORIGIN - BIOTEST*\nt CO2 e 2024 2023\nGross Scope 1 GHG emissions 16,935 15,210"
+    assert not _see(page, "ghg_scope1", "15,210", 2023, "Gross Scope 1 GHG emissions | 16,935 15,210", company="Grifols").whole
+    assert _see(page, "ghg_scope1", "15,210", 2023, "Gross Scope 1 GHG emissions | 16,935 15,210", company="Biotest AG").whole
+
+
+def test_a_row_for_every_company_of_the_group():
+    page = ("Category Unit 2021 2022 2023 2024\nHolding Indirect emissions (Scope 2) 436 156 343 352\nBusan Bank Indirect emissions (Scope 2) 14,717 18,720 17,751 17,671\n"
+            "Kyongnam Bank Indirect emissions (Scope 2) 8,367 5,748 5,568 5,571\nIndirect emissions (Scope 2) 22 26 38 35")
+    assert not _see(page, "ghg_scope2", "38", 2023, "Indirect emissions (Scope 2) | 22 26 38 35").whole
+
+
+def test_an_objection_needs_two_readers(monkeypatch):
+    from greenorb_worker import second
+    rows = [{"id": 1, "metric": "ghg_scope1", "fiscal_year": 2023, "raw_value": "12,345", "value": 12345.0}, {"id": 2, "metric": "ghg_scope3", "fiscal_year": 2023, "raw_value": "999", "value": 999.0}]
+    f = lambda **k: {"measure": "ghg_scope1", "year": 2023, "value": "12,345", "covers": "company", **k}  # noqa: E731
+    asked = []
+
+    class Reader:
+        def __init__(self, name, figures):
+            self.name, self.figures, self.providers = name, figures, []
+
+        def chat_json(self, system, user, max_tokens=0):
+            asked.append(self.name)
+            if self.figures is None:
+                raise second.LLMUnavailable("spent")
+            return {"figures": self.figures}, self.name
+    third = f(measure="ghg_scope3", value="999")
+    says = lambda got: [second.verdict({**r, "second_read": got[r["id"]]})["says"] for r in rows]  # noqa: E731
+    got = second.read_until_agreed([Reader("light", [f(), third]), Reader("strong", [])], "X", "page", rows)
+    assert says(got) == ["yes", "yes"] and asked == ["light"]                        # no objection: nobody else is asked
+    got = second.read_until_agreed([Reader("light", [f(year=2022), third]), Reader("strong", [f(), third])], "X", "page", rows)
+    assert says(got) == ["yes", "yes"] and got[1]["against"].startswith("light")
+    got = second.read_until_agreed([Reader("light", [f(covers="part", part="UK"), third]), Reader("strong", [f(covers="part", part="UK"), third])], "X", "page", rows)
+    assert says(got) == ["part", "yes"] and got[1]["seconded"].startswith("strong")
+    got = second.read_until_agreed([Reader("light", None), Reader("strong", [f(), third])], "X", "page", rows)
+    assert says(got) == ["yes", "yes"]
+
+
+def test_one_source_a_targets_part_and_a_table_of_countries():
+    page = "INDICATOR 2022 2021 2020\nScope 1 GHG emissions [tonnes CO2e] 6,568 4,911 9,598\nScope 1 GHG emissions from combustion of natural gas and diesel [tonnes CO2e] 4,815 3,469 7,534"
+    k = _see(page, "ghg_scope1", "7,534", 2020, "Scope 1 GHG emissions from combustion of natural gas and diesel | [tonnes CO2e] | 4,815 3,469 7,534")
+    assert k.label == "part" and "9,598" in k.why["label"]
+    assert _see(page, "ghg_scope1", "9,598", 2020, "Scope 1 GHG emissions | [tonnes CO2e] | 6,568 4,911 9,598").label == "total"
+    page = "GHG Emissions (tonnes CO2e) 2020 2021\nGross Scope 3 Emissions, Total 2,601 2,561\nGross Scope 3 Emissions, SBTi Boundary 2,400 2,370"
+    assert _see(page, "ghg_scope3", "2,370", 2021, "Gross Scope 3 Emissions, SBTi Boundary | 2,400 2,370").label == "part"
+    page = "CO2 Emissions by Country Unit: tons-CO2\nCountry Scope 2018 2019 2020 2021 2022\nTotal of Scope 1+2 4840 4590 4330 3870 3270\nScope 1 1810 1910 1840 4900 5100\nTotal group Scope 1 9810 9910 9840 9900 9100"
+    assert not _see(page, "ghg_scope12_total", "4330", 2020, "Total of Scope 1+2 | 4840 4590 4330 3870 3270").whole
+    assert not _see(page, "ghg_scope1", "5100", 2022, "Scope 1 | 1810 1910 1840 4900 5100").whole
+    assert _see(page, "ghg_scope1", "9100", 2022, "Total group Scope 1 | 9810 9910 9840 9900 9100").whole
