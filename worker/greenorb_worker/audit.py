@@ -182,6 +182,81 @@ def total_holds(totals: list[Point], scope1: dict[int, float], scope2: dict[int,
     return out
 
 
+_A_SOURCE = re.compile(r"\belectricity\s*$|\bsteam\s*$|\b(?:natural\s+)?gas\s*$|\bdiesel\s*$|\bfuels?\s*$|\bheat(?:ing)?\s*$|\brefrigerants?\s*$|\bvehicles?\s*$", re.I)
+
+
+def all_three_scopes(rows: list[dict]) -> dict[int, str]:
+    """A "Scope 1 + 2" that is the sum of all three: "Total scope emissions 20,614", where Scope 1 is 472, Scope 2 is
+    20,112 and Scope 3 is 30. The parts come from the same report, shown or not."""
+    out: dict[int, str] = {}
+    for t in rows:
+        if t["metric"] != "ghg_scope12_total" or not t["value"]:
+            continue
+        of = lambda *names: [o["value"] for o in rows if o["metric"] in names and o["fiscal_year"] == t["fiscal_year"] and o.get("report_id") == t.get("report_id") and o["value"] > 0]  # noqa: E731,B023
+        near = lambda x: abs(t["value"] - x) <= max(1.0, 5e-6 * t["value"])  # noqa: E731,B023
+        pairs = [(a, b) for a in of("ghg_scope1") for b in of(*SCOPE2)]
+        if any(near(a + b) for a, b in pairs):
+            continue
+        if (c := next((c for a, b in pairs for c in of("ghg_scope3") if c > 2 and near(a + b + c)), None)) is not None:
+            out[t["id"]] = f"The sum of all three scopes: with Scope 3 ({c:,.0f}) the parts add up to it, without it they do not."
+    return out
+
+
+def far_from_the_other_method(rows: list[dict]) -> dict[int, str]:
+    """A Scope 2 whose method is not said, a hundred times smaller than both the location- and the market-based one of the
+    same year, or a hundred times larger: "Scope 2: 37.1275 tCO2e" beside 1,671,200."""
+    out: dict[int, str] = {}
+    for r in rows:
+        if r["metric"] != "ghg_scope2" or not r["value"]:
+            continue
+        said = [o["value"] for o in rows if o["metric"] in ("ghg_scope2_location", "ghg_scope2_market") and o["fiscal_year"] == r["fiscal_year"] and o["value"]]
+        if said and (min(said) >= 1_000 and r["value"] < min(said) / 100 or r["value"] > 100 * max(said) and r["value"] >= 100_000 and len(said) > 1):
+            out[r["id"]] = f"The company's Scope 2 by {'either' if len(said) > 1 else 'the stated'} method is {said[0]:,.0f} t for this year: a scale was lost, or this is a part."
+    return out
+
+
+def beside_a_larger_total(rows: list[dict]) -> dict[int, str]:
+    """A Scope 2 that is a fiftieth of the year's Scope 1 + 2, with no Scope 1 that makes up the rest: the offices of a
+    company whose buildings emit 148,573 t."""
+    out: dict[int, str] = {}
+    for r in rows:
+        if not r["metric"].startswith("ghg_scope2") or not r["value"]:
+            continue
+        same = lambda name: [o["value"] for o in rows if o["metric"] == name and o["fiscal_year"] == r["fiscal_year"] and o["value"]]  # noqa: E731,B023
+        totals = same("ghg_scope12_total")
+        if totals and not same("ghg_scope1") and r["value"] < min(totals) / 50 and not (r["metric"] == "ghg_scope2_market" and same("ghg_scope2_location")):
+            out[r["id"]] = f"This year's Scope 1 and 2 together are {min(totals):,.0f} t, and nothing on the pages says that Scope 1 is the rest: it may be a part."
+    return out
+
+
+def less_than_its_total(rows: list[dict]) -> dict[int, str]:
+    """"Market-based Scope 2 emissions - Electricity 68,973", where the same report prints a "Total (Market-Based Scope 2)"
+    of 80,885 for the year: one source."""
+    out: dict[int, str] = {}
+    names = lambda r: str(r.get("quote") or "").split(" | ")[0]  # noqa: E731
+    for r in rows:
+        if not r["metric"].startswith("ghg_") or re.search(r"\btotal\b", names(r), re.I) or not _A_SOURCE.search(names(r)):
+            continue
+        whole = [o["value"] for o in rows if o["metric"] == r["metric"] and o["fiscal_year"] == r["fiscal_year"] and o.get("report_id") == r.get("report_id") and re.search(r"\btotal\b", names(o), re.I) and o["value"] > 1.01 * r["value"]]
+        if whole:
+            out[r["id"]] = f"One source: the same report gives {min(whole):,.0f} t for all of them."
+    return out
+
+
+def one_year_twice(rows: list[dict]) -> dict[int, str]:
+    """Two different figures of one row cannot be of one year: one of its columns was misread."""
+    out: dict[int, str] = {}
+    seen: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if r.get("method") in ("table", "table+llm") and r.get("quote") and r.get("page"):
+            seen.setdefault((r.get("report_id"), r["page"], r["metric"], r["quote"], r["fiscal_year"]), []).append(r)
+    for (*_, year), rs in seen.items():
+        if len({round(r["value"], 4) for r in rs}) > 1:
+            for r in rs:
+                out[r["id"]] = f"Its row gives two different figures for {year}: one of the columns is of another year."
+    return out
+
+
 def sector_holds(points: list[Point], metric: str, sector: str | None) -> dict[int, str]:
     ceiling = OFFICE_CEILING.get(metric)
     if not ceiling or not sector or not OFFICE_SECTORS.search(sector):
@@ -928,6 +1003,13 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(pid, "rivals", why)
         for pid, why in same_table_holds(rows, found).items():
             hold(pid, "label", why)
+        for pid, why in one_year_twice(live()).items():
+            hold(pid, "year", why)
+        for pid, why in all_three_scopes([r for r in rows if r["id"] in found or not r.get("verified")]).items():
+            hold(pid, "label", why)
+        for check in (far_from_the_other_method, beside_a_larger_total, less_than_its_total):
+            for pid, why in check(live()).items():
+                hold(pid, "scale" if check is far_from_the_other_method else "label", why)
         for metric in OFFICE_CEILING:
             for pid, why in sector_holds(points(metric), metric, sector).items():
                 hold(pid, "sector", why)

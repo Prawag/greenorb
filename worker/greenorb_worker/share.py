@@ -25,6 +25,7 @@ _ENERGY = re.compile(r"\benerg\w+|\bresources?\s+in\s+total\s+energy|能源", re
 # What the number counts instead of the company's use of energy.
 _OTHER = [(re.compile(p, re.I), why) for p, why in (
     (r"\bmaterials?\b|\bpackag\w+|\bplastics?\b|\bfib(?:er|re)s?\b|\binflows?\b|\brecycled\b|\bcontent\b|\bfeedstock", "materials, not energy"),
+    (r"\b(?:cent(?:er|re)s|stores|sites|offices|facilities|buildings|plants|locations|factories|markets|countries)\b.{0,40}\b(?:with|by|on|using)\s+100\s?%", "it counts the places that run on 100% renewable power"),
     (r"\bcapacit(?:y|ies)\b|\binstalled\b|\bgeneration\s+(?:mix|fleet|capacity|revenue|portfolio)|\bpower\s+generation\b|\bgeneration\s+of\b|\bgenerating\b|\bplant\s+load", "plants the company builds or runs, not the energy it uses"),
     (r"\bsold\b|\bsales?\b|\bdeliver\w*|\bcustomers?\b|\bclients?\b|\bconsumers?\b|\bdistributed\b|\btransmitted\b", "energy sold, not used"),
     (r"\bsuppliers?\b|\bvendors?\b|\bfranchise\w*|\btenants?\b|\bvalue\s+chain\b", "other companies"),
