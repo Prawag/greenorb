@@ -176,6 +176,7 @@ queue run, only for companies that have not been through the current version of 
    `columns.py` finds the year by counting columns, and `share.py` tells shares of energy from shares of electricity.
    What the page settles is corrected (a scale, a year, a Scope 2 method that is not printed). What stays open must be
    confirmed by another report, by a sum that adds up, or by the second reader. Otherwise the figure is held.
+   `data/figure_reviews.csv` holds the few that no rule could tell: somebody read the page and found one business or office.
 3. *Does it fit the rest?* `audit.py` compares it with the company's other years, its parts and totals, its energy,
    and with other reports that give another number for the same year.
 4. *Does a second reader agree?* `second.py` asks a language model to list the figures on the page. It is not told what
@@ -272,7 +273,7 @@ PDFs (`bulk`) to replace them with cited values.
 | `DAILY_DETAIL_LIMIT` | API | `800` | Company and report pages one visitor can open in a day. |
 | `ASK_DAILY_LIMIT` / `ASK_DAILY_TOTAL` | API | `40` / `400` | Questions a day, for one visitor and for everybody together: they cost language-model allowance. |
 | `DATABASE_SSL`, `DATABASE_CA` | API, worker | `auto` | The database server's certificate is checked. `no-verify` only for a server with a self-made certificate. |
-| `SECOND_PER_RUN` | GitHub variable | `12` | Pages read a second time per scheduled run. |
+| `SECOND_PER_RUN` | GitHub variable | `8` | Pages read a second time per scheduled run. It shares the free allowance of about 500 pages a day with new reports. |
 | `ALLOWED_ORIGINS` | API | — | Comma-separated browser origins (e.g. your Vercel URL). localhost is allowed in dev. |
 | `LLM_PROVIDERS` | API, worker | `groq,gemini,openai,ollama` | Order of fallback. Only providers with a key/URL are used. |
 | `GROQ_API_KEY`, `GROQ_MODEL` | API, worker | `openai/gpt-oss-120b` | If a model is retired, the API and worker move to the next one in their fallback list. |

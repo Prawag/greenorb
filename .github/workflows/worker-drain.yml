@@ -45,6 +45,7 @@ jobs:
           cache: pip
           cache-dependency-path: worker/requirements.lock
       - if: steps.cfg.outputs.skip != 'true'
+        id: tools
         working-directory: worker
         run: sudo apt-get install -y tesseract-ocr >/dev/null && pip install --require-hashes -r requirements.lock
       - if: steps.cfg.outputs.skip != 'true' && inputs.check_only
@@ -64,25 +65,27 @@ jobs:
         run: |
           python -m greenorb_worker audit --apply
           python -m greenorb_worker reflag --apply
-      - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
+        working-directory: worker
+        # From here on every step runs even when one before it failed (the run still ends red): none needs another's result.
+        # Have some pages read a second time, blind, by a language model: a figure both readers agree on is shown, one
+        # they disagree on is held (second.py). This comes before the new reports, because both draw on the same free
+        # allowance of about 500 pages a day, and a page checked is worth more than a page added.
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 8 }} --apply
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
         working-directory: worker
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python -m greenorb_worker drain --max-jobs 25 --harvest ${{ vars.HARVEST_PER_RUN || 8 }}
-      - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
         working-directory: worker
         # Fill in provenance and products for linked reports read before these were recorded.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m greenorb_worker provenance --urls --limit 15
-      - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
-        working-directory: worker
-        # With what is left of the free language-model allowance, have some pages read a second time, blind: a figure
-        # both readers agree on is shown, one they disagree on is held (second.py).
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 12 }} --apply
