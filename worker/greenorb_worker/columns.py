@@ -20,17 +20,18 @@ REACH = 45                       # lines above a row in which its heading can st
 
 _DASHES = str.maketrans("‐‑‒–—−", "------")
 _PREFIX = r"\b(?:[FCPR]\.?Y\.?|fiscal|financial\s+year)\s*[-']?\s*"
-_RANGE = re.compile(rf"(?:{_PREFIX})?(?<![\d.,])(?:(?:19|20)\d{{2}}|\d{{2}})\s*[-/]\s*'?(?:(?:19|20)\d{{2}}|\d{{2}})(?![\d.,]\d|\d)", re.I)
+_RANGE = re.compile(rf"(?:{_PREFIX})?(?<![\d.,])(?:(?:19|20)\d{{2}}|\d{{2}})\s*[-/]\s*'?(?:(?:19|20)\d{{2}}|\d{{2}}(?:\d{{1,2}})?)(?![\d.,]\d|\d)", re.I)      # "FY 2021-2225": 2021-22, note 25
 _NAMED = re.compile(rf"{_PREFIX}((?:19|20)\d{{2}}|\d{{2}})(\d)?(?![\d,.]*\d)", re.I)
 _SHORT = re.compile(r"\bF\s?'?(\d{2})(?!\d)")                                                    # "F21 F22 F23"
 _YEAR = re.compile(r"(?<![\d.,/\-])((?:19[89]|20[0-4])\d)([1-9]\d?)?(?!\d|,\d|\.\d|\s*[-/]\s*\d{2,4}\b)")
 # "2030 target", "target 2030", "by 2030", "2019 Goals": one column, and not a year reported on.
-_AIM = re.compile(r"\b(?:by|targets?|goals?|ambition)\s*(?:for\s+|by\s+|:\s*)?(?:20[1-5]\d)\b|\b20[1-5]\d\s*(?:targets?|goals?|ambitions?)\b", re.I)
+_AIMS = (re.compile(r"\b(?:by|targets?|goals?|ambition)\s*(?:for\s+|by\s+|:\s*)?20[1-5]\d\b", re.I), re.compile(r"\b20[1-5]\d\s*(?:targets?|goals?|ambitions?)\b", re.I),
+         re.compile(r"\b(?:vs\.?|versus|compared\s+(?:to|with)|since|from)\s*(?:FY\s?)?20[0-5]\d(?:\s*(?:to|-)\s*20[0-5]\d)?\b", re.I))
 _CHANGE = re.compile(
     r"%\s*(?:change|chg|var\w*)|(?:%|percent\w*)?\s*(?:change|variance|variation|difference|deviation|trend|evolution|growth|yoy|y-o-y|cagr)\b(?:\s*\(?%\)?)?"
     r"|\btargets?\b|\bgoals?\b|\bstatus\b|[Δ∆]|\(\+/-\)|\+/-", re.I)
 _GAP_WORDS = (r"current|previous|prior|last|this|reporting|comparative|base(?:line)?|reference|restated|revised|updated|audited|unaudited|assured|financial|fiscal|calendar|"
-              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|ended|ending|to|as|at|on|of|the|and|"
+              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|ended|ending|as|at|on|the|"
               r"jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|\d{1,2}(?:st|nd|rd|th)?|note|notes|kpmg|[ivx]{1,5}|[a-z]")
 _GAP = re.compile(rf"^(?:[\s*†‡§#^|()\[\]{{}}·•,;:/.%'\"+-]|\b(?:{_GAP_WORDS})\b|\d\)?)*$", re.I)
 
@@ -52,8 +53,13 @@ def columns(line: str) -> tuple[Column, ...]:
         if all(b <= c.start or a >= c.end for c in found):
             found.append(Column(a, b, year))
 
-    for m in _AIM.finditer(t):
+    # "2020 | Target 2025" is 2025's target; "2019 Goals | 2020 Goals" are the goals of 2019 and 2020.
+    ahead, behind = list(_AIMS[0].finditer(t)), list(_AIMS[1].finditer(t))
+    for m in (behind if len(behind) > len(ahead) else ahead):
         add(*m.span(), None)
+    for pat in _AIMS[1:]:
+        for m in pat.finditer(t):
+            add(*m.span(), None)
     for m in _RANGE.finditer(t):
         if (p := find_periods(m.group(0))):
             add(*m.span(), p[0][0])
@@ -122,8 +128,11 @@ def _value(cell: str) -> float | None:
 def _variants(cells: list[str], at: int) -> list[tuple[list[str], int, bool]]:
     """The row's cells as they can be meant, and where the figure stands in each: all of them; without the years of the
     next table's heading; without note numbers on either side; without changes at the end. The last member says whether
-    the variant is as good as the row itself."""
-    out = [(cells, at, True)]
+    the variant is as good as the row itself: a row with note numbers or percentages in it is not to be counted as it is."""
+    whole = abs(_value(cells[at]) or 0)
+    noted = whole >= 100 and any(_SMALL.match(_MARKS.sub("", c)) for c in (cells[0], cells[-1]))
+    mixed = not cells[at].endswith("%") and any(c.endswith("%") for c in cells)
+    out = [(cells, at, not noted and not mixed)]
 
     def without(keep: list[bool], base: tuple[list[str], int], strong: bool = False) -> tuple[list[str], int]:
         c, k = base
@@ -137,6 +146,8 @@ def _variants(cells: list[str], at: int) -> list[tuple[list[str], int, bool]]:
     n_years = sum(1 for c in cells if _BARE_YEAR.match(_MARKS.sub("", c)))
     if n_years >= 2:
         base = without([not _BARE_YEAR.match(_MARKS.sub("", c)) for c in cells], base, True)
+    if mixed:
+        base = without([not c.endswith("%") for c in base[0]], base, not noted)          # changes and shares, wherever they stand
     big = abs(_value(base[0][base[1]]) or 0)
 
     def ends(c: list[str], drop) -> tuple[int, int]:
@@ -205,7 +216,8 @@ def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach:
     cells = join_percent(cells)
     if at >= len(cells):
         return Place("none")
-    nearest: Place | None = None
+    first: Place | None = None              # the nearest heading, counted, when it says another year than the stored one
+    nearest: Place | None = None            # the same, when it cannot be counted
     named_in: int | None = None
     for u in range(i - 1, max(-1, i - 1 - reach), -1):
         found = runs(lines[u])
@@ -218,13 +230,17 @@ def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach:
                     if len(row) == len(heading):
                         y = heading[k]
                         if y is not None and heading.count(y) > 1:
-                            return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")
-                        if strong and plain and nearest is None:
-                            return Place("exact", y, u)
+                            return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side") if first is None else first
                         if y == year:
-                            return Place("agrees", y, u)
+                            return Place("exact" if strong and plain and first is None and nearest is None else "agrees", y, u)
+                        if strong and plain and nearest is None and first is None and not any(year in r for r in found if r is not run):
+                            first = Place("exact", y, u)          # unless a heading a little further up says the stored year just as well
                     if baseline and len(row) == len(heading) + 1 and k >= 1 and heading[k - 1] == year and heading.count(year) == 1:
                         return Place("agrees", year, u)
+        if first is not None:
+            if i - u > 12 or u < first.line - 12:
+                return first
+            continue
         if nearest is None:
             run = next((r for r in found if year in r), found[0])
             years = [y for y in run if y is not None]
@@ -233,6 +249,8 @@ def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach:
                 return nearest
         if named_in is None and any(year in r for r in found):
             named_in = u
+    if first is not None:
+        return first
     if nearest is None:
         return Place("none")
     if nearest.kind == "other" and named_in is not None:

@@ -45,6 +45,28 @@ def test_notes_and_changes_beside_the_figures():
     assert at("Scope 2 GHG emissions 2024 2023 2022 2021 2020 2016", "2,241 2,232 2,519 2,574 2,676 3,052 2024 2023 2022 2021 2020", "2,574", 2021).year == 2021
 
 
+def test_base_years_the_layout_reader_took_for_the_year_before():
+    assert at("Environment 2012 2022 2023 2024", "74,784 28,804 29,221 26,749", "74,784", 2021).year == 2012
+    assert at("Total emissions (t CO2 eq) 2021 2023 2024 Haier Europe Carbon Emission Trend", "18,883 17,209 17.030", "17,209", 2022).year == 2023
+    assert at("EMISSIONS (t CO2 eq.) 2017 2022", "916,698 751,862", "916,698", 2021).year == 2017
+    assert at("Sustainability at Fortum accordance with the requirements of the GHG Protocol Climate and resources 2022 1) 2021", "41.2 51.0", "41.2", 2021).year == 2022
+
+
+def test_columns_of_change_and_targets_are_not_counted_as_years():
+    assert at("Energy indirect (Scope 2) GHG emissions in units of 2019 % change 2021 2022 2023", "1,037,460 893,955 849,006 850,290 0.1%", "849,006", 2022).year == 2022
+    assert at("CO2 footprint (in kt) - Gross 3,4 2018 2019 2020 Target 2025", "17.5 16.9 15.4", "15.4", 2020).year == 2020
+    assert at("Parameter Unit FY 2022-23 FY 2021-2225", "1,89,900 2,01,676", "2,01,676", 2022).year == 2022
+    assert at("Item Year 2016 2017 2018 2019 2019 Goals 2020 Goals", "2 399,331 366,471 345,508 351,505 2", "399,331", 2016).kind != "other"
+    p = at("Unit 2015 2024 2025 vs. 2024 2030 Year 2035 year", "524 509 -3%", "524", 2024)
+    assert not (p.kind == "exact" and p.year != 2024)
+
+
+def test_a_heading_further_up_that_fits_as_well():
+    lines = ["Electricity consumption (MWh) 2021 2020", "Total 1,599 1,137", "2021 share of total EQT Exeter 2020 2019", "sources 1,596 1,036", "Renewable electricity share ~100% 91%"]
+    assert place(lines, 4, ["~100%", "91%"], 1, 2020).year == 2020
+    assert place(["Like-for-Like Goal:", "Progress From 2015 to 2025", "Total Portfolio", "Scope 1 64,731 69,093"], 3, ["64,731", "69,093"], 0, 2019).kind == "none"
+
+
 def test_amounts_beside_their_percentages():
     heading, between = "2025 2024 2023", ("t % t % t %",)
     assert at(heading, "988.93 100% 1,113.02 100% 1,157.14 100.0%", "1,157.14", 2023, between=between).year == 2023
