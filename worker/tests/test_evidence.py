@@ -311,3 +311,21 @@ def test_a_label_and_its_heading_in_two_scales():
     assert see(page, row, "13,079.5", 2023, "water_withdrawal").unit == "conflict"
     page[1] = "Water withdrawal by source (in kilolitres)"
     assert see(page, row, "13,079.5", 2023, "water_withdrawal").unit == "row"
+    # A unit of the row's own is no slip.
+    page = ["Environmental Performance 2023", "Energy (MWh)", "Total energy use (kWh) 1,871,618,198"]
+    assert see(page, "Total energy use (kWh) | 1,871,618,198", "1,871,618,198", 2023, "energy_total", factor=0.001, company="Frontier Communications").unit == "row"
+    page = ["Total Energy Consumption (in TJ)", "FY 2019-20 FY 2020-21 FY 2021-22", "Fuels: Diesel and Gasoline (in GJ) 5,990.93 4,671.72 20,267.38", "Total Energy Consumption (in GJ) 98,765.1 77,808.92 59,969.4"]
+    assert see(page, "Total Energy Consumption (in GJ) | 98,765.1 77,808.92 59,969.4", "77,808.92", 2020, "energy_total", factor=0.277777778, company="Firstsource Solutions").unit == "row"
+
+
+def test_a_table_whose_columns_are_ratios():
+    """AB Sagax prints its energy use once in MWh and once per square metre, under the same labels."""
+    page = ["e.g. direct to manager or Board – – – Total energy consumption 229,652 215,337 121,018", "Number of measures taken – – –", "2022 2021 2020", "kWh per sqm kWh per sqm kWh per sqm", "GRI 401-1 NEW EMPLOYEE HIRES AND EMPLOYEE TURNOVER",
+            "Electricity 90 104 *", "Sagax does not report the number of employees or the employee turnover Heating 66 75 *", "specified by gender or age since the company believes that these factors Total energy consumption 157 178 *"]
+    assert see(page, "Total energy consumption | 157 178 *", "157", 2022, "energy_total", company="AB Sagax").label == "part"
+    page = ["2022 2021 2020", "MWh per year MWh per year MWh per year", "Total energy consumption 157 178 164"]
+    assert see(page, "Total energy consumption | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
+    page = ["2022 2021 2020", "Scope 1 and 2 emissions 4.1 4.4 4.9", "per employee", "Emissions per employee", "Total energy consumption (MWh) 157 178 164"]
+    assert see(page, "Total energy consumption (MWh) | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
+    page = ["kWh per sqm", "2022 2021 2020", "Energy consumption (MWh)", "Electricity 90 104 110", "Total energy consumption 157 178 164"]
+    assert see(page, "Total energy consumption | 157 178 164", "157", 2022, "energy_total", company="AB Sagax").label == "total"
