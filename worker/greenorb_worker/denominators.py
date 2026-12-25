@@ -25,6 +25,8 @@ _SCALE = [
     (re.compile(r"\bmillions?\b|\bmn\b", re.I), 0.1),
     (re.compile(r"\bthousands?\b", re.I), 1e-4),
 ]
+_NOT_SALES = re.compile(r"percent|%\s*(?:of|to)|as\s+a\s+share|\bper\s+(?:rupee|crore|₹)|intensity|\b(?:employees?|staff|workers?|asset|inventory|receivables?|capital|debtors?|payables?)\s*$", re.I)
+_NOT_SALES_AFTER = re.compile(r"\W*(?:ratio|rate|of\s+(?:employees|staff|workers))\b", re.I)
 _FOREIGN = re.compile(r"\$|\busd\b|€|\beur\b|£|\bgbp\b", re.I)
 _EMPLOYEES = re.compile(r"total\s+employees\s*\(\s*d\s*\+\s*e\s*\)", re.I)
 
@@ -48,8 +50,8 @@ def read_turnover(text: str) -> tuple[float, str, int, int] | None:
     for m in _TURNOVER.finditer(text):
         if not _CSR_CTX.search(text[max(0, m.start() - 500): m.end() + 500]):
             continue  # "turnover" in running text (attrition, product turnover share) is not this disclosure
-        if re.search(r"percent|%\s*(?:of|to)|as\s+a\s+share|\bper\s+(?:rupee|crore|₹)|intensity", text[max(0, m.start() - 60): m.start()], re.I):
-            continue  # "As a percentage to total turnover", with the amounts of the next table after it
+        if _NOT_SALES.search(text[max(0, m.start() - 60): m.start()]) or _NOT_SALES_AFTER.match(text[m.end(): m.end() + 40]):
+            continue  # "As a percentage to total turnover", "Capital asset turnover ratio", "employee turnover rate"
         window = text[m.start(): m.end() + 90].split("\n\n")[0]
         cut = re.search(r"net\s*worth", window, re.I)
         if cut:
@@ -96,7 +98,7 @@ def extract_denominators(doc: Document, year: int | None) -> list[Candidate]:
                 out.append(Candidate("revenue", fy, crore, "INR crore", raw, None, page.number, _snippet(page.text, a, b, 90)[:300],
                                      confidence=0.8, notes=notes))
         for row in page.rows:
-            if not _EMPLOYEES.search(row.text):
+            if not _EMPLOYEES.search(row.text) or re.search(r"differently\s+abled", row.text, re.I):
                 continue
             label_end = next((i for i, c in enumerate(row.cells) if _EMPLOYEES.search(c.text)), 0)
             tail = _EMPLOYEES.split(row.cells[label_end].text)[-1].split() + [c.text for c in row.cells[label_end + 1:]]

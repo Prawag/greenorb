@@ -46,6 +46,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from statistics import median
 
 from .evidence import Look
@@ -95,6 +96,7 @@ class Settled:
     values: dict[int, tuple[float, str]]         # corrected: (value, note)
     metrics: dict[int, str]                      # really another measure
     years: dict[int, int]                        # really another year's
+    reports: dict[int, int]                      # by report id: the year the report covers, where the one noted cannot be right
 
 
 @dataclass(frozen=True)
@@ -113,11 +115,11 @@ def _fold(ratio: float) -> str:
     return f"about {r:,.0f} times {'above' if ratio >= 1 else 'below'}"
 
 
-def series_holds(points: list[Point], mode: str = "both", factor: float = FACTOR) -> dict[int, str]:
+def series_holds(points: list[Point], mode: str = "both", factor: float = FACTOR, floor: float = SERIES_FLOOR) -> dict[int, str]:
     """{figure id: reason} for the figures of one company and metric that disagree with its other years."""
     pts = [p for p in points if p.value and p.value > 0]
     years = {p.year for p in pts}
-    if len(years) < 2 or max(p.value for p in pts) < SERIES_FLOOR:
+    if len(years) < 2 or max(p.value for p in pts) < floor:
         return {}
     near = lambda a, b: a.value / b.value < factor and b.value / a.value < factor  # noqa: E731
     groups = [(len({q.year for q in pts if near(q, c)}), c) for c in pts]
@@ -358,6 +360,22 @@ def year_fix(row: dict, look: "Look | None") -> int | None:
     return look.fiscal_year
 
 
+def true_report_years(rows: list[dict], looks: dict[int, "Look"], today: int) -> dict[int, int]:
+    """{report id: the year it covers} where the year noted for a report cannot be right: later than this year ("Vision
+    2047" on the cover), or earlier than a year its own tables report on ("Companies Act, 2013")."""
+    newest = newest_year(rows, looks)
+    seen: dict[int, int] = {}
+    noted: dict[int, int | None] = {}
+    for r in rows:
+        rid = r.get("report_id")
+        if rid is not None:
+            noted[rid] = r.get("report_year")
+            k = looks.get(r["id"])
+            if k and k.year in ("heading", "relative") and r["fiscal_year"] == newest.get(rid):
+                seen[rid] = seen.get(rid, 0) + 1
+    return {rid: newest[rid] for rid, y in noted.items() if y and rid in newest and seen.get(rid, 0) >= 2 and newest[rid] <= today and (y > today or y < newest[rid])}
+
+
 def shifted_reports(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
     """{report id: how many years its reporting year is off}. "Current financial year" is the report's year, so when the
     headings show that one such row belongs to the year after the one stored, every figure of that report that takes its
@@ -596,7 +614,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
 
 def _looked_at(metric: str) -> bool:
     """The metrics whose figures must be proven by their page: company totals and renewable shares."""
-    return metric in SHARES or (metric in METRICS and METRICS[metric].kind == "intensity") or (
+    return metric in SHARES or (metric in METRICS and METRICS[metric].kind in ("intensity", "denominator")) or (
         _family(metric) in ("ghg", "energy", "water", "waste") and METRICS[metric].kind == "absolute")
 
 
@@ -625,7 +643,9 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
             continue
         if look.label == "part":
             why = look.why.get("label") or "part of the total"
-            out[r["id"]] = ("label", f"Not read as the company's own renewable share: {why}." if r["metric"] in SHARES else f"The row's label says it is {why}, not the company's total.")
+            out[r["id"]] = ("label", f"Not read as the company's own renewable share: {why}." if r["metric"] in SHARES else
+                            f"Not read as the company's {METRICS[r['metric']].label.lower()}: {why}." if METRICS[r["metric"]].kind == "denominator" else
+                            f"The row's label says it is {why}, not the company's total.")
             continue
         say = []
         if "label" in left and not look.whole and "whole" not in settled[r["id"]]:
@@ -672,7 +692,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
     out: dict[int, str] = {}
     groups: dict[tuple[str, int], list[dict]] = {}
     for r in rows:
-        if r["value"] > 0 and r.get("report_id") is not None and (METRICS[r["metric"]].kind == "absolute" or r["metric"] in SHARES):
+        if r["value"] > 0 and r.get("report_id") is not None and (METRICS[r["metric"]].kind in ("absolute", "intensity") or r["metric"] in SHARES):
             groups.setdefault((r["metric"], r["fiscal_year"]), []).append(r)
     by_metric_year = {k: v for k, v in groups.items()}
     for (metric, year), rs in groups.items():
@@ -751,6 +771,10 @@ def lost_shares(rows: list[dict]) -> dict[int, str]:
     return out
 
 
+# Per crore rupees of turnover. An asset manager uses 0.2 MWh and emits 0.05 t; a power station uses thousands. Outside
+# these the unit printed beside the figure is wrong ("0.000126859 GJ per million rupees") or a scale was lost.
+INTENSITY_RANGE = {"intensity_energy_revenue": (0.1, 1e5), "intensity_ghg_revenue": (0.01, 1e4), "intensity_water_revenue": (0.1, 2e6), "intensity_waste_revenue": (1e-4, 1e5)}
+RUPEES_PER_HEAD = 1e5     # a company whose turnover is less than a lakh rupees per employee has lost the scale of one of the two
 REVENUE_MIN = 10.0        # INR crore: nothing that files a BRSR sells less; a sum spent on a project does look like this
 _INTENSITY_OF = {"intensity_ghg_revenue": ("ghg_scope12_total",), "intensity_energy_revenue": ("energy_total",),
                  "intensity_water_revenue": ("water_consumption", "water_withdrawal"), "intensity_waste_revenue": ("waste_generated",)}
@@ -833,6 +857,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     for r in live():
         if (hit := row_hold(r, r.get("report_id") in separated)):
             hold(r["id"], *hit)
+        elif r["metric"] in INTENSITY_RANGE and not INTENSITY_RANGE[r["metric"]][0] <= r["value"] <= INTENSITY_RANGE[r["metric"]][1]:
+            hold(r["id"], "floor", f"{r['value']:,.3g} {METRICS[r['metric']].unit} is outside what any company reports: the unit printed beside it is probably wrong.")
         elif r["metric"] == "revenue" and r["value"] < REVENUE_MIN:
             hold(r["id"], "floor", f"{r['value']:,.2f} crore rupees is less than any company that files a BRSR sells: another amount was read.")
 
@@ -871,6 +897,13 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             if mode == "high":
                 for pid, why in scale_step_holds(points(metric)).items():
                     hold(pid, "scale_step", why)
+        for metric in INTENSITY_RANGE:
+            for pid, why in series_holds(points(metric), "both", FACTOR, 0.0).items():
+                hold(pid, "series", why)
+        heads = best("employees_total")
+        for y, r in best("revenue").items():
+            if y in heads and r["value"] * 1e7 / heads[y]["value"] < RUPEES_PER_HEAD:
+                hold(r["id"], "ratio", f"{r['value'] * 1e7 / heads[y]['value']:,.0f} rupees for each of {heads[y]['value']:,.0f} employees: a scale was lost.")
         for metric in SAME_NUMBER:
             for pid, why in repeat_holds([r for r in live() if r["metric"] == metric]).items():
                 hold(pid, "repeat", why)
@@ -958,7 +991,7 @@ _SCALE_RULES = ("scale", "rivals", "series", "scale_step", "ceiling", "floor", "
 
 
 def settle(rows: list[dict], *, sector: str | None = None, name: str | None = None, country: str | None = None,
-           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None) -> Settled:
+           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None, today: int | None = None) -> Settled:
     """Check one company's figures and decide which are shown, and which are corrected first.
 
     `look_at` takes the second look at a row (evidence.look on its page's text); it is asked again for a corrected
@@ -972,9 +1005,14 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
             r["metric"] = renamed[r["id"]] = k.metric
     years: dict[int, int] = {}
     off = shifted_reports(rows, looks)
+    covers = true_report_years([{**r, "fiscal_year": year_fix(r, looks.get(r["id"])) or r["fiscal_year"]} for r in rows], looks, today or date.today().year)
     for r in rows:
         k = looks.get(r["id"])
         to = year_fix(r, k)
+        if r.get("report_id") in covers:
+            noted, r["report_year"] = r.get("report_year"), covers[r["report_id"]]
+            if not to and int(r["fiscal_year"]) == noted and not r.get("verified") and k and k.year in ("report", "cover", "inferred", "relative"):
+                to = r["report_year"]
         if not to and r.get("report_id") in off and not r.get("verified") and (
                 METRICS[r["metric"]].kind == "denominator" or (k and k.year in ("relative", "report", "cover", "inferred") and re.search(r"current|previous|inferred|report", str(r.get("period_label") or ""), re.I))):
             to = int(r["fiscal_year"]) + off[r["report_id"]]
@@ -1006,7 +1044,7 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         fixes = {i: f for i, f in fixes.items() if i not in unfit}
         _, checks = checked(unfit)
     # Only a figure that is then shown is corrected: one that is held for its label or its year keeps what was read.
-    return Settled(checks, {i: f for i, f in fixes.items() if i not in checks}, renamed, {i: y for i, y in years.items() if i not in checks})
+    return Settled(checks, {i: f for i, f in fixes.items() if i not in checks}, renamed, {i: y for i, y in years.items() if i not in checks}, covers)
 
 
 def company_holds(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, str]:

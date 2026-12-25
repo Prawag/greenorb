@@ -36,6 +36,8 @@ for i in range(0, len(ids), 80):
             return k
         done = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
         checks, fixes, renamed = done.holds, done.values, done.metrics
+        for rid, y in done.reports.items():
+            lines.append(f"Y r{rid} {rs[0]['name'][:24]} noted {next(r['report_year'] for r in rs if r['report_id'] == rid)} covers {y}")
         for r in rs:
             if r["id"] in done.years:
                 n["years moved"] += 1

@@ -50,6 +50,10 @@ waste-management partners waters booking investor agile urban first-financial gl
 universal continental alliance southern deloitte deloitte-and-associes kpmg ernst-and-young pwc sgs dnv intertek bureau-veritas microsoft google alphabet amazon cargill
 s-and-p-global moody-s msci cdp sustainalytics power-grid national-grid data-patterns trade-desk linkedin facebook meta-platforms zoom oracle sap salesforce
 """.split())
+# Stock exchanges, rating agencies, registrars and assurers stand in every listed company's report. For these the name in
+# the text proves nothing: it has to be in the running head or the title.
+_SAID_BY_ALL = frozenset(("bse", "nse", "national stock exchange of india", "central depository services", "crisil", "icra", "care ratings", "kfin technologies",
+                          "computer age management services", "deloitte", "kpmg", "sgs", "dnv", "bureau veritas", "msci", "moody s", "s and p global"))
 # After a company's name in a running head, these say the report is a branch's or a subsidiary's, not the group's.
 _PART = frozenset("""
 india uk usa us egypt brasil brazil mexico argentina chile colombia peru luxembourg poland polska italia italy france espana spain portugal germany deutschland austria
@@ -191,8 +195,12 @@ def whose(name: str, texts: list[str], directory: list[tuple[str, str]], *, alia
     capitals = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(a)}(?![A-Za-z0-9])") for a in aliases if a == a.upper()]     # "FACT", "BEL": never "in fact"
     also = [core(a) for a in aliases if a != a.upper() and len(core(a).strip()) >= 3]
     short = acronym(name)
-    pages = [plain(t) for t in texts] + ([plain(title)] if title else [])
-    raw = list(texts) + ([title] if title else [])
+    if mine.strip() in _SAID_BY_ALL:
+        edges = ["\n".join([x for x in t.split("\n") if x.strip()][:2] + [x for x in t.split("\n") if x.strip()][-2:]) for t in texts]
+    else:
+        edges = list(texts)
+    pages = [plain(t) for t in edges] + ([plain(title)] if title else [])
+    raw = edges + ([title] if title else [])
 
     def names(p: str, r: str) -> bool:
         squashed = p.replace(" ", "")
@@ -206,12 +214,13 @@ def whose(name: str, texts: list[str], directory: list[tuple[str, str]], *, alia
         elif any(f" {w} " in p for w in (words or core(name).split())):
             out.weak += 1
     counts: dict[str, int] = {}
+    full = pages if edges == list(texts) else [plain(t) for t in texts]
     for other_name, c in directory:
         key = c.strip().replace(" ", "-")
         if len(c.strip()) < 5 or key in _ORDINARY or c == mine or c.strip() in mine or mine.strip() in c or any(c == core(a) for a in aliases) \
                 or key.split("-")[0] in GENERIC and len(key.split("-")) == 1:
             continue
-        n = sum(1 for p in pages if c in p)
+        n = sum(1 for p in full if c in p)
         if n:
             counts[other_name] = n
     out.others = sorted(counts.items(), key=lambda kv: -kv[1])[:4]

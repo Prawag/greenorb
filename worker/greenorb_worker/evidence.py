@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .denominators import read_turnover
 from .columns import REACH, Place, join_percent, place, years_in
 from .labels import contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
@@ -483,6 +484,35 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
     out.unit = ROW if re.search(r"%|percent|per\s+cent", printed, re.I) else NONE
 
 
+_ABLED = re.compile(r"differently\s+abled", re.I)
+
+
+def _look_at_denominator(out: Look, row: dict, lines: list[str], page_text: str, raw: str, doc_year: int | None) -> None:
+    """Turnover and headcount of BRSR Section A, read again with today's rules on the page's text. Both are the report's
+    own year's (or the date's the sentence gives)."""
+    out.unit = ROW
+    year = int(row["fiscal_year"])
+    out.year = COVER if doc_year == year else NEARBY
+    if row["metric"] == "revenue":
+        hit = read_turnover(page_text)
+        if hit is None:
+            out.label, out.why["label"] = "part", "the page has no statement of turnover that can be read with certainty"
+        elif abs(hit[0] - float(row["value"])) > 0.01 * abs(hit[0]):
+            out.label, out.why["label"] = "part", f"the statement of turnover on the page reads {hit[0]:,.1f} crore"
+        else:
+            out.label = "total"
+        return
+    out.label = "total"
+    if out.line is None:
+        return
+    # The form asks for headcount twice in the same words: for everybody, then for "differently abled employees" only.
+    for line in reversed(lines[max(0, out.line - 16): out.line + 1]):
+        if _ABLED.search(line):
+            if not re.search(r"includ\w*\s+differently\s+abled", line, re.I):
+                out.label, out.why["label"] = "part", "the number of differently abled employees"
+            return
+
+
 def look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
     """Ask the three questions of one stored figure. `row` has metric, fiscal_year, value, raw_value, raw_unit, quote,
     method and period_label; `style` is how the report prints numbers ("us" or "eu") when that is known."""
@@ -490,12 +520,15 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     family = METRICS[metric].family if metric in METRICS else ""
     out = Look()
     kind = METRICS[metric].kind if metric in METRICS else ""
-    if (family not in ("ghg", "energy", "water", "waste") and metric not in SHARES and kind != "intensity") or not raw or row.get("value") is None:
+    if (family not in ("ghg", "energy", "water", "waste") and metric not in SHARES and kind not in ("intensity", "denominator")) or not raw or row.get("value") is None:
         return out
     lines = page_text.split("\n")
     out.line = find_row(lines, quote, raw)
     table = row.get("method") in ("table", "table+llm") and " | " in quote
     parts = quote.split(" | ")
+    if kind == "denominator":
+        _look_at_denominator(out, row, lines, page_text, raw, doc_year)
+        return out
     if kind == "intensity":               # its label and unit are read by their own strict rule (units.ratio_unit); its column is not
         line_row = row_in_line(lines[out.line], raw) if out.line is not None else None
         out.label, out.unit = "total", ROW
