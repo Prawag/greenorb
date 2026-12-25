@@ -22,8 +22,7 @@ for r in rows:
     if r["id"] in settled and settled[r["id"]].verdict != "own":
         continue
     pats = {owner.core(r["name"]).strip(), *(owner.core(a).strip() for a in [*(r["aliases"] or []), *aliases_of(r["name"])])}
-    words = owner.distinct(r["name"])
-    pats |= {w for w in words if len(w) >= 5} if len(words) <= 2 else set()
+    pats = {p for p in pats if len(p.split()) > 1 or p.replace(" ", "") not in owner.GENERIC}        # the whole name only: "galaxy" is also a telephone
     a = owner.acronym(r["name"])
     pats |= {a.lower()} if a else set()
     ask.append((r["id"], [p for p in pats if len(p) >= 3]))
@@ -36,7 +35,7 @@ for i in range(0, len(ids), 1500):
                                JOIN esg.chunks c ON c.report_id = w.report_id WHERE lower(c.content) ~ w.p GROUP BY 1""", (ids[i:i + 1500], ps[i:i + 1500])).fetchall():
         own[x["report_id"]] += x["n"]
 none = [r for r in rows if r["id"] in {i for i, _ in ask} and not own[r["id"]]]
-print("NEVER NAMED", len(none), "of them with public figures", sum(1 for r in none if r["live"]))
+print("NEVER NAMED IN FULL", len(none), "of them with public figures", sum(1 for r in none if r["live"]))
 directory = [(c["name"], owner.core(c["name"])) for c in conn.execute("SELECT name FROM esg.companies").fetchall()]
 NAME = re.compile(r"\b((?:[A-Z][\w&'’.-]+ ){0,4}[A-Z][\w&'’-]+),? (?:Inc|Ltd|Limited|PLC|plc|AG|SE|S\.?A\.?|N\.?V\.?|Group|Corporation|Corp|Holdings|Co|Bank|Company)\b")
 for r in sorted(none, key=lambda r: r["name"].lower()):
@@ -44,5 +43,7 @@ for r in sorted(none, key=lambda r: r["name"].lower()):
     v = owner.whose(r["name"], texts, directory, aliases=[*(r["aliases"] or []), *aliases_of(r["name"])], title=r["title"])
     names = collections.Counter(m.group(0) for t in texts for m in NAME.finditer(t))
     heads = [h[:60] for h, _ in owner.running_heads(texts)][:2]
-    print(f"O {r['id']}|{r['name'][:34]}|{(r['file_name'] or '-')[:70]}|{v.verdict}|{'read' if r['id'] in settled else ''}|{len(texts)}p {sum(map(len, texts))}c|live {r['live']}|others {v.others[:3]}|{'; '.join(f'{k} {n}' for k, n in names.most_common(4))[:160]}|{heads}|{(r['title'] or '')[:50]}")
+    if not r["live"]:
+        continue
+    print(f"O {r['id']}|{r['name'][:34]}|{(r['file_name'] or '-')[:70]}|{v.verdict}|{'read' if r['id'] in settled else ''}|{len(texts)}p {sum(map(len, texts))}c|live {r['live']}|own {v.own}/{v.pages} others {v.others[:3]}|{'; '.join(f'{k} {n}' for k, n in names.most_common(4))[:160]}|{heads}|{(r['title'] or '')[:50]}")
 conn.close()
