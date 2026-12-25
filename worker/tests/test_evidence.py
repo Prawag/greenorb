@@ -567,3 +567,17 @@ def test_mistakes_found_by_reading_company_by_company():
     assert see(page, "Direct GHG emissions | 16.32 14.58 12.42", "16.32", 2019, company="Evergreen Marine").label == "part"
     page = ["10 Total gross Scope 1 GHG emissions t CO2e 18,106", "11 Total gross Scope 2 GHG emissions (Market and t CO2e 33654", "Location based) 35 Percentage of all sites assessed 100"]
     assert see(page, "Total gross Scope 2 GHG emissions (Market and | t CO2e | 33654", "33654", 2024, "ghg_scope2", company="Cohance").metric is None      # both methods
+
+
+def test_the_method_without_the_word_based():
+    from greenorb_worker.evidence import find_row, method_word
+    assert method_word("Scope 2 (location) — indirect") == "location" and method_word("Scope 2 MBM GHG Emissions") == "market"
+    assert method_word("Scope 2 Indirect GHG emissions - Market") == "market"
+    assert method_word("Scope 2 (market and location)") is None and method_word("Scope 2, emerging markets") is None
+    # Shell: the same label twice, and an 8 in both.
+    page = ["(operational control boundary) 2024 2023 2022", "Market-based", "Total global energy indirect (Scope 2) [C] 8 7 7", "UK including offshore area — — —", "Location-based",
+            "Total global energy indirect (Scope 2) [D] 8 8 8"]
+    assert find_row(page, "Total global energy indirect (Scope 2) [D] | 8 8 8", "8") == 5 and find_row(page, "Total global energy indirect (Scope 2) [C] | 8 7 7", "8") == 2
+    page = ["t CO2e 2018 2019", "Total Scope 2 (t CO2e) - Market Based 3,870 3,912", "Total Scope 2 (t CO2e) electricity purchased - Market Based 3,664 3,701"]
+    k = see(page, "Total Scope 2 (t CO2e) electricity purchased - Market Based | 3,664 3,701", "3,664", 2018, "ghg_scope2_market", company="BPER")
+    assert k.label == "part"

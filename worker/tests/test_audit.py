@@ -607,6 +607,9 @@ def test_two_series_on_one_page():
     assert not two_series_on_a_page([*rows, again], found)
     found = {group[1]["id"]: ("rivals", ""), emirates[0]["id"]: ("rivals", "")}                 # one year may be a slip
     assert not two_series_on_a_page(rows, found)
+    s2 = lambda quote, year, value: fig("ghg_scope2", year, value, report_id=1, page=23, quote=quote)  # noqa: E731
+    rows = [s2("Scope 2 | 27,941 28,915", 2021, 27_941), s2("Scope 2 | 27,941 28,915", 2022, 28_915), s2("Scope 2 | 23,318 22,958", 2021, 23_318), s2("Scope 2 | 23,318 22,958", 2022, 22_958)]
+    assert set(two_series_on_a_page(rows, {})) == {x["id"] for x in rows}                       # the group's or the Emirates', by the grid or by the contracts
 
 
 def test_water_that_cannot_be_the_companys():
