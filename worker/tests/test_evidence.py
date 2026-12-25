@@ -698,3 +698,37 @@ def test_the_method_in_the_unit_cell():
     assert see(page, "Energy indirect (Scope 2) GHG emissions: | Location-Based (MT CO2e) | 75,108 83,823", "75,108", 2024, "ghg_scope2", company="BBW").metric == "ghg_scope2_location"
     page = ["footprint (Scope 1 and tCO2 (Location based) 5,253.81", "Scope 2) Total Scope 2 emissions tCO2e (Market based) 5,216.16"]                                      # Adani Power
     assert see(page, "Scope 2) Total Scope 2 emissions | tCO2e (Market based) | 5,216.16", "5,216.16", 2024, "ghg_scope2_location", company="Adani Power").metric == "ghg_scope2_market"
+
+
+def test_a_total_whose_label_begins_above():
+    page = ["Category 2022 2023 2024", "GHG Emissions - Scope 1 12,922 9,987 8,888", "GHG Emissions - Scope 2 (TCO2e)", "Market-Based Method 57,738 40,422 39,566", "GHG Emissions - Total Scope 1 and",
+            "70,660 50,409 48,454 Scope 2 (Market-Based) Category 12 - End of Life of Sold", "Products GHG Emissions - Total Scope 1 and", "71,464 60,360 52,735 Scope 2 (Location-Based)"]          # FIS
+    k = see(page, "Scope 2 (Market-Based) | 70,660 50,409 48,454", "50,409", 2023, "ghg_scope2_market", company="FIS")
+    assert k.label == "part" and "Scope 1 and" in k.why["label"]
+    assert see(page, "GHG Emissions - Scope 1 | 12,922 9,987 8,888", "9,987", 2023, company="FIS").label == "total"
+
+
+def test_the_reductions_of_a_year_are_not_its_emissions():
+    page = ["payback period of 8.2 years. The total greenhouse gas (GHG) emission reductions", "resulting from these actions reached 88,647 tons CO2e, including 23,828 tons CO2e from Scope 1 and 64,818", "tons CO2e from Scope 2. The total"]
+    k = see(page, " ".join(page), "64,818", 2024, "ghg_scope2", method="llm", doc=2024, company="Asia Cement")
+    assert k.label == "part" and "avoided" in k.why["label"]
+
+
+def test_the_scope_in_front_of_the_number_when_the_next_one_follows():
+    page = ["2022", "GHG emissions (Scope 1) 28,383.13 tonnes CO2 equivalents GHG emissions (Scope 2) 240,987.49 tonnes CO2 equivalents"]                              # China Jinmao
+    assert see(page, page[1], "28,383.13", 2022, method="llm", doc=2022).label != "part"
+    assert see(page, page[1], "240,987.49", 2022, "ghg_scope2", method="llm", doc=2022).label != "part"
+
+
+def test_the_goal_beside_the_years():
+    """AB InBev: 100% is the goal of 2025, 31.2% what was reached; the marks for assurance hid the other cells."""
+    page = ["Metric 2025 Goal 2020 2019 2018 2017", "% Renewable Electricity: Operational** 100% 31.2%Ⓐ 20.0%Ⓐ 16%Ⓐ --"]
+    row = dict(id=1, metric="energy_renewable_pct", fiscal_year=2020, value=100.0, raw_value="100%", raw_unit=None, quote="% Renewable Electricity: Operational** | 100%", method="table", period_label="FY2020 (inferred)", report_id=1, page=1)
+    k = look(row, "\n".join(page), company="AB InBev", doc_year=2020)
+    assert not k.firm and k.year not in ("nearby", "report", "cover")
+
+
+def test_a_page_of_another_year():
+    page = ["Financials 2024 Natural gas 491,937", "a", "b", "c", "d", "e", "f", "Share of renewable sources in total energy consumption, % 6 Energy intensity"]                          # Fortum, kept under 2018
+    row = dict(id=1, metric="energy_renewable_pct", fiscal_year=2018, value=6.0, raw_value="6", raw_unit="%", quote="Share of renewable sources in total energy consumption, % | 6", method="table", period_label="FY2018 (inferred)", report_id=1, page=1)
+    assert look(row, "\n".join(page), company="Fortum", doc_year=2018).year == "claimed"
