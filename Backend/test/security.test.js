@@ -228,6 +228,22 @@ describe.skipIf(!url)('attacks on a running API (Postgres)', () => {
     await db.close();
   });
 
+  it('gives lists and the map the size of a figure, and the exact number only beside its source', async () => {
+    const app = start();
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector, country, lat, lng) VALUES ('sec-exact', 'Sec Exact', 'Security testing', 'India', 19, 73) RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+    for (const [year, v] of [[2023, 1111111], [2024, 1234567.8]]) {
+      await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+        VALUES ($1, $2, 'ghg_scope1', $3, $4, 'tCO2e', 'table', 0.9, true, true, 3, 'Scope 1')`, [c.id, r.id, year, v]);
+    }
+    const row = async (path, headers = {}) => { const b = (await request(app).get(path).set(headers)).body; return (b.data || b.points).find((x) => x.slug === 'sec-exact'); };
+    expect(await row('/api/companies?q=Sec%20Exact')).toMatchObject({ scope1: 1230000, scope1_trend: [[2023, 1110000], [2024, 1230000]] });
+    expect((await row('/api/globe')).scope1).toBe(1230000);
+    expect((await row('/api/companies?q=Sec%20Exact', auth)).scope1).toBe(1234567.8);
+    expect((await row('/api/globe', auth)).scope1).toBe(1234567.8);
+    expect((await request(app).get('/api/companies/sec-exact')).body.metrics[0].points.map((p) => p.value)).toContain(1234567.8);
+  });
+
   it('stops one caller who invents a new visitor address for every request', async () => {
     const app = start({ RATE_LIMIT_PER_MIN: '4' });
     const codes = [];

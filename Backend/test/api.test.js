@@ -400,7 +400,7 @@ describe.skipIf(!url)('API (Postgres)', () => {
     await db.query(`SELECT esg.recompute_primary($1)`, [c.id]);
     const list = await request(app).get('/api/companies?q=atul');
     expect(list.body.total).toBe(1);
-    expect(list.body.data[0].scope1).toBe(856434);
+    expect(list.body.data[0].scope1).toBe(856000);      // a list gives its size; the exact figure is on the company's page
     expect(list.body.data[0].disclosure_score).toBe(20 + 20 + 10);
     const detail = await request(app).get(`/api/companies/${companySlug}`);
     const s1 = detail.body.metrics.find((m) => m.key === 'ghg_scope1');
@@ -768,7 +768,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
                     SELECT $1, id, 'intensity_ghg_revenue', 2025, 19.06, 'tCO2e/INR crore', 'table', 0.87, true, true, 3, 'q' FROM esg.reports WHERE company_id = $1`, [b3.id]);
     const dir = (await request(app).get('/api/companies?q=Bench&sort=scope1&order=asc&limit=50')).body.data;
     expect(dir.filter((x) => x.scope1 != null).map((x) => [x.slug, x.scope1_percentile, x.scope1_peers])).toEqual([['bench-0', 20, 5], ['bench-1', 40, 5], ['bench-2', 60, 5], ['bench-3', 80, 5], ['bench-4', 100, 5]]);
-    expect(dir.find((x) => x.slug === 'bench-3').intensity_ghg).toBe(19.06);
+    expect(dir.find((x) => x.slug === 'bench-3').intensity_ghg).toBe(19.1);
     expect((await request(app).get('/api/companies?q=Bench&sort=intensity')).body.data[0].slug).toBe('bench-3');
     const fy = await request(app).get('/api/benchmarks?sector=cement%20and%20lime&metric=ghg_scope1&fy=2025');
     expect(fy.body).toMatchObject({ n: 4, insufficient: true });

@@ -94,3 +94,16 @@ export function nameKey(name) {
     .replace(/-(ltd|limited|inc|incorporated|corp|corporation|plc|llc|ag|sa|nv|co|company|group|holdings?)$/g, '')
     .replace(/-(ltd|limited|inc|corp|plc)$/g, '');
 }
+
+/**
+ * A figure to three significant digits. Lists and the map carry hundreds of companies in one answer; what they need is
+ * the size of a figure. The exact number is on the company's page, beside the page of the report it was read from.
+ */
+export const rough = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? v : Number(Number(v).toPrecision(3)));
+const ROUGH = ['scope1', 'scope2', 'scope3', 'intensity_ghg'];
+export function roughRow(row) {
+  const out = { ...row };
+  for (const k of ROUGH) if (k in out) out[k] = rough(out[k]);
+  if (Array.isArray(out.scope1_trend)) out.scope1_trend = out.scope1_trend.map(([year, v]) => [year, rough(v)]);
+  return out;
+}

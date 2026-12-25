@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { HttpError, isAdmin, notFound, pageQuery, parse, requireAdmin, slugify } from '../http.js';
+import { HttpError, isAdmin, notFound, pageQuery, parse, requireAdmin, roughRow, slugify } from '../http.js';
 import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
@@ -95,8 +95,9 @@ export function companiesRouter({ db, config }) {
       ],
     );
     const total = rows[0]?.total ?? 0;
+    const reviewer = isAdmin(req, config);
     res.json({
-      data: rows.map(({ total: _t, ...row }) => row),
+      data: rows.map(({ total: _t, ...row }) => (reviewer ? row : roughRow(row))),
       page: q.page,
       limit: q.limit,
       total,
@@ -391,7 +392,7 @@ export function benchmarksRouter({ db }) {
   return r;
 }
 
-export function globeRouter({ db }) {
+export function globeRouter({ db, config }) {
   const r = Router();
   const query = z.object({
     sector: z.string().trim().max(120).optional(),
@@ -448,7 +449,8 @@ export function globeRouter({ db }) {
       load(q),
       db.query(`SELECT DISTINCT fiscal_year FROM esg.public_metrics WHERE metric LIKE 'ghg_%' ORDER BY fiscal_year DESC LIMIT 12`),
     ]);
-    res.json({ ...data, fiscal_year: q.fy ?? null, years: years.map((y) => y.fiscal_year) });
+    const points = isAdmin(req, config) ? data.points : data.points.map(roughRow);
+    res.json({ ...data, points, fiscal_year: q.fy ?? null, years: years.map((y) => y.fiscal_year) });
   });
 
   // Totals by country or state for one measure: count, sum (for emissions), median (five or more companies).
