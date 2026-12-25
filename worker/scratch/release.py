@@ -198,7 +198,7 @@ for (m, c, rid, pg, q), v in sorted(special.items()):
 review = []
 for (rid, pg, m, q), xs in sorted(groups_kept.items(), key=lambda kv: str(kv[0])):
     how = max((x[3] for x in xs), key=len)
-    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}|{' '.join(format(x[5], '.6g') for x in sorted(xs, key=lambda x: x[1])[:4])} u:{UNITS.get(xs[0][0], '-')} r:{str(xs[0][2])[:16]}")
+    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}|{' '.join(format(x[5], '.6g') for x in sorted(xs, key=lambda x: x[1]))} u:{UNITS.get(xs[0][0], '-')} r:{str(xs[0][2])[:16]}")
     if not how:
         review.append(xs[0][0])
 print("REVIEW groups", len(groups_kept), "not confirmed otherwise", len(review))

@@ -44,6 +44,7 @@ The checks, all on public figures only (company_checks runs them in this order):
 from __future__ import annotations
 
 import csv
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -110,6 +111,8 @@ class Point:
     value: float
     verified: bool = False
     rank: tuple = ()          # higher sorts first when choosing a year's best figure
+    row: tuple | None = None  # (report, page, quote): the figures of one row share a unit
+    proven: bool = False      # its page proves label, unit and year
 
 
 def _fold(ratio: float) -> str:
@@ -154,7 +157,34 @@ def series_holds(points: list[Point], mode: str = "both", factor: float = FACTOR
         if p.verified or (mode == "high" and ratio < 1):
             continue
         out[p.id] = f"{_fold(ratio)} this company's other years (around {level:,.0f}); probably read in the wrong unit or scale."
+    rows: dict[tuple, list[Point]] = {}
+    for p in pts:
+        if p.row is not None:
+            rows.setdefault(p.row, []).append(p)
+    for ps in rows.values():
+        far, close = [p for p in ps if p.id in out], [p for p in ps if p.id not in out]
+        if far and any(level / 3 < p.value < 3 * level for p in close):
+            for p in far:
+                if p.proven:
+                    del out[p.id]          # one row has one unit: "101 114 64 45 49 5,344" is what the company did
+        elif close and len(far) >= len(close):
+            for p in close:
+                if not p.verified:
+                    out[p.id] = f"Its row is {_fold(median(q.value for q in ps) / level)} this company's other years (around {level:,.0f}); probably read in the wrong unit or scale."
     return out
+
+
+def fewer_categories(points: list[Point], factor: float) -> dict[int, str]:
+    """Scope 3 is counted category by category, and more of them every year: "8,443 t" is the business travel of a company
+    whose next reports count 6.1 million. The small figure is then not its Scope 3. Both must be proven by their page, or
+    one of them may have lost its scale (series_holds)."""
+    pts = [p for p in points if p.value and p.value > 0]
+    full = [p for p in pts if p.proven and any(p.value >= factor * q.value and p.year > q.year for q in pts)]
+    if not full:
+        return {}
+    level = median(p.value for p in full)
+    return {q.id: f"The company's later reports count about {level / q.value:,.0f} times as much: this covers only a few of the categories of Scope 3."
+            for q in pts if not q.verified and q.value * factor <= level and any(p.year > q.year for p in full)}
 
 
 def total_holds(totals: list[Point], scope1: dict[int, float], scope2: dict[int, list[float]]) -> dict[int, str]:
@@ -235,6 +265,30 @@ def far_from_the_other_method(rows: list[dict]) -> dict[int, str]:
         said = [o["value"] for o in rows if o["metric"] in ("ghg_scope2_location", "ghg_scope2_market") and o["fiscal_year"] == r["fiscal_year"] and o["value"]]
         if said and (min(said) >= 1_000 and r["value"] < min(said) / 100 or r["value"] > 100 * max(said) and r["value"] >= 100_000 and len(said) > 1):
             out[r["id"]] = f"The company's Scope 2 by {'either' if len(said) > 1 else 'the stated'} method is {said[0]:,.0f} t for this year: a scale was lost, or this is a part."
+    return out
+
+
+def above_the_location_based(rows: list[dict]) -> dict[int, str]:
+    """A Scope 2 whose method is not said can be the market-based one, and that is at most about three times the location-based
+    one. "0.044 million tonnes" in three reports and "436.72 (Location-based)" in a fourth, all for one year, contradict each
+    other. What more reports say is kept; when it is one against one, neither."""
+    out: dict[int, str] = {}
+    for year in {r["fiscal_year"] for r in rows}:
+        of = lambda name: [r for r in rows if r["metric"] == name and r["fiscal_year"] == year and r["value"] and r["value"] > 0]  # noqa: E731,B023
+        unnamed, by_grid = of("ghg_scope2"), of("ghg_scope2_location")
+        if not unnamed or not by_grid:
+            continue
+        low = max(r["value"] for r in by_grid)
+        high = [r for r in unnamed if r["value"] >= 4 * low and r["value"] >= 1_000]
+        if not high:
+            continue
+        reports = lambda rs: len({r.get("report_id") for r in rs})  # noqa: E731
+        wrong = [] if reports(high) < reports(by_grid) else [*by_grid, *(r for r in of("ghg_scope2_market") if r["value"] <= 1.05 * low and r.get("report_id") in {o.get("report_id") for o in by_grid})]
+        if reports(high) <= reports(by_grid):
+            wrong += high
+        for r in wrong:
+            if not r.get("verified"):
+                out[r["id"]] = f"The company's reports give {low:,.0f} (location-based) and {max(o['value'] for o in high):,.0f} for {year}: Scope 2 cannot be both."
     return out
 
 
@@ -507,13 +561,13 @@ def scale_hold(row: dict) -> str | None:
 
 
 @lru_cache(maxsize=1)
-def _read_ones() -> dict[tuple[int, str], list[tuple[int, int, str, str]]]:
-    """data/figure_reviews.csv: {(report, file): [(first page, last page, measure or *, what the figure is)]}."""
-    out: dict[tuple[int, str], list[tuple[int, int, str, str]]] = {}
+def _read_ones() -> dict[tuple[int, str], list[tuple[int, int, str, str, int]]]:
+    """data/figure_reviews.csv: {(report, file): [(first page, last page, measure or *, what the figure is, year or 0 for every year)]}."""
+    out: dict[tuple[int, str], list[tuple[int, int, str, str, int]]] = {}
     with (Path(__file__).resolve().parent / "data" / "figure_reviews.csv").open(encoding="utf-8") as fh:
         for r in csv.DictReader(line for line in fh if line.strip() and not line.startswith("#")):
             first, _, last = r["page"].strip().partition("-")
-            out.setdefault((int(r["report"]), r["file"].strip().lower()), []).append((int(first), int(last or first), r["metric"].strip(), r["what_it_is"].strip()))
+            out.setdefault((int(r["report"]), r["file"].strip().lower()), []).append((int(first), int(last or first), r["metric"].strip(), r["what_it_is"].strip(), int((r.get("year") or "0").strip() or 0)))
     return out
 
 
@@ -521,7 +575,7 @@ def read_as_part(row: dict) -> str | None:
     """Why a figure that somebody has read on its page is not the whole company's."""
     here = _read_ones().get((int(row.get("report_id") or 0), str(row.get("file_name") or "").strip().lower()), ())
     page = int(row.get("page") or 0)
-    what = next((w for first, last, metric, w in here if first <= page <= last and metric in ("*", row["metric"])), None)
+    what = next((w for first, last, metric, w, year in here if first <= page <= last and metric in ("*", row["metric"]) and year in (0, row.get("fiscal_year"))), None)
     return f"Read on its page: {what}." if what else None
 
 
@@ -662,6 +716,14 @@ def _kind(metric: str) -> str:
     return "scope2" if metric.startswith("ghg_scope2") else metric
 
 
+def _as_printed(r: dict, o: dict) -> bool:
+    """The same number in print, to the digits of the shorter one: "0.044" million and 43,672. Not 1,534 and 1,537: two
+    years of one company are often that close, so only the same number says that the year is the same too."""
+    digits = lambda x: len(re.sub(r"\D", "", str(x.get("raw_value") or "")).lstrip("0")) or 9  # noqa: E731
+    a, b, n = abs(r["value"]), abs(o["value"]), max(2, min(digits(r), digits(o)))
+    return a == b or bool(a and b) and abs(a - b) <= 1.01 * 10 ** (math.floor(math.log10(max(a, b))) - n + 1)
+
+
 def newest_year(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
     """{report id: the latest year its own tables have a column for}. A "2024 Global Impact Report" can end in 2023; then
     a figure without a year of its own is 2023's, whatever the cover says."""
@@ -706,12 +768,17 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
         for r in rows:
             if twin[r["id"]]:
                 # Where the page names two scales, another report with the same slip does not say which one is right.
-                out[r["id"]] |= {"label", "year"} if (k := looks.get(r["id"])) and k.unit == "conflict" else {"label", "unit", "year"}
+                k = looks.get(r["id"])
+                out[r["id"]].add("label")
+                if not (k and k.unit == "conflict" and "two ways" not in k.why.get("unit", "")):
+                    out[r["id"]].add("unit")
+                if any(_as_printed(r, o) for o in twins[r["id"]]):
+                    out[r["id"]].add("year")
                 # Next year's report repeats the segment's row as well: "Sugar | Scope 2 | 142". Only one that says so is the group's.
                 if any(o.get("method") == "xbrl" or _WHOLE.search((o.get("quote") or "").split(" | ")[0]) for o in twins[r["id"]]):
                     out[r["id"]].add("whole")
             elif any(twin[o["id"]] for o in in_row[(*place(r), r["metric"], r.get("quote"))] if o is not r):
-                out[r["id"]] |= {"label"} if (k := looks.get(r["id"])) and k.unit == "conflict" else {"label", "unit"}
+                out[r["id"]] |= {"label"} if (k := looks.get(r["id"])) and k.unit == "conflict" and "two ways" not in k.why.get("unit", "") else {"label", "unit"}
         # A year that is only seen above the row is settled when another year's report gives the same number for it, or
         # when others confirm two figures of the row: then its columns were read in the right places.
         for r in rows:
@@ -885,8 +952,14 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
         here = {(r["report_id"], r.get("page")) for r in best}
         beside = metric not in ("ghg_scope2", "ghg_scope12_total") and METRICS[metric].kind == "absolute" and any(
             r["value"] >= 3 * best[-1]["value"] and r.get("page") and (r["report_id"], r["page"]) in here for c in ranked[1:] for r in c)
-        if not beside and score(best) > score(next_) or (not same_report and len(clusters) == 2 and values[-1] / values[0] <= 3):
-            if score(best) == score(next_):
+        # Scope 3 grows as categories are added: the latest report's figure is the fuller one when it is the largest.
+        last = max(r.get("report_year") or 0 for r in rs)
+        fuller = metric == "ghg_scope3" and values[-1] > 3 * values[0] and last > 0 and all((r.get("report_year") or 0) == last for r in high) and not any(
+            (r.get("report_year") or 0) == last for c in clusters[:-1] for r in c)
+        if fuller:
+            best = high
+        if fuller or not beside and score(best) > score(next_) or (not same_report and len(clusters) == 2 and values[-1] / values[0] <= 3):
+            if not fuller and score(best) == score(next_):
                 newest = max((r.get("report_year") or 0, r["report_id"]) for r in rs)
                 best = next(c for c in clusters if any((r.get("report_year") or 0, r["report_id"]) == newest for r in c))
             since = max(r.get("report_year") or 0 for r in best)
@@ -1057,7 +1130,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             hold(r["id"], "floor", f"{r['value']:,.2f} crore rupees is less than any company that files a BRSR sells: another amount was read.")
 
     def points(metric: str) -> list[Point]:
-        return [Point(r["id"], r["fiscal_year"], r["value"], bool(r.get("verified")), tuple(r.get("rank") or ()))
+        return [Point(r["id"], r["fiscal_year"], r["value"], bool(r.get("verified")), tuple(r.get("rank") or ()),
+                      (r.get("report_id"), r.get("page"), r["quote"]) if r.get("quote") and r.get("page") else None, bool(looks and (k := looks.get(r["id"])) and k.proven and k.firm))
                 for r in rows if r["metric"] == metric and r["id"] not in found]
 
     def best(metric: str) -> dict[int, dict]:
@@ -1085,9 +1159,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             hold(pid, "year", why)
         for pid, why in all_three_scopes([r for r in rows if r["id"] in found or not r.get("verified")]).items():
             hold(pid, "label", why)
-        for check in (far_from_the_other_method, beside_a_larger_total, less_than_its_total):
+        for check, rule in ((far_from_the_other_method, "scale"), (beside_a_larger_total, "label"), (less_than_its_total, "label")):
             for pid, why in check(live()).items():
-                hold(pid, "scale" if check is far_from_the_other_method else "label", why)
+                hold(pid, rule, why)
         for pid, why in restated_since(rows, found).items():
             hold(pid, "total_vs_parts", why)
         for metric in OFFICE_CEILING:
@@ -1096,6 +1170,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         for metric in SAME_NUMBER:
             for pid, why in unscaled_beside_stated([r for r in live() if r["metric"] == metric]).items():
                 hold(pid, "scale", why)
+        for pid, why in fewer_categories(points("ghg_scope3"), SCOPE3_FACTOR).items():
+            hold(pid, "series", why)
         for metric, mode in {**SERIES_METRICS, "ghg_scope3": "both"}.items():
             # A figure already ruled out must not set the level the other years are judged against.
             for pid, why in series_holds(points(metric), mode, SCOPE3_FACTOR if metric == "ghg_scope3" else FACTOR).items():
@@ -1161,6 +1237,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(e["id"], "energy", f"Scope 2 for {year} would be {rate:,.1f} t per MWh of this, more than any grid: one of the two is wrong.")
                 for s in failing:
                     hold(s["id"], "energy", f"{rate:,.1f} t per MWh of the energy reported for {year}, more than any grid: one of the two is wrong.")
+        for pid, why in above_the_location_based(live()).items():
+            hold(pid, "rivals", why)
         # Hardly any emissions for a lot of energy: "330 t" of Scope 2 beside 2.4 million MWh lost its "thousand".
         for e in energy_rows:
             year = e["fiscal_year"]

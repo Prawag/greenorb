@@ -1,7 +1,7 @@
 # Figures somebody has read on their page and found not to be the whole company's, where no rule could tell.
 # report and file as in report_owners.csv (both must match); page: one, or a range such as 117-124; metric: one measure, or *
-# for every measure on the page.
-report,file,page,metric,what_it_is
+# for every measure on the page; year: only that column of the row (left out: every year).
+report,file,page,metric,what_it_is,year
 81,"2025_q-1,2_sustainability_report_2023.pdf",40,ghg_scope2_market,its operations in the EU only
 81,"2025_q-1,2_sustainability_report_2023.pdf",41,*,its operations in the EU only
 230,acciona_sustainability_report_2021.pdf,115-126,*,one of its divisions
@@ -30,3 +30,5 @@ report,file,page,metric,what_it_is
 3068,firstrand_sustainability_report_2021.pdf,110,*,its South African operations only
 3270,generali_group_sustainability_report_2022.pdf,28,energy_renewable_pct,the target and not what was reached
 848,assa_abloy_sustainability_report_2023.pdf,48,ghg_scope1,the gases of its industrial processes only
+211,abu_dhabi_commercial_bank_sustainability_report_2020.pdf,38,ghg_scope2,nine of its branches only,2019
+1848,china_longyuan_power_sustainability_report_2022.pdf,52,ghg_scope2,its two coal-fired power companies only
