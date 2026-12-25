@@ -379,6 +379,12 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     cells = join_percent(cells)
     if at >= len(cells):
         return Place("none")
+    if len(cells) == 2:
+        # "Parameter | Unit | FY 2024-25 | Current year ... | FY 2023-24 | Previous year | 24,14,265 28,13,723"
+        ones = [(u, next(iter(ys))) for u in range(max(0, i - 12), i) if len(ys := set(years_in(lines[u]))) == 1 and len(lines[u].split()) <= 6]
+        if len(ones) == 2 and abs(ones[0][1] - ones[1][1]) == 1 and not any(len(set(years_in(lines[u]))) > 1 for u in range(ones[0][0], i)):
+            y = ones[at][1]
+            return Place("agrees" if y == year else "exact", y, ones[at][0])
     if len(cells) <= 2:
         # "KPI | Unit | 2023 | Restatement": a heading with one year over rows of one or two figures.
         for u in range(i - 1, max(-1, i - 16), -1):
@@ -450,7 +456,7 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
 
 def _targets_from(lines: list[str], u: int, heading: list[int | None]) -> int | None:
     """Where the targets begin: "2018 2019 2020 2021 2022 2023 | 2023 2024" under a line that says "Targets Targets"."""
-    if not any(re.search(r"\btargets?\b", x, re.I) for x in lines[max(0, u - 2): u + 1]):
+    if not any(re.search(r"\btargets?\W*$", x, re.I) for x in lines[max(0, u - 2): u + 1]):
         return None
     return next((j for j in range(2, len(heading)) if heading[j] is not None and heading[j] in heading[:j]), None)
 

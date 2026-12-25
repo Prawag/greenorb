@@ -204,6 +204,10 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
     # Read again without the language model (its free allowance spent, say), a report keeps what the model found before.
     methods = ["table", "prose", "table+llm"] + ([] if (result.get("stats") or {}).get("llm_status") in ("unavailable", "not_configured") else ["llm"])
     with conn.transaction():
+        # What a second, blind reader said of a figure stays with it when the same figure is read again from the same page.
+        second = {} if not has_column(conn, "metrics", "second_read") else {
+            (r["metric"], r["page"], r["raw_value"]): r["second_read"] for r in conn.execute(
+                "SELECT metric, page, raw_value, second_read FROM esg.metrics WHERE report_id = %s AND second_read IS NOT NULL", (report_id,)).fetchall()}
         conn.execute("DELETE FROM esg.metrics WHERE report_id = %s AND method = ANY(%s) AND status <> 'verified'", (report_id, methods))
         reviewed = {
             (r["code"], r["metric"], r["fiscal_year"])
@@ -235,6 +239,8 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
                 (company_id, report_id, c.metric, c.fiscal_year, c.period_label, c.value, c.unit, c.raw_value, c.raw_unit,
                  c.boundary, c.page or None, c.quote, c.method, c.confidence, c.grounded, c.status, " ".join(c.notes) or None),
             ).fetchone()
+            if (said := second.get((c.metric, c.page or None, c.raw_value))) is not None:
+                conn.execute("UPDATE esg.metrics SET second_read = %s WHERE id = %s", (Jsonb(said), row["id"]))
             if c.status != "rejected" and c.value is not None:
                 metric_ids.setdefault((c.metric, c.fiscal_year), row["id"])
             elif c.value is None:
@@ -670,7 +676,8 @@ def report_with_sha(conn: psycopg.Connection, sha256: str) -> dict | None:
         "SELECT r.id, r.company_id, r.status, c.name AS company, "
         "(SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count, "
         "(coalesce(r.stats->>'llm_status', '') IN ('unavailable', 'not_configured') "
-        " OR coalesce(r.stats::text, '') ~* 'LLM unavailable|No LLM configured') AS llm_missed "
+        " OR coalesce(r.stats::text, '') ~* 'LLM unavailable|No LLM configured') AS llm_missed, "
+        "coalesce((r.stats->>'reader')::int, 1) AS reader "
         "FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id "
         "WHERE r.file_sha256 = %s ORDER BY r.id LIMIT 1", (sha256,)).fetchone()
 

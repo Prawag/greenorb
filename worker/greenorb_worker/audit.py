@@ -54,7 +54,7 @@ from statistics import median
 
 from . import second
 from .evidence import Look
-from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric, not_a_figure, reads_as_sentence
+from .metrics import METRICS, _BRSR_WASTE_TOTAL, _OTHER_BASIS, match_intensity, match_metric, not_a_figure, reads_as_sentence
 from .numbers import parse_number
 from .share import KEYS as SHARES
 from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
@@ -143,7 +143,7 @@ def series_holds(points: list[Point], mode: str = "both", factor: float = FACTOR
     lone_pair = len(years) == 2
     if tie or top < 2:
         hi, lo = max(p.value for p in pts), min(p.value for p in pts)
-        if mode == "high" or (lone_pair and (hi / lo < PAIR_FACTOR or hi < PAIR_FLOOR)):
+        if mode == "high" or (lone_pair and (hi / lo < PAIR_FACTOR or hi < min(PAIR_FLOOR, 10 * floor))):
             return {}
         return {p.id: "This company's years disagree with each other by a scale and neither reading is the more common; "
                       "held until the report is checked." for p in pts if not p.verified}
@@ -434,7 +434,7 @@ def year_fix(row: dict, look: "Look | None") -> int | None:
     has figures and says another year over this one: "FY 2023-24 | FY 2022-23" read as "current" and "previous" year of
     the wrong report, or a base-year column taken for the year after it."""
     if look is None or look.year != "conflict" or not look.counted or not look.fiscal_year or row.get("verified") or look.label == "part" \
-            or row.get("method") not in ("table", "table+llm") or abs(look.fiscal_year - int(row["fiscal_year"])) > 12:
+            or (row.get("method") not in ("table", "table+llm") and METRICS[row["metric"]].kind != "denominator") or abs(look.fiscal_year - int(row["fiscal_year"])) > 12:
         return None
     return look.fiscal_year
 
@@ -484,20 +484,25 @@ def scale_hold(row: dict) -> str | None:
 
 
 @lru_cache(maxsize=1)
-def _read_ones() -> dict[tuple[int, str, int], dict[str, str]]:
-    """data/figure_reviews.csv: {(report, file, page): {measure or *: what the figure is}}."""
-    out: dict[tuple[int, str, int], dict[str, str]] = {}
+def _read_ones() -> dict[tuple[int, str], list[tuple[int, int, str, str]]]:
+    """data/figure_reviews.csv: {(report, file): [(first page, last page, measure or *, what the figure is)]}."""
+    out: dict[tuple[int, str], list[tuple[int, int, str, str]]] = {}
     with (Path(__file__).resolve().parent / "data" / "figure_reviews.csv").open(encoding="utf-8") as fh:
         for r in csv.DictReader(line for line in fh if line.strip() and not line.startswith("#")):
-            out.setdefault((int(r["report"]), r["file"].strip().lower(), int(r["page"])), {})[r["metric"].strip()] = r["what_it_is"].strip()
+            first, _, last = r["page"].strip().partition("-")
+            out.setdefault((int(r["report"]), r["file"].strip().lower()), []).append((int(first), int(last or first), r["metric"].strip(), r["what_it_is"].strip()))
     return out
 
 
 def read_as_part(row: dict) -> str | None:
     """Why a figure that somebody has read on its page is not the whole company's."""
-    found = _read_ones().get((int(row.get("report_id") or 0), str(row.get("file_name") or "").strip().lower(), int(row.get("page") or 0)))
-    what = found and (found.get(row["metric"]) or found.get("*"))
+    here = _read_ones().get((int(row.get("report_id") or 0), str(row.get("file_name") or "").strip().lower()), ())
+    page = int(row.get("page") or 0)
+    what = next((w for first, last, metric, w in here if first <= page <= last and metric in ("*", row["metric"])), None)
     return f"Read on its page: {what}." if what else None
+
+
+_TWO_ROWS = re.compile(r"^\W*total\s+(?:volume\s+of\s+water|energy\s+consum\w+|waste\s+generat\w+)\b.*\bintensity\b", re.I)
 
 
 def label_hold(row: dict) -> str | None:
@@ -506,6 +511,11 @@ def label_hold(row: dict) -> str | None:
     metric, quote = row["metric"], row.get("quote") or ""
     if row.get("method") not in ("table", "table+llm") or " | " not in quote or metric not in METRICS:
         return None
+    if METRICS[metric].kind == "intensity":
+        label = " ".join(quote.split(" | ")[0].split())
+        if _TWO_ROWS.search(label):
+            return f"Two rows run together (\"{label[:70]}\"): the figure may be the amount, not what it is per rupee."
+        return f"Another intensity: \"{label[:70]}\"." if _OTHER_BASIS.search(label) and match_intensity(label) is None else None
     if METRICS[metric].kind != "absolute" or _family(metric) not in ("ghg", "energy", "water", "waste"):
         return None
     label = quote.split(" | ")[0].strip()
@@ -887,7 +897,7 @@ def lost_shares(rows: list[dict]) -> dict[int, str]:
 
 # Per crore rupees of turnover. An asset manager uses 0.2 MWh and emits 0.05 t; a power station uses thousands. Outside
 # these the unit printed beside the figure is wrong ("0.000126859 GJ per million rupees") or a scale was lost.
-INTENSITY_RANGE = {"intensity_energy_revenue": (0.1, 1e5), "intensity_ghg_revenue": (0.01, 1e4), "intensity_water_revenue": (0.1, 2e6), "intensity_waste_revenue": (1e-4, 1e5)}
+INTENSITY_RANGE = {"intensity_energy_revenue": (0.1, 1e5), "intensity_ghg_revenue": (0.01, 1e4), "intensity_water_revenue": (0.1, 5e4), "intensity_waste_revenue": (1e-4, 1e5)}
 RUPEES_PER_HEAD = 1e5     # a company whose turnover is less than a lakh rupees per employee has lost the scale of one of the two
 REVENUE_MIN = 10.0        # INR crore: nothing that files a BRSR sells less; a sum spent on a project does look like this
 _INTENSITY_OF = {"intensity_ghg_revenue": ("ghg_scope12_total",), "intensity_energy_revenue": ("energy_total",),

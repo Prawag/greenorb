@@ -230,7 +230,7 @@ def _match(label: str, page_context: str = "") -> str | None:
 # ── Intensities the report prints itself (BRSR Core: "... per rupee of turnover") ─────────────────
 _PER_REVENUE = re.compile(r"(?:per|/)\s*(?:₹|rs\.?|inr|rupees?)?\s*(?:\w+\s+){0,2}?(?:of\s+)?(?:turnover|revenue)|per\s+rupee|/\s*(?:₹|rs\.?|inr)|intensity", re.I)
 # Other bases are different metrics and are not read as revenue intensity.
-_OTHER_BASIS = re.compile(r"purchasing\s+power|\bppp\b|physical\s+output|per\s+(?:employee|fte|tonne|ton|unit|mt|kg|sq)|/\s*(?:employee|fte|tonne|mt|unit)|optional|scope\s*3|1\s*\+\s*2\s*\+\s*3|1\s*,\s*2\s*(?:,|and|&)\s*3|adjust(?:ed|ment)", re.I)
+_OTHER_BASIS = re.compile(r"purchasing\s+power|\bppp\b|physical\s+output|per\s+(?:employee|fte|tonne|ton|unit|mt|kg|sq)|/\s*(?:employee|fte|tonne|mt|unit)|optional|scope\s*3|1\s*\+\s*2\s*\+\s*3|1\s*,\s*2\s*(?:,|and|&)\s*3|\badjus\w*", re.I)
 _INTENSITY_OF = [
     ("intensity_ghg_revenue", re.compile(r"scope\s*[-–]?\s*1.{0,30}scope\s*[-–]?\s*2|scope\s*1\s*(?:and|&|\+)\s*2|\bghg\b|emissions?\s+intensity|emission\s+intensity", re.I)),
     ("intensity_energy_revenue", re.compile(r"\benergy\b", re.I)),

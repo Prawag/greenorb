@@ -58,6 +58,11 @@ def _read_pages(doc, locale: str, year: int | None) -> list:
     return out
 
 
+# Raise when the table reader learns something that changes many readings: `bulk --retry-old` then reads the files again
+# that an earlier one read. 2: years by columns, totals by block, units in headings (December 2026).
+READER_VERSION = 2
+
+
 def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, str | None, str, str]:
     """The deterministic pass: every table reading, plus the report year it implies.
 
@@ -215,6 +220,7 @@ def analyse(
     lap("index")
     environmental = [c for c in kept if METRICS[c.metric].kind != "denominator"]
     stats = {
+        "reader": READER_VERSION,
         "llm_status": llm_status,
         "zero_reason": zero_reason(doc, table, llm_status) if not environmental else None,
         "pages_read": len(doc.pages),

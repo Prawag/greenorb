@@ -411,7 +411,7 @@ def _section_scale(rows, parts, has_values, i: int, header_idx: int | None, fami
 
 
 _BARE_TOTAL = re.compile(r"^\W*(?:sub\W?|grand\s+)?totals?\W*$", re.I)
-_BLOCK_NAME = re.compile(r"^\W*scope\s*[1-3]\b(?![^a-z]*(?:and|&|\+))[^0-9]{0,60}$", re.I)
+_BLOCK_NAME = re.compile(r"^[^\w(]*scope\s*[1-3]\b(?![^a-z]*(?:and|&|\+))[^0-9]{0,60}$", re.I)
 
 
 def _their_sums(assigned: list[tuple[Cell, HeaderCol | None]], locale: str) -> list[tuple[Cell, HeaderCol | None]]:

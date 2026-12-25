@@ -109,8 +109,7 @@ _CONTRADICTS = {
     ],
     "energy": [
         (r"直接能|間接能|间接能|非?可再生", "a part"),
-        (r"\bhigh[\s-]+climate[\s-]+impact\b", "the part in sectors with a high climate impact"),
-        (r"\bfuel\s+consumption\b(?!.*\b(?:electricity|purchased|and\s+energy)\b)", "fuel only"),
+        (r"\bfuel\s+consumption\b(?!.*\b(?:electricity|purchased|and\s+energy|total\s+energy)\b)", "fuel only"),
         (r"\bfrom\s+non[\s-]*renewable", "the non-renewable part"),
         (r"\bsent\s+out\b|\bsold\b|\bdeliver(?:ed|y)\b|\bexport", "energy supplied, not used"),
         (r"\bdegree[\s-]day|\bnormali[sz]ed\b|\blike[\s-]for[\s-]like\b", "an adjusted figure"),
