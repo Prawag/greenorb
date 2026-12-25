@@ -656,3 +656,17 @@ def test_a_shared_family_name_does_not_say_whose_report_it_is():
     cars = [f"Tata Motors Limited\nIntegrated Report {i}\n" + "words " * 300 for i in range(9)] + ["Solar power is bought from Tata Power Limited and from others"]
     assert whose("Tata Power Ltd.", cars, directory).verdict == "other" and whose("Tata Motors Ltd.", cars, directory).verdict == "own"
     assert whose("Sunflag Iron and Steel Company Ltd", ["Sunflag's plant at Bhandara " + "words " * 400] * 5, directory).verdict in ("own", "unseen")
+
+
+def test_a_number_that_another_page_calls_the_head_offices():
+    """China Merchants Bank: "Greenhouse gas emissions of Head Office (Scope 2) 8,437.88" in one report, the same number as
+    plain Scope 2 in the next, and "0.84" ten thousand tons in the one after."""
+    from greenorb_worker.audit import a_part_elsewhere
+    r = lambda i, report, value, raw, metric="ghg_scope2", year=2019, **k: dict(id=i, report_id=report, page=1, metric=metric, fiscal_year=year, value=value, raw_value=raw, **k)  # noqa: E731
+    rows = [r(1, 10, 8437.88, "8,437.88"), r(2, 11, 8437.88, "8,437.88"), r(3, 12, 8400.0, "0.84"), r(4, 11, 232_992.0, "232,992", year=2021), r(5, 11, 1621.74, "1,621.74", "ghg_scope1"), r(6, 13, 8437.88, "8,437.88", verified=True)]
+    held_ = {1: ("label", "Read on its page: a part: \"of Head Office (Scope 2)\".")}
+    out = a_part_elsewhere(rows, held_)
+    assert set(out) == {2, 3} and "Head Office" in out[2]
+    assert not a_part_elsewhere(rows, {1: ("label", "Read on its page: the figure is another year's.")})       # says nothing about what it counts
+    assert not a_part_elsewhere(rows, {1: ("year", "Read on its page: a part of Head Office.")})
+    assert not a_part_elsewhere(rows, {1: ("label", "The smaller of two columns.")})

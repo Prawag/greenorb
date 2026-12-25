@@ -798,3 +798,49 @@ def test_the_headquarters_and_the_branches_side_by_side():
     page = ["Disclosure metrics: Energy consumption", "Headquarters Branches", "GHG Emissions Intensity (tCO2e/FTE) 1.71 1.53 5.33", "2022 2023 2023", "Total Energy Consumption (GJ) 10,339 10,043 18,178"]
     k = see(page, "Total Energy Consumption (GJ) | 10,339 10,043 18,178", "10,339", 2022, "energy_total", factor=1 / 3.6)
     assert not k.whole or k.label == "part"
+
+
+def test_a_note_whose_spaces_were_lost():
+    page = ["Parameter (in tonnes) FY 2022-23 FY 2023-24", "Total Scope 2 emissions - Metric tonnes of CO2 equivalent (Break-up of the GHG into 1,284.25* 1,134.02*",
+            "CO2, CH4, N2O, HFCs, PFCs, SF6, NF3, if available)", "Total Scope 1 and Scope 2 emissions per rupee of turnover 0.0000081 0.0000060",
+            "*Scope1andScope2emissionscoveronlyHeadOfficeandMegaProjectsoftheBankanddoesnotcoveranyofthebranches."]                                          # Bandhan Bank
+    k = see(page, page[1].replace(" 1,284.25* 1,134.02*", " | 1,284.25* 1,134.02*"), "1,284.25*", 2023, "ghg_scope2")
+    assert k.label == "part" and "HeadOffice" in k.why["label"]
+    page[4] = "*ThenumberscoveralloftheofficesandbranchesoftheBankandeveryoneofitssubsidiariesinIndia."
+    assert see(page, page[1].replace(" 1,284.25* 1,134.02*", " | 1,284.25* 1,134.02*"), "1,284.25*", 2023, "ghg_scope2").label != "part"
+
+
+def test_a_mark_belongs_to_the_number_before_it():
+    """360 ONE WAM: the asterisk behind one year's figure says nothing about the year next to it."""
+    page = ["Total waste generated (in metric tonnes) FY 2021-22 FY 2022-23", "Total waste generated (A+B + C + D + E + F + G + H) 5.307* 18.46", "Waste intensity per rupee of turnover 0.0001 0.0002",
+            "*This data is for the Mumbai corporate office only. In majority of the year offices were shut"]
+    q = "Total waste generated (A+B + C + D + E + F + G + H) | 5.307* 18.46"
+    assert see(page, q, "5.307*", 2022, "waste_generated").label == "part"
+    assert see(page, q, "18.46", 2023, "waste_generated").label != "part"
+
+
+def test_a_page_note_that_names_its_year():
+    page = ["Parameter FY 2021-22 FY 2022-23", "Total energy consumption (A+B+C) 1,000 2,000", "FY 2021-22 data is for corporate office only. FY 2022-23 data is for Mumbai, Delhi, Kochi and Kolkata offices"]
+    q = "Total energy consumption (A+B+C) | 1,000 2,000"
+    assert see(page, q, "1,000", 2022, "energy_total").label == "part"
+    assert "head office" not in see(page, q, "2,000", 2023, "energy_total").why.get("label", "")
+
+
+def test_biogenic_in_other_languages():
+    page = ["Émissions biogéniques 2024", "Scope 1 (tCO2) 193,11", "Scope 2 (tCO2) 0", "Scope 3 (tCO2) 71 359"]                                              # Compagnie de l'Odet
+    k = see(page, "Scope 3 (tCO2) | 71 359", "71 359", 2024, "ghg_scope3")
+    assert k.label == "part" and "biogeniques" in k.why["label"]
+    page = ["Biogene Emissionen 2024 2023", "Scope 1 (t CO2) 412 398"]
+    assert see(page, "Scope 1 (t CO2) | 412 398", "412", 2024).label == "part"
+    page = ["Émissions de GES 2024", "Scope 1 (tCO2e) 12 718", "Scope 3 (tCO2e) 71 359"]
+    assert see(page, "Scope 1 (tCO2e) | 12 718", "12 718", 2024).label != "part"
+
+
+def test_the_total_below_is_that_of_one_countrys_operations():
+    page = ["Metric tonnes of CO2 equivalents 2020 2019 % change", "Scope 3 emissions", "Fuel well to tank emissions 1 885 1 908 (1%)", "Electricity transmission losses 3 228 3 461 (7%)", "Scope 3 totalLA 19 806 24 508 (19%)",
+            "Total carbon emissions of South African operations 199 168 216 725 (8%)"]                                                                            # FirstRand
+    k = see(page, "Scope 3 totalLA | 19 806 24 508 (19%)", "24 508", 2019, "ghg_scope3")
+    assert k.label == "part" or not k.whole
+    page[-1] = "Total carbon emissions of the group's operations 199 168 216 725 (8%)"
+    k = see(page, "Scope 3 totalLA | 19 806 24 508 (19%)", "24 508", 2019, "ghg_scope3")
+    assert k.label != "part" and k.whole
