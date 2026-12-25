@@ -1043,7 +1043,14 @@ _OFFICE_ONLY = re.compile(r"\b(?:indicators?|figures?|data|emissions?|numbers|kp
                           r"\b(?:head\s*office|headquarters?|HQ|corporate\s+office|main\s+office)(?:\s+building)?\s+only\b", re.I)
 
 
-def of_the_office_only(lines: list[str], year: int) -> str | None:
+# "indicators cover the Head Office and domestic tier-1 branches in 2022, and only cover the Head Office in 2020 and 2021"
+_ONLY_THE_OFFICE = re.compile(r"\bonly\s+(?:cover(?:s|ed|ing)?|includ\w+|refers?|relat\w+|pertains?|counts?)\s+(?:to\s+)?(?:the\s+|our\s+|its\s+)?(?:head\s*office|headquarters?|HQ|corporate\s+office)\b(?!\s*(?:and\b|&|,|as\s+well))(?P<when>[^.;]{0,60})", re.I)
+# "9. The statistics cover the Head Office", under a table headed "Information of resources and energy consumption9"
+_THE_NOTE_SAYS_OFFICE = re.compile(r"(?:^|(?<=[.;]\s))\W*(?:notes?\W*)?(?:(?P<n>\d{1,2})\s*[.)]?\s*)?(?:the\s+)?(?:statistics|statistical\s+(?:scope|coverage)|data|figures|indicators)\s+(?:only\s+)?cover(?:s|ed)?\s+(?:only\s+)?(?:the\s+|our\s+|its\s+)?"
+                                   r"(?:head\s*office|headquarters)\b(?!\s*(?:,|and\b|&|as\s+well))", re.I)
+
+
+def of_the_office_only(lines: list[str], year: int, i: int | None = None) -> str | None:
     """A note for the whole page: "These indicators cover the operations of ADCB-Egypt's Head office building only". "FY
     2021-22 data is for corporate office only" says so of that year; a note that begins with a mark, of the marked figures."""
     for j, line in enumerate(lines):
@@ -1057,6 +1064,14 @@ def of_the_office_only(lines: list[str], year: int) -> str | None:
             years = set(years_in(sentence))
             if not re.match(r"[*†‡#^]", sentence) and (not years or year in years):
                 return " ".join(m.group(0).split())[-70:]
+        if (m := _ONLY_THE_OFFICE.search(both)) and m.end() > len(above):
+            years = set(years_in(m.group("when")))
+            if not years or year in years:
+                return " ".join(m.group(0).split())[:70]
+        if (m := _THE_NOTE_SAYS_OFFICE.search(line)):
+            heading = next((x for x in reversed(lines[max(0, i - 20): i]) if not _figures(x) and re.search(r"[a-z)]\s?\d{1,2}$", x.strip(), re.I)), "") if i is not None else ""
+            if not m.group("n") or re.search(rf"[a-z)]\s?{int(m.group('n'))}$", heading.strip(), re.I):
+                return " ".join(m.group(0).split())[:70]
     return None
 
 
@@ -1587,7 +1602,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                    (f"the head office: the table is titled \"{hit}\"" if (hit := page_of_an_office(lines, out.line)) else None)
         if not says and wants and out.line is not None and not re.search(r"\breduc", label, re.I) and (hit := of_reductions(lines, out.line, raw)):
             says = f"by how much it fell, not how much it was: \"{hit}\""
-        if not says and family in ("ghg", "energy", "water", "waste") and (hit := of_the_office_only(lines, int(row["fiscal_year"]))):
+        if not says and family in ("ghg", "energy", "water", "waste") and (hit := of_the_office_only(lines, int(row["fiscal_year"]), out.line)):
             says = f"the head office only: \"{hit}\""
         if not says and out.line is not None and (hit := leaves_out(lines, out.line)):
             says = f"a part: the label goes on with \"{hit}\""

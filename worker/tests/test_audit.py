@@ -742,3 +742,50 @@ def test_the_total_is_counted_one_way_in_every_year():
     assert not one_method_for_the_total(new + t)                                                            # nothing says which: it stays
     both = _line(6, 11, 7, "ghg_scope12_total", "Total Scope 1 and 2 (location-based) | 301,000 290,000", {2021: (301_000.0, "301,000"), 2022: (290_000.0, "290,000")})
     assert set(one_method_for_the_total(new + both)) == {r["id"] for r in both}
+    # AvalonBay: the row that does not say has another number for a year of the market-based series, though that one is held.
+    a = _line(7, 13, 33, "ghg_scope12_total", "Total (scope 1 and scope 2) CO2 emissions | 68,828 80,402 79,590", {2018: (79_590.0, "79,590"), 2019: (80_402.0, "80,402"), 2020: (68_828.0, "68,828")})
+    b = _line(8, 14, 73, "ghg_scope12_total", "Absolute (scope 1 and scope 2 [Market Based]) CO2 emissions | 41,559 49,810 57,805", {2020: (57_805.0, "57,805"), 2021: (49_810.0, "49,810"), 2022: (41_559.0, "41,559")})
+    assert not one_method_for_the_total(a[:2] + b)
+    assert set(one_method_for_the_total(a[:2] + b, a[2:])) == {r["id"] for r in a[:2]}
+
+
+def test_a_series_that_a_later_report_restates():
+    """Deckers Brands: two older reports give 417 to 273 t for 2019 to 2022, the newest 1,547 to 1,751 t for them and
+    1,695 t for 2023. China Construction Bank: 254,092 t for 2019, then 1,459,672 t for 2019 and 1,516,076 t for 2021."""
+    from greenorb_worker.audit import rival_holds
+    y = lambda rows, year: [{**r, "report_year": year} for r in rows]  # noqa: E731
+    a = y(_line(1, 10, 90, "ghg_scope1", "SCOPE 1 (EMISSIONS FROM OWNED SOURCES) | 417", {2019: (417.0, "417")}), 2021)
+    b = y(_line(2, 11, 98, "ghg_scope1", "SCOPE 1 (EMISSIONS FROM OWNED OR CONTROLLED SOURCES) | 416.67 275.87", {2019: (416.67, "416.67"), 2020: (275.87, "275.87")}), 2022)
+    c = y(_line(3, 12, 88, "ghg_scope1", "SCOPE 1 | 1,547 1,467 1,695", {2019: (1547.0, "1,547"), 2020: (1467.0, "1,467"), 2023: (1695.0, "1,695")}), 2025)
+    assert set(rival_holds(a + b + c)) == {r["id"] for r in a + b}
+    # The later report's row ends with that year: nothing says that it is the row of the years after.
+    only = y(_line(4, 13, 88, "ghg_scope1", "SCOPE 1 | 1,547", {2019: (1547.0, "1,547")}), 2025)
+    assert set(rival_holds(a + b + only)) == {r["id"] for r in only}
+    # Its figure for the later year is doubted itself.
+    other = y(_line(5, 14, 12, "ghg_scope1", "Total Scope 1 | 290", {2023: (290.0, "290")}), 2025)
+    assert {r["id"] for r in (*a, *b, *c) if r["fiscal_year"] == 2019} & set(rival_holds(a + b + c + other)) == {c[0]["id"]}
+
+
+def test_one_report_filed_twice_is_one_witness():
+    from greenorb_worker.audit import rival_holds
+    y = lambda rows, year: [{**r, "report_year": year} for r in rows]  # noqa: E731
+    twice = [r for n in (10, 11) for r in y(_line(n, n, 171, "ghg_scope1", "Total Scope 1 emissions | 161", {2023: (161.0, "161")}), 2023)]          # Aavas Financiers
+    later = y(_line(3, 12, 203, "ghg_scope1", "Total Scope 1 emissions | 20.22 35.82", {2023: (35.82, "35.82")}), 2024)
+    assert set(rival_holds(twice + later)) == {r["id"] for r in twice + later}                              # one against one, and four times apart
+    third = y(_line(4, 13, 5, "ghg_scope1", "Scope 1 (tCO2e) | 161", {2023: (161.0, "161")}), 2023)
+    assert set(rival_holds(twice + third + later)) == {r["id"] for r in later}
+
+
+def test_the_year_before_a_restated_series():
+    """China Pacific Insurance: 2021 and 2022 are twice as much in the next report; 2020 stands in the old row only."""
+    from greenorb_worker.audit import counted_the_old_way, rival_holds
+    y = lambda rows, year: [{**r, "report_year": year} for r in rows]  # noqa: E731
+    old = y(_line(1, 10, 80, "ghg_scope2", "GHG emissions (scope 2) | 77,739 99,993 102,556", {2020: (102_556.0, "102,556"), 2021: (99_993.0, "99,993"), 2022: (77_739.0, "77,739")}), 2022)
+    new = y(_line(2, 11, 74, "ghg_scope2", "GHG emissions (scope 2) | 202,742 188,008 196,889", {2021: (196_889.0, "196,889"), 2022: (188_008.0, "188,008"), 2023: (202_742.0, "202,742")}), 2023)
+    overtaken = {}
+    held_ = rival_holds(old + new, overtaken=overtaken)
+    assert set(held_) == {old[1]["id"], old[2]["id"]} == set(overtaken)
+    found = {i: ("rivals", why) for i, why in held_.items()}
+    assert set(counted_the_old_way(old + new, found, overtaken)) == {old[0]["id"]}
+    another = y(_line(3, 12, 5, "ghg_scope2", "Scope 2 | 102,556", {2020: (102_556.0, "102,556")}), 2020)
+    assert not counted_the_old_way(old + new + another, found, overtaken)                                  # it stands on its own

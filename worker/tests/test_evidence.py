@@ -859,3 +859,19 @@ def test_what_stands_under_a_total_as_its_parts():
     assert see(page, "TOTAL SCOPE 1 | 344 399 367", "344", 2022).parts == ("313", "31")
     assert see(page, "TOTAL SCOPE 1 | 344 399 367", "367", 2020).parts == ("328", "39")
     assert see(page, "TOTAL SCOPE 2 | 958 1,035 1,053", "958", 2022, "ghg_scope2").parts == ()
+
+
+def test_notes_that_name_the_head_office():
+    """China Zheshang Bank."""
+    page = ["Indicator Unit 2022 2021 2020", "Indirect GHG emissions(Scope 2) tons of CO2 equivalent 43,237.70 16,420.28 19,248.64",
+            "Note: 15.Greenhouse gas emissions and energy consumption indicators cover the Head Office and domestic tier-1 branches in 2022, and only cover the Head Office in 2020 and 2021. The electricity"]
+    q = "Indirect GHG emissions(Scope 2) | tons of CO2 equivalent | 43,237.70 16,420.28 19,248.64"
+    assert see(page, q, "16,420.28", 2021, "ghg_scope2").label == "part" and see(page, q, "19,248.64", 2020, "ghg_scope2").label == "part"
+    assert "head office only" not in see(page, q, "43,237.70", 2022, "ghg_scope2").why.get("label", "")
+    page = ["Table: Information of resources and energy consumption9", "Indicator Unit 2021 2020 2019", "Total energy consumption MWh 37,461.60 31,004.91 23,718.70", "For details see CSR Topic II", "9. The statistics cover the Head Office"]
+    q = "Total energy consumption | MWh | 37,461.60 31,004.91 23,718.70"
+    assert see(page, q, "23,718.70", 2019, "energy_total").label == "part"
+    page[-1] = "8. The statistics cover the Head Office"
+    assert see(page, q, "23,718.70", 2019, "energy_total").label != "part"                  # the note of another table
+    page[-1] = "9. The statistics cover the Head Office and all branches"
+    assert see(page, q, "23,718.70", 2019, "energy_total").label != "part"
