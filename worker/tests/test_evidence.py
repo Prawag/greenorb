@@ -470,3 +470,41 @@ def test_a_unit_that_cannot_be_this_rows():
     assert see(page, "Scope 1 | 642,885 642,259", "642,885", 2020, company="BMW").unit == "none"
     page = ["Water withdrawal by source (in Lakh kilolitres)", "Parameter FY2023 FY2022", "Total volume of water consumption (in kilolitres) 5841.37 5750.74"]
     assert see(page, "Total volume of water consumption (in kilolitres) | 5841.37 5750.74", "5841.37", 2023, "water_consumption", company="Coal India").unit == "conflict"
+
+
+def test_a_part_of_scope_2_or_of_scope_3():
+    page = ["Emissions 2020 2019 Deviation", "CO2 emissions Tonnes Tonnes %", "from combustibles (Scope 1) 101,094 106,609 -5.2", "from fuels (Scope 1) 6,065 7,807 -22.3",
+            "from electricity (Scope 2) 98,825 107,160 -7.8", "from district heating (Scope 2) 325 455 -28.6", "Total CO2 emissions 206,553 222,639 -7.2"]
+    assert see(page, "from electricity (Scope 2) | 98,825 107,160 -7.8", "98,825", 2020, "ghg_scope2", company="Geberit").label == "part"
+    assert see(page, "from fuels (Scope 1) | 6,065 7,807 -22.3", "6,065", 2020, "ghg_scope1", company="Geberit").label == "part"
+    page = ["(Emissions in MtCO2e)", "FY18 FY23 % Change", "Scope 2", "Purchased Electricity 75,315 16,768 -77.7% On track", "(Location-Based) 22% Purchased Heat 28,992 13,345 -54.0% On track",
+            "Scope 2 Total 104,307 30,113 -71.1% On track"]
+    assert see(page, "Scope 2 Purchased Electricity | 75,315 16,768 -77.7%", "16,768", 2023, "ghg_scope2", company="AECOM").label == "part"
+    page = ["tCO2e 2023 2022", "Scope 2 emissions from purchased electricity 5,100 5,300", "Heat consumption, MWh 420 410", "Total energy, MWh 12,000 12,500"]
+    assert see(page, "Scope 2 emissions from purchased electricity | 5,100 5,300", "5,100", 2023, "ghg_scope2", company="Acme").label == "total"     # the heat is energy, not emissions
+    page = ["Tonnes CO2e 2023 2022", "Total scope 3 183,509 179,180", "Total Scope 3: Other relevant indirect emissions 23,043 16,314"]
+    assert see(page, "Total Scope 3: Other relevant indirect emissions | 23,043 16,314", "23,043", 2023, "ghg_scope3", company="Coloplast").label == "part"
+    assert see(page, "Total scope 3 | 183,509 179,180", "183,509", 2023, "ghg_scope3", company="Coloplast").label == "total"
+
+
+def test_the_method_stands_in_the_title_of_the_block():
+    page = ["EMISSIONS 2021 2020 2019", "GHG EMISSIONS (tCO2e) (LOCATION-BASED)", "Gross Scope 1: direct emissions 3,653 4,213 4,784", "Gross Scope 2: electricity indirect emissions 5,863 7,575 10,025",
+            "GHG EMISSIONS (tCO2e) (MARKET-BASED)", "Group Scope 2: electricity indirect emissions 101 114 64", "Total Scope 1 & 2 emissions (location-based) 9,516 11,788 14,809"]
+    assert see(page, "Group Scope 2: electricity indirect emissions | 101 114 64", "101", 2021, "ghg_scope2", company="AIB").metric == "ghg_scope2_market"
+    assert see(page, "Gross Scope 2: electricity indirect emissions | 5,863 7,575 10,025", "5,863", 2021, "ghg_scope2", company="AIB").metric == "ghg_scope2_location"
+
+
+def test_page_numbers_before_a_unit_of_two_words():
+    page = ["Topic Sub-Topic (page) 2024 Unit", "Scope 1 Total - Scope 1 (direct GHG emissions) 195 672,542 t CO2e", "Scope 2 Total - Scope 2 (indirect GHG emissions, market-based) 195 164,421 t CO2e"]
+    k = see(page, "Total - Scope 2 (indirect GHG emissions, market-based) | 164,421 t CO2e | 195", "195", 2024, "ghg_scope2_market", company="BMW")
+    assert k.label == "part" and "page" in k.why["label"]
+
+
+def test_units_as_they_come_out_of_a_pdf():
+    page = ["GHG Emissions (in tCO e) 2 FY2020 FY2021", "Total Scope 1 emissions 330,207 349,974", "Air Quality (MT) FY2020 FY2021", "Nitrogen Oxides (NOx) 151 169"]
+    assert see(page, "Total Scope 1 emissions | 330,207 349,974", "349,974", 2021, company="Dr. Reddy's").unit == "caption"      # the small 2 slid out of its place
+    page = ["Indicators 2022 2023 2024", "Total CO2 emissions (10,000tons) 994.30 2,025.04 2,397.13", "Scope I (10,000tons) 982.36 2,012.47 2,381.61"]
+    k = see(page, "Scope I (10,000tons) | 982.36 2,012.47 2,381.61", "2,381.61", 2024, factor=10_000.0, company="China Eastern Airlines")
+    assert k.unit == "row"
+    page = ["305-7 Significant air emissions | (tons)", "2018 2017", "Total scope 1 and 2 GHG emissions 1,002 1,026"]
+    assert see(page, "Total scope 1 and 2 GHG emissions | 1,002 1,026", "1,002", 2018, "ghg_scope12_total", company="ABB").unit == "none"

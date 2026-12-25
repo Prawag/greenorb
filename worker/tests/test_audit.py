@@ -504,7 +504,9 @@ def test_a_part_that_two_reports_repeat_beside_the_whole():
     s3 = lambda value, report, page, metric="ghg_scope3": fig(metric, 2022, value, report_id=report, page=page, quote="q | 1", report_year=2022 + report)  # noqa: E731
     rows = [s3(265_800, 1, 77), s3(265_800, 2, 77), s3(20_280_000, 2, 77)]
     assert set(rival_holds(rows)) == {r["id"] for r in rows}                      # neither is shown
-    rows = [s3(265_800, 1, 77), s3(265_800, 2, 77), s3(20_280_000, 3, 12)]        # on another page of another report: the count decides
+    rows = [s3(265_800, 1, 77), s3(265_800, 2, 77), s3(20_280_000, 3, 12)]        # the latest report counts more categories
+    assert set(rival_holds(rows)) == {rows[0]["id"], rows[1]["id"]}
+    rows = [s3(265_800, 1, 77), s3(265_800, 3, 77), s3(20_280_000, 2, 12)]        # the latest report has the small one: the count decides
     assert set(rival_holds(rows)) == {rows[2]["id"]}
     rows = [s3(300, 1, 77, "ghg_scope2"), s3(300, 2, 77, "ghg_scope2"), s3(9000, 2, 77, "ghg_scope2")]      # market- and location-based
     assert set(rival_holds(rows)) == {rows[2]["id"]}
@@ -533,3 +535,46 @@ def test_a_second_report_with_the_same_slip_settles_no_scale():
     assert "unit" not in confirmations(rows, looks)[rows[0]["id"]]
     looks[rows[0]["id"]].unit = "none"
     assert "unit" in confirmations(rows, looks)[rows[0]["id"]]
+
+
+def test_a_year_is_confirmed_by_the_same_number_only():
+    """Essity, 2019: "1,534" stands over 2016 and the next report's 1,537 is 2019's. Close is not the same."""
+    from greenorb_worker.audit import _as_printed, confirmations
+    from greenorb_worker.evidence import Look
+    r = lambda value, report, raw, page=65: fig("ghg_scope1", 2019, value, report_id=report, page=page, quote=f"Scope 1 | {raw}", raw_value=raw, report_year=2018 + report)  # noqa: E731
+    rows = [r(1_534_000, 1, "1,534"), r(1_537_000, 2, "1,537")]
+    looks = {rows[0]["id"]: Look(line=1, label="total", unit="row", year="heading"), rows[1]["id"]: Look(line=1, label="total", unit="row", year="heading", firm=True)}
+    assert "year" not in confirmations(rows, looks)[rows[0]["id"]]
+    rows[0]["value"], rows[0]["raw_value"] = 1_537_000, "1,537"
+    assert "year" in confirmations(rows, looks)[rows[0]["id"]]
+    assert _as_printed({"value": 44_000, "raw_value": "0.044"}, {"value": 43_672, "raw_value": "43,672"})
+    assert _as_printed({"value": 1_230_000, "raw_value": "1.23"}, {"value": 1_234_567, "raw_value": "1,234,567"})
+    assert not _as_printed({"value": 1_230_000, "raw_value": "1.230"}, {"value": 1_234_567, "raw_value": "1,234,567"})
+
+
+def test_years_of_one_row_share_a_unit():
+    from greenorb_worker.audit import Point, fewer_categories, series_holds
+    row, other = (439, 107, "Group Scope 2"), (1, 2, "x")
+    p = lambda i, year, value, row=None, proven=True: Point(i, year, value, False, (), row, proven)  # noqa: E731
+    aib = [p(1, 2021, 1010, row), p(2, 2020, 1140, row), p(3, 2019, 640, row), p(4, 2016, 53_440, row)]
+    assert series_holds(aib) == {}                                                                # what the company did
+    assert list(series_holds([*aib[:3], p(4, 2016, 53_440, row, False)])) == [4]                  # not proven: it may be another column's
+    # ADIB's "Total Water Consumption (Litres)": two of its three years are far below what later reports give, the third just less so.
+    adib = [p(1, 2018, 4_096, row), p(2, 2019, 4_802, row), p(3, 2020, 5_646, row), p(4, 2022, 93_114, other), p(5, 2023, 44_410, other), p(6, 2024, 79_809, other)]
+    assert set(series_holds(adib)) == {1, 2, 3}
+    # Campbell: 8,443 t was the travel, 6.1 million t is the value chain.
+    campbell = [p(1, 2016, 8_443, row), p(2, 2017, 9_742, row), p(3, 2018, 7_262, row), p(4, 2020, 6_129_752, other), p(5, 2023, 5_123_800, other)]
+    assert set(fewer_categories(campbell, 100.0)) == {1, 2, 3}
+    assert not fewer_categories([p(1, 2016, 8_443), p(2, 2020, 6_129_752, None, False)], 100.0)     # that one may have lost its scale
+    assert not fewer_categories([p(1, 2016, 6_129_752), p(2, 2020, 8_443)], 100.0)                  # fewer than before: not this
+
+
+def test_scope2_far_above_the_location_based_one():
+    """Adani Power, 2021: "0.044 million tonnes" in three reports, "436.72 (Location-based)" in the fourth."""
+    from greenorb_worker.audit import above_the_location_based
+    r = lambda metric, value, report: fig(metric, 2021, value, report_id=report, page=30, quote="q", report_year=2020 + report)  # noqa: E731
+    rows = [r("ghg_scope2", 44_000, 1), r("ghg_scope2", 44_000, 2), r("ghg_scope2", 43_000, 3), r("ghg_scope2_location", 436.72, 4), r("ghg_scope2_market", 436.72, 4)]
+    assert set(above_the_location_based(rows)) == {rows[3]["id"], rows[4]["id"]}
+    assert set(above_the_location_based(rows[2:4])) == {rows[2]["id"], rows[3]["id"]}               # one against one: neither
+    rows = [r("ghg_scope2", 1_390_000, 1), r("ghg_scope2_location", 513_078, 2)]
+    assert not above_the_location_based(rows)                                                      # the market-based one can be larger

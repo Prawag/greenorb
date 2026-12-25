@@ -378,6 +378,54 @@ def total_beside(page_text: str, i: int, metric: str, label: str, raw: str) -> f
     return None
 
 
+_AMOUNT_STARTS = re.compile(r"(?<![\w.,])(?:\d{1,3}(?:[.,' ]\d{3})+|\d{3,}|\d+[.,]\d+|\d{1,2}(?=\s+\d))(?![\d.,]*\s?%)")
+# "Emissions | from combustibles (Scope 1) 101,094 | from fuels (Scope 1) 6,065"
+_FROM_SOURCE = re.compile(r"^\W*(?:arising\s+|resulting\s+)?from\s+(?!(?:our\s+|own\s+|all\s+|total\s+|company\W?s?\s+)*(?:own|operations?|activities|sources|company|group)\b)", re.I)
+
+
+def longer_label(page_text: str, i: int, metric: str, label: str, raw: str) -> tuple[str, float] | None:
+    """"Total Scope 3: Other relevant indirect emissions 23,043 16,314" beside "Total scope 3 183,509 179,180": the row whose
+    label is another row's label and more is a part of it, when every figure is smaller."""
+    if _PER_UNIT.search(label) or _METHOD.search(label):
+        return None
+    words = lambda text: re.findall(r"[a-z0-9]+", text.lower())  # noqa: E731
+    mine_words = words(label)
+    rows = [r for r in _named_rows(page_text) if r[2] == metric]
+    mine = next((r[3] for r in rows if r[0] == i), None)
+    if not mine or len(mine) < 2:
+        return None
+    for j, other, _, figures in rows:
+        short = words(other)
+        if j == i or len(figures) != len(mine) or not 2 <= len(short) < len(mine_words) or mine_words[:len(short)] != short or _METHOD.search(other):
+            continue
+        rest = re.match(r"\W*" + r"\W+".join(map(re.escape, short)), label, re.I)
+        if rest and re.match(r"\s*(?:[:–—-]\s*|(?:from|of|in|by|for)\s+)[a-z]", label[rest.end():], re.I) and all(1.02 * a < b <= 50 * a for a, b in zip(mine, figures)):
+            return " ".join(other.split()), figures[mine.index(n)] if (n := parse_number(raw, page_style(page_text) or "us")) in mine else figures[0]
+    return None
+
+
+_ELECTRIC = re.compile(r"\belectric\w*|\bpower\b", re.I)
+_HEAT = re.compile(r"\bheat\w*|\bsteam\b|\bcool\w*|\bchilled\b", re.I)
+
+
+def electricity_beside_heat(page_text: str, i: int, metric: str, label: str) -> str | None:
+    """The other half of a Scope 2 that the page splits by what was bought: "from electricity (Scope 2) 98,825 107,160" above
+    "from district heating (Scope 2) 325 455"; "Purchased Electricity 75,315 16,768" above "Purchased Heat 28,992 13,345"."""
+    if not metric.startswith("ghg_scope2") or not _ELECTRIC.search(label) or _HEAT.search(label):
+        return None
+    lines = page_text.split("\n")
+    cells = lambda j: _numbers([t for t, k in zip(lines[j].split(), _kinds(lines[j].split())) if k == "n"])  # noqa: E731
+    mine = len(cells(i))
+    for j in range(max(0, i - 3), min(len(lines), i + 5)):
+        words = _AMOUNT_STARTS.split(lines[j], maxsplit=1)[0]
+        hit = _HEAT.search(words)
+        if j == i or not hit or _ELECTRIC.search(words) or match_unit(lines[j], "energy") or scopes_in(words) - {2} or len(words.split()) > 10 or not 0 < len(cells(j)) <= mine + 1:
+            continue
+        if scopes_in(words) or re.search(r"\bpurchased\b|\bfrom\b|\bemissions?\b", words, re.I):
+            return " ".join(words.split())
+    return None
+
+
 def only_carbon_dioxide(page_text: str, i: int, metric: str, said: str, raw: str) -> bool:
     """The row is about CO2 alone where the page also prints all greenhouse gases: "Scope 1 carbon dioxide (CO2) | 1,283,269"
     under "Total Scope 1 greenhouse gas (GHG) emissions | 1,302,962"."""
@@ -444,6 +492,19 @@ def method_below(lines: list[str], i: int) -> str | None:
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
         top -= 2                          # figures, method, figures, method: which of the two comes first?
     return None if named(top - 1) else named(i + 1)
+
+
+def method_above(lines: list[str], i: int) -> str | None:
+    """"location" or "market" when the title of the row's block says so: "GHG EMISSIONS (tCO2e) (MARKET-BASED) | Group Scope 2:
+    electricity indirect emissions 3,912 101 114". Only rows stand between the two."""
+    if _METHOD.search(lines[i]):
+        return None
+    for u in range(i - 1, max(-1, i - 9), -1):
+        if _figures(lines[u]):
+            continue
+        found = {m.group(1).lower() for m in _METHOD.finditer(lines[u])}
+        return found.pop() if len(found) == 1 and len(lines[u].split()) <= 9 else None
+    return None
 
 
 def scope_below(lines: list[str], i: int) -> set[int]:
@@ -554,7 +615,7 @@ def _figures(line: str) -> int:
 
 
 # "market-based method, we are reporting 783,000 tonnes of | Scope 3 807 814": the unit of an amount in the next column.
-_AN_AMOUNT = re.compile(r"(?<![\w.,])(?!1[,. ]?000\b|10[,. ]?000\b|100[,. ]?000\b)\d{1,3}(?:[.,]\d{3})+(?:\.\d+)?\s*(?:million\s+|thousand\s+)?(?:metric\s+)?(?:tonnes?|tons?|mt|tco2\w*|t|mwh|gwh|kwh|gj|tj|m3|m³|kl)\b(?:\s+of\b)?", re.I)
+_AN_AMOUNT = re.compile(r"(?<![\w.,])(?!(?:1|10|100)[,. ]?000(?![\d,.]))\d{1,3}(?:[.,]\d{3})+(?:\.\d+)?\s*(?:million\s+|thousand\s+)?(?:metric\s+)?(?:tonnes?|tons?|mt|tco2\w*|t|mwh|gwh|kwh|gj|tj|m3|m³|kl)\b(?:\s+of\b)?", re.I)
 
 
 def _with_scale(text: str, u: UnitMatch) -> UnitMatch:
@@ -580,12 +641,21 @@ def stated_unit(line: str, family: str) -> UnitMatch | None:
     return None
 
 
+_OTHER_AIR = re.compile(r"\bair\s+(?:emissions?|pollut\w+)|\b[ns]ox\b|\bvocs?\b|\bsul(?:ph|f)ur\b|\bnitrogen\s+oxides?|\bparticulate|\bdust\b|\bozone", re.I)
+
+
+def _of_other_air(lines: list[str], j: int) -> bool:
+    """"305-7 Significant air emissions | (tons)": nitrogen oxides, sulphur and dust, not greenhouse gases."""
+    here = f"{lines[j - 1] if j and not _figures(lines[j - 1]) else ''} {lines[j]}"
+    return bool(_OTHER_AIR.search(here)) and not re.search(r"\bt?co\s?2|\bghg|\bgreenhouse|\bcarbon|\bscope", here, re.I)
+
+
 def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[str, UnitMatch, int] | None:
     """(kind, unit, line) of the unit stated nearest above line i: by a caption, or by another row of the table."""
     sibling = None
     for u in range(i - 1, max(-1, i - 1 - reach), -1):
         unit = stated_unit(lines[u], family)
-        if unit is None:
+        if unit is None or (family == "ghg" and _of_other_air(lines, u)):
             continue
         if _figures(lines[u]) < 2:
             if sibling is not None and sibling[1].factor != unit.factor:
@@ -618,9 +688,6 @@ def scale_over_two_lines(lines: list[str], i: int) -> tuple[float, str] | None:
     return None if m is None else (1e6, "million tonnes") if m.group(1).lower().startswith("m") else (1e3, "thousand tonnes")
 
 
-_OTHER_AIR = re.compile(r"\bair\s+(?:emissions?|pollut\w+)|\b[ns]ox\b|\bvocs?\b|\bsul(?:ph|f)ur\b|\bnitrogen\s+oxides?|\bparticulate|\bdust\b|\bozone", re.I)
-
-
 def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
     """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ. The
     unit of a ratio is not it: "GHG emissions intensity | (tons CO2 | equivalents/million $ sales" next to kilotons that
@@ -632,8 +699,8 @@ def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
         goes_on = " ".join(lines[j: j + 4]) if line.count("(") > line.count(")") else line
         if _RATIO.search(goes_on) or (j and _RATIO.search(lines[j - 1]) and not _figures(lines[j - 1])):
             continue
-        if family == "ghg" and _OTHER_AIR.search(f"{lines[j - 1] if j else ''} {line}"):
-            continue                       # "305-7 Significant air emissions | (tons)": nitrogen oxides and dust
+        if family == "ghg" and _of_other_air(lines, j):
+            continue
         found[u.factor] = u
     return next(iter(found.values())) if len(found) == 1 else None
 
@@ -982,7 +1049,7 @@ def page_number(lines: list[str], i: int, raw: str, family: str) -> bool:
         return False
     tokens = lines[i].split()
     after = next((k for k, t in enumerate(tokens[:-2]) if t == raw), None)
-    if after is None or not _DATA.match(tokens[after + 1]) or match_row_unit(tokens[after + 2], family) is None:
+    if after is None or not _DATA.match(tokens[after + 1]) or all(match_row_unit(" ".join(tokens[after + 2: after + 2 + k]), family) is None for k in (1, 2)):
         return False
     return any(re.search(r"(?:^|\W)pages?(?:\W|$)", x, re.I) and not _figures(x) for x in lines[:i])
 
@@ -1303,6 +1370,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = f"one of the parts: the page prints it as {hit}"
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
+        if not says and wants and _FROM_SOURCE.match(line_row[0] if line_row else label):
+            says = "one source: its label begins with \"from\""
         if says or is_part(label, metric):
             out.label = "part"
             out.why["label"] = says or "one source, place or business"
@@ -1367,7 +1436,11 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.label, out.why["label"] = "part", f"one source: another row of the page prints {whole:,.10g} for all of them"
         if out.label == "total" and out.line is not None and (whole := total_beside(page_text, out.line, metric, line_row[0] if line_row else label, raw)):
             out.label, out.why["label"] = "part", f"a part: another row of the page prints {whole:,.10g} as the total"
-        if out.label == "total" and family == "ghg" and out.line is not None and only_carbon_dioxide(page_text, out.line, metric, said, raw):
+        if out.label == "total" and out.line is not None and (longer := longer_label(page_text, out.line, metric, line_row[0] if line_row else label, raw)):
+            out.label, out.why["label"] = "part", f"a part: the row \"{longer[0][-50:]}\" of the page prints {longer[1]:,.10g}"
+        if out.label == "total" and out.line is not None and (other := electricity_beside_heat(page_text, out.line, metric, line_row[0] if line_row else label)):
+            out.label, out.why["label"] = "part", f"electricity only: the page prints \"{other[-60:]}\" in another row"
+        if out.label == "total" and family == "ghg" and out.line is not None and (only_carbon_dioxide(page_text, out.line, metric, said, raw) or only_carbon_dioxide(page_text, out.line, metric, label, raw)):
             out.label, out.why["label"] = "part", "carbon dioxide only: the page also prints all greenhouse gases"
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
         if head and _INTENSITY_TITLE.search(head.title):
@@ -1379,6 +1452,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
         if below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
+        elif metric == "ghg_scope2" and out.line is not None and (above := method_above(lines, out.line)):
+            out.metric = f"ghg_scope2_{above}"
         elif metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
             near = " ".join([said, *lines[max(0, out.line - 5): out.line + 2], *(lines[max(0, head.line - 1): head.line + 2] if head and head.line is not None else [])]).lower()
             if metric.rsplit("_", 1)[1] not in near and not re.search(r"standort|marktbasiert|localis|localiz|marché|mercado|ubicac|mercato", near):

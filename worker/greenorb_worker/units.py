@@ -32,6 +32,7 @@ def _powers(s: str) -> str:
 def _norm(s: str) -> str:
     s = _powers(s)
     s = s.replace("₂", "2").replace("²", "2").replace("³", "3").replace("’", "'").replace("‘", "'").replace("´", "'")
+    s = re.sub(r"CO\s+e\b(?!\s*[-\w])", "CO2e", s)                          # "(in tCO e) 2": the small 2 slid out of its place
     s = re.sub(r"(?<![\d,.'])000\s?'\s?(?=[A-Za-z])", "'000 ", s)          # "000'kL"
     s = re.sub(r"\b([A-Za-z][\w³]*)\s*[x×*]\s*1[,. ]?000\b", r"'000 \1", s)   # "KL x 1000", "tCO2e x 1,000"
     return re.sub(r"\s+", " ", s).strip()
