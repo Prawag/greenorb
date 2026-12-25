@@ -446,7 +446,7 @@ _BRACKETS = re.compile(r"[(\[]([^()\[\]]{3,50})[)\]]")
 _ALL_OF_IT = re.compile(r"\b(?:all\s+(?:operations|locations|sites|countries|entities|facilities)|total|group|consolidated|global|worldwide|company[\s-]?wide)\b", re.I)
 
 
-_BY_PLACE = re.compile(r"\bby\s+(?:countr(?:y|ies)|regions?|locations?|sites?|facilit(?:y|ies)|segments?|business(?:\s+(?:unit|line|area|segment)s?)?|divisions?|brands?|entit(?:y|ies)|subsidiar(?:y|ies)|geograph\w+|areas?|plants?)\b", re.I)
+_BY_PLACE = re.compile(r"(?<!caused )(?<!generated )(?<!produced )\bby\s+(?:countr(?:y|ies)|regions?|locations?|sites?|facilit(?:y|ies)|segments?|business(?:es|\s+(?:units?|lines?|areas?|segments?|divisions?))|divisions?|brands?|entit(?:y|ies)|subsidiar(?:y|ies)|geograph\w+|areas?|plants?)\b", re.I)
 _SUM_OF_PLACES = re.compile(r"\b(?:group|global|consolidated|overall|grand\s+total|worldwide|company[\s-]?wide|all\s+(?:sites|countries|regions|operations|locations|entities))\b|\btotal\b(?!\s+of\s+scopes?\b)", re.I)
 
 
