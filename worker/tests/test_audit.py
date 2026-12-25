@@ -1,8 +1,8 @@
 """Cross-checks of stored figures (audit.py). Every case below is a figure that was public on 22 Dec 2026."""
-from greenorb_worker.audit import company_checks, company_holds, label_hold, number_style, scale_hold, value_fix
-from greenorb_worker.metrics import match_metric
+from greenorb_worker.audit import company_checks, company_holds, doubtful_for_office, label_hold, number_style, scale_hold, value_fix
+from greenorb_worker.metrics import match_metric, reads_as_sentence
 from greenorb_worker.numbers import parse_number
-from greenorb_worker.units import match_unit, total_factor
+from greenorb_worker.units import counted_in, match_unit, total_factor
 
 _id = iter(range(1, 10_000))
 
@@ -182,3 +182,176 @@ def test_scope3_series_totals_and_names():
 def test_a_reviewers_figure_is_never_held():
     rows = [fig("energy_total", 2024, 0.0024, verified=True), fig("ghg_scope2", 2024, 230_700_000, verified=True)]
     assert held(rows) == set()
+
+
+# ── second round: found by re-scanning the live site after the first round was applied ─────────────
+
+def row(metric, year, value, raw, unit, quote, **kw):
+    return fig(metric, year, value, raw_value=raw, raw_unit=unit, quote=quote, **kw)
+
+
+def test_figures_counted_in_ten_thousands():
+    assert total_factor("10,000 tons of", "ghg") == 1e4 and total_factor("Ten thousand tonnes", "ghg") == 1e4
+    assert total_factor("m3 in 0,000s", "water") == 1e4 and total_factor("10,000 m3", "water") == 1e4
+    assert round(total_factor("10 thousand standard coal tonnes", "energy")) == 81_410
+    assert total_factor("Scope I (10,000tons)", "ghg") == 1e4 and total_factor("100 million tonnes", "ghg") == 1e8
+    for not_a_scale in ("100,000 tonnes", "tCO2e per 10,000 yuan", "10,000 employees tCO2e"):
+        assert counted_in(not_a_scale) is None and total_factor(not_a_scale, "ghg") == 1.0
+    # stored figures, each public on 22 Dec
+    shenhua = row("ghg_scope1", 2019, 15_151, "15,151", "tonnes", "Including: Scope I (10,000 tonnes of | 15,151 12,668 16,779")
+    assert value_fix(shenhua)[0] == 151_510_000
+    hongqiao = row("ghg_scope1", 2018, 6_658_000, "6,658", "thousand tonnes",
+                   "Scope 1 Total direct GHG emissions (ten thousand tonnes of CO2 equivalent) | 5,499 6,658", method="table+llm")
+    assert value_fix(hongqiao)[0] == 66_580_000
+    by_model = fig("ghg_scope2", 2018, 1_765_000, method="llm", raw_value="1,765", raw_unit="ten thousand tonnes of CO2 equivalent")
+    assert value_fix(by_model)[0] == 17_650_000
+    railway = row("ghg_scope1", 2022, 465.57, "465.57", "tonnes", "Scope 1 Greenhouse Gas Emissions CO2 equivalent | 10,000 tons of | 465.57 323.79 228.19")
+    assert value_fix(railway)[0] == 4_655_700
+    galaxy = row("water_consumption", 2018, 22_950, "22.95", "thousand m3", "Total water consumption | 10,000 ton | 22.95 17.20 12.54")
+    assert value_fix(galaxy)[0] == 229_500                                           # a tonne of water is a cubic metre
+    assert value_fix({**shenhua, "value": 151_510_000}) is None                      # once corrected, stable
+    # China Coal: read as kWh, printed in standard coal. Not a matter of zeros, so it is held.
+    coal = row("energy_total", 2022, 1_151_000, "1,151", "kWh", "Consumption Total energy consumption | 10 thousand standard coal tonnes | 1,151")
+    assert value_fix(coal) is None and rules([coal]) == {"scale"}
+    # "10,000" as a value is not a scale
+    ireland = row("ghg_scope2_location", 2020, 10_000, "10,000", "tonnes", "Scope 2 Purchased electricity (location based)** | tCO2e | 7,772** 10,000")
+    assert value_fix(ireland) is None and rules([ireland]) == set()
+
+
+def test_a_correction_that_makes_a_bank_a_heavy_emitter_is_not_made():
+    assert "in doubt" in doubtful_for_office("ghg_scope2", 1_776_000, "Banking")          # Bank of Beijing
+    assert doubtful_for_office("ghg_scope2", 449_800, "Banking") is None                  # China Merchants Bank
+    assert doubtful_for_office("ghg_scope2", 47_700_000, "Materials") is None             # Chalco
+
+
+def test_rows_for_a_part_of_the_company():
+    parts = ["Scope 1 UK", "Scope 1: Global (excluding UK)", "Scope 1 Fugitive Emissions", "Category Scope 1 Fleet Vehicles", "Scope 1: Stationary combustion – NG",
+             "Scope 1 (without fugitives)", "Sale of energy to third parties (Scope 1)e CO2", "Total GHG Emission (Scope 1+2) Refineries",
+             "Same-store Scope 1 and 2 carbon emissions", "Scope 1 and 2 financed emissions (ktCO2e)", "Scope 2 (Indirect)7 Asia Pacific",
+             "Total Scope 3 GHG Emissions (Upstream)", "Scope 3 downstream4", "Activity related to energy consumption (not scope 1 or scope 2)",
+             "Total Energy Consumption kWh Natural Gas", "Proportion of Scope 1 emissions subject to emissions- limiting regulations 4)",
+             "based) + Scope 3)", "Total waste gas"]
+    assert [x for x in parts if match_metric(x)] == []
+    whole = {"Scope 1 (including fugitives)": "ghg_scope1", "Scope 2 Purchased Electricity": "ghg_scope2", "Scope 1 emissions": "ghg_scope1",
+             "Scope 1 emissions from stationary combustion, mobile combustion and fugitive sources": "ghg_scope1",
+             "Total Scope 3 emissions (upstream and downstream)": "ghg_scope3", "Total water consumption (Billion U.S. Gallons)": "water_consumption",
+             "Scope 2 purchased electricity and steam": "ghg_scope2", "Total electricity and total energy consumption": "energy_total"}
+    assert {k: match_metric(k) for k in whole} == whole
+
+
+def test_running_text_index_pages_and_cut_off_labels():
+    sentence = "of customer transportation (Scope 3) by approximately metric tons of CO2e in total. CAL will continue"      # China Southern
+    assert reads_as_sentence(sentence, "72")
+    assert reads_as_sentence("Our main sources of Scope 1 emissions include emissions from refrigerant gases, natural gas", "1.0")   # Coles
+    assert not reads_as_sentence("The Group's total energy consumption for the year was", "815,158")                                # the figure follows
+    assert not reads_as_sentence("Total Scope 1 emissions (Break-up of the GHG into CO2, CH4, N2O, HFCs, PFCs, SF6, NF3, if available)", "12.5")
+    assert not reads_as_sentence("Gross Scope 1 GHG emissions including regulated emission trading schemes", "451")
+    assert rules([row("ghg_scope3", 2023, 72, "72", "tonnes", f"{sentence} | 72")]) == {"label"}
+    # GRI index: the page it is on
+    assert rules([row("ghg_scope1", 2020, 126, "126", None, "305-1 Direct (Scope 1) GHG emissions | 126")]) == {"label"}             # China Steel
+    assert rules([row("ghg_scope1", 2023, 7_000_000, "7", "million tonnes", "305-1 Direct (Scope 1) GHG emissions Operations page | 7")]) == {"label"}   # Copart
+    assert rules([row("ghg_scope1", 2020, 282, "282", "tonnes", "GRI 305-1: Greenhouse gas emissions, Scope 1, tCO2e | 282 301 340")]) == set()          # DNB
+    # "Scope 1 and | 2": the 2 is the rest of the label
+    assert rules([row("ghg_scope1", 2021, 2_000, "2", "tonnes", "Our greenhouse gas emissions (‘000s tCO2-e) Group Scope 1 and | 2")]) == {"label"}      # Commonwealth Bank
+    assert rules([row("ghg_scope1", 2019, 24_003, "24,003", "tonnes", "Total scope 1 and | 24,003 25,110")]) == {"label"}                               # Coloplast: 1 and 2
+    # energy rows kept as emissions
+    assert rules([row("ghg_scope2", 2018, 14_347, "14,347", None, "Energy consumption – Scope 2 (thousands of MMBtu) | 14,347 13,100")]) == {"label"}    # Cummins India
+    assert rules([row("ghg_scope2", 2023, 16_859, "16,859", "tonnes", "Scope 2 Electricity consumption – location-based | 16,859 15,100")]) == set()     # Credicorp
+
+
+def test_a_table_row_with_words_from_the_next_column_is_still_a_row():
+    cintas = row("ghg_scope1", 2019, 428_551, "428,551", "tonnes", "have both financial and physical impacts, Scope 1 (gross direct) | MTCO2e | 428,551 403,030 377,772")
+    balfour = row("ghg_scope2_location", 2020, 42_701, "42,701", "tonnes",
+                  "Group’s entire supply chain will require effective Scope 2 (location-based) | 42,701 41,779 35,938")
+    godrej = row("ghg_scope1", 2022, 447.97, "447.97", "tonnes",
+                 "Total direct GHG emissions (Scope 1) Includes emissions from DG sets and company owned vehicles. | tCO2e | 668.12 447.97")
+    castellum = row("ghg_scope2_market", 2017, 6_133, "6,133", "tonnes",
+                    "Scope 2 Includes electricity, district heating and cooling Market-based method | 3,991 0.9 5,764 1.4 6,133 1.0")
+    airbus = row("energy_total", 2019, 4_638_000, "4,638", "GWh", "Total energy consumption (excl. electricity generated by CHP on site for own use) | GWh | 3,774 3,815 4,638")
+    assert [label_hold(x) for x in (cintas, balfour, godrej, castellum, airbus)] == [None] * 5
+    fortum = row("ghg_scope1", 2020, 48_800_000, "48.8", "million tonnes", "31.7) million tonnes of CO2-eq. Scope 1 emissions were | 17.0 16.9 17.8 48.8")
+    assert reads_as_sentence("in the year 2020 it had 31.7) million tonnes of CO2-eq. Scope 1 emissions were", "48.8", count=4) and fortum
+
+
+def test_a_label_cut_before_its_2_is_joined_again():
+    from greenorb_worker.pdf import open_document
+    from greenorb_worker.tables import extract_page
+    from tests.conftest import make_pdf
+    pdf = make_pdf([[(40, 100, "tCO2e"), (300, 100, "2021"), (380, 100, "2022"), (460, 100, "2023"),
+                     (40, 114, "Scope 1 and"), (110, 114, "2"), (300, 114, "1,688"), (380, 114, "1,697"), (460, 114, "1,704")]])
+    page = open_document(pdf).page(1)
+    got = {(c.metric, c.fiscal_year): c.value for c in extract_page(page, doc_year=2023)}
+    assert got == {("ghg_scope12_total", 2021): 1688, ("ghg_scope12_total", 2022): 1697, ("ghg_scope12_total", 2023): 1704}
+
+
+def test_a_scale_in_the_rows_own_unit_cell():
+    amgen = row("ghg_scope12_total", 2021, 191, "191", "tonnes", "Total Carbon Scope 1 and 2 2 | 1,000 MT CO2Eq | 296 275 191 165 165")
+    assert value_fix(amgen)[0] == 191_000
+    assert value_fix({**amgen, "value": 191_000}) is None
+    either = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | Thousand MT CO2Eq | 1,029")
+    assert value_fix(either) is None                                                 # 1,029 or 1.029: nothing in the row says
+    settled = row("ghg_scope12_total", 2022, 1_029, "1,029", "tonnes", "Scope 1 and 2 | Thousand MT CO2Eq | 1,029 998.5")
+    assert value_fix(settled)[0] == 1_029_000
+    assert value_fix(row("ghg_scope1", 2022, 33_718, "33,718", "Mt (megatonnes)", "Scope 1 | MtCO2e | 33,718 23,721")) is None
+
+
+def test_more_ways_to_print_a_scale():
+    for text in ("ktons CO2e", "ktonnes", "Thousand tonCO2 eq", "k tonnes", "ths. t"):
+        assert total_factor(text, "ghg") == 1000, text
+    assert total_factor("Million TonCO2eq", "ghg") == 1e6
+    assert total_factor("m3 thousand", "water") == 1000 and total_factor("ths. m3", "water") == 1000
+    assert total_factor("tonnes", "ghg") == 1 and total_factor("metric tons", "ghg") == 1 and total_factor("bank tons", "ghg") == 1
+    cj = row("ghg_scope2", 2021, 1_422, "1,422", None, "Indirect GHG emissions(Scope2) Thousand tonCO2 eq | 1,372.5 1,301 1,422")
+    assert value_fix(cj)[0] == 1_422_000
+    cez = row("water_consumption", 2019, 105_309, "105,309", "m3", "Total water consumption | m3 thousand | 105,309 94,475 82,154")
+    assert value_fix(cez) is None                            # each number could be 105.309: left alone, and held beside its better rows
+
+
+def test_a_row_that_prints_its_scale_outranks_rows_that_do_not():
+    # Dow: most of its rows were stored as 26.48 t. The two whose unit cell says "millions metric tons" are right.
+    dow = [row("ghg_scope1", y, v, str(v), None, f"Scope 1 Emissions | {v} 27.1") for y, v in [(2018, 27.9), (2019, 27.4), (2020, 26.5), (2021, 28.4)]]
+    stated = [row("ghg_scope1", y, v * 1e6, str(v), "tonnes", f"Scope 1 GHG Emissions1 | millions metric tons CO2e | {v} 26.77") for y, v in [(2021, 28.39), (2022, 27.29)]]
+    assert held(dow + stated) == {r["id"] for r in dow}
+    # Canadian Pacific: "11,143" beside "1,000 MWh" is read the way the cell prints its own thousand
+    cp = row("energy_total", 2022, 11_143, "11,143", "MWh", "Total Energy Consumption3 | 1,000 MWh | 11,384 11,625 11,073 10,909 11,143")
+    assert value_fix(cp)[0] == 11_143_000
+    small = [fig("ghg_scope2", 2022, 320, quote="Scope 2 | 320", raw_value="320"), stated[0]]
+    assert held(small) == set()                          # another metric's scale says nothing about this one
+
+
+def test_a_parents_report_filed_under_its_indian_subsidiary():
+    rows = [fig("energy_total", 2019, 4_115_596, raw_unit="MMBtu", report_id=7), fig("ghg_scope1", 2019, 369_000, report_id=7),
+            fig("ghg_scope1", 2024, 9_800, report_id=8, quote="Total Scope 1 emissions (Break-up of the GHG into CO2, CH4) | 9,800"),
+            fig("ghg_scope1", 2022, 311_000, report_id=9, quote="Scope 1 | thousand metric tons | 311")]
+    found = company_checks([dict(r) for r in rows], country="India")
+    assert {i for i, (rule, _) in found.items() if rule == "company"} == {rows[0]["id"], rows[1]["id"], rows[3]["id"]}
+    assert "company" not in {rule for rule, _ in company_checks([dict(r) for r in rows], country="United States").values()}
+    assert match_metric("Scope 1 and Scope 2 Carbon Emissions Water Intake Waste Generation (1,000 MT) (1,000 CM) (MT)") is None
+
+
+def test_a_fall_that_is_undone_the_next_year():
+    cgn = [fig("ghg_scope2", 2022, 300_000), fig("ghg_scope2", 2023, 21), fig("ghg_scope2", 2024, 200_000)]
+    assert held(cgn) == {cgn[1]["id"]}
+    lasting = [fig("ghg_scope2_market", 2021, 90_000), fig("ghg_scope2_market", 2022, 80_000), fig("ghg_scope2_market", 2023, 20), fig("ghg_scope2_market", 2024, 0.0)]
+    assert held(lasting) == set()
+
+
+def test_numbers_that_cannot_be_the_figure():
+    other = row("ghg_scope3", 2024, 1_204_000, "1,204,000", "tonnes", "Total Scope 3 emissions | 1,204,000")
+    coles = row("ghg_scope2_location", 2024, 2_008, "2008", "tonnes", "► Scope 2 greenhouse gas emissions location-based (t CO2-e) | 2008")
+    assert held([coles, other]) == {coles["id"]}
+    assert held([coles]) == set()                              # nothing says how this report prints thousands
+    haier = row("ghg_scope2_market", 2021, 19.589, "19.589", "tonnes", "Scope 2 Market Based (purchase of electricity) | 38,834 34,332 19.589")
+    assert rules([haier]) == {"number"}
+    engie = row("ghg_scope1", 2022, 29_832.102, "29 832,102", "tonnes", "Scope 1 | 80,489,233 29 832,102")
+    assert rules([engie]) == {"number"}
+    amgen = [fig("ghg_scope2_market", 2021, 191_000), fig("ghg_scope12_total", 2021, 191)]
+    assert held(amgen) == {amgen[1]["id"]}
+    assert rules([fig("water_consumption", 2022, 1.227)]) == {"floor"}               # Bristol Myers Squibb
+
+
+def test_a_confirmed_climate_claim_is_not_filed_from_stored_pages():
+    from greenorb_worker.reflag import KEEP, READER, judge
+    claim = {"code": "NET_ZERO_NO_INTERIM", "evidence": {}, "company": "X", "page_count": 100}
+    assert judge({**claim, "rules_version": 4}, {}, {}) == (KEEP, {})
+    assert judge({**claim, "rules_version": 2}, {}, {})[0] == READER

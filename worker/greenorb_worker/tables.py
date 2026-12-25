@@ -11,12 +11,12 @@ Every value produced here is grounded by construction: it was read from the page
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from .metrics import METRICS, match_intensity, match_metric
+from .metrics import METRICS, match_intensity, match_metric, not_a_figure, reads_as_sentence
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
-from .units import SCALED_LABELS, UnitMatch, match_unit, plausible, plausible_for, ratio_unit, scale_label
+from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, plausible, plausible_for, ratio_unit, scale_label
 from .units import TOTAL_MIN, credible_total
 
 
@@ -308,6 +308,17 @@ def _year_row(values: list[Cell], label: str, doc_year: int | None) -> bool:
 INTENSITY_MAX = {"ghg": 20_000.0, "energy": 200_000.0, "water": 5_000_000.0, "waste": 100_000.0}
 
 
+_HALF_LABEL = re.compile(r"scope\s*1\s*(?:\band|&|\+)\s*$", re.I)
+
+
+def _rejoin(labels: list[Cell], units: list[Cell], values: list[Cell]) -> tuple[list[Cell], list[Cell], list[Cell]]:
+    """"Scope 1 and | 2 1,688 1,697": the 2 (or 2 with a footnote digit) belongs to the label. Joined again, the row
+    is the Scope 1 + 2 total it was printed as, not Scope 1."""
+    if len(values) >= 2 and labels and re.fullmatch(r"2\d?", values[0].text.strip()) and _HALF_LABEL.search(" ".join(c.text for c in labels)):
+        return [*labels, replace(values[0], text="2")], units, values[1:]
+    return labels, units, values
+
+
 _ENERGY_UNIT = re.compile(r"\b(?:[kMGT]Wh|[GTP]J|MMBtu)\b|kilowatt|megawatt|gigajoule", re.I)
 _GHG_UNIT = re.compile(r"co2|\bghg\b|carbon\s+dioxide", re.I)
 
@@ -361,6 +372,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
     # Rows above this page's first own header may belong to the table carried over from the previous page.
     first_header = next((k for k, r in enumerate(rows) if len(_header_columns(r, doc_year)) >= 2), len(rows)) if prev else 0
     parts = [_row_parts(r) for r in rows]
+    parts = [_rejoin(*p) for p in parts]
     has_values = [bool(v) and any(parse_number(c.text, locale) is not None or is_null_token(c.text) for c in v) for _, _, v in parts]
     out: list[Candidate] = []
 
@@ -477,8 +489,11 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 continue
         if not intensity and _other_measure(f"{' '.join(c.text for c in units)} {label_text}", family):
             continue  # "Scope 2 from energy used | million kWh": the row is the electricity, not the emissions
+        printed = [c for c in values if parse_number(c.text, locale) is not None]
+        if not intensity and printed and reads_as_sentence(label_text, printed[0].text, count=len(printed), unit_cell=bool(units)):
+            continue  # running text beside a number: the prose reader decides what it says
         for text in ([] if intensity else [" ".join(c.text for c in units), label_text, below]):
-            if text and (u := match_unit(text, family)):
+            if text and (u := match_row_unit(text, family)):
                 unit, unit_src = u, text
                 break
         if unit is None:
@@ -494,6 +509,8 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                     break
         if unit is None and carried and not intensity and (u := match_unit(prev.caption, family)):
             unit, unit_src = u, prev.caption
+        if not intensity and printed and not_a_figure(label_text, printed[0].text, len(printed), unit is not None, metric):
+            continue
         notes: list[str] = []
         conf = 0.82
         if carried:

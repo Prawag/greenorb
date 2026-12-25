@@ -24,14 +24,22 @@ def _norm(s: str) -> str:
 
 
 # Order matters: most specific first. Patterns run on the original-case text with re.I unless noted.
+# Chinese, Japanese and Korean reports count in ten thousands (万) and hundred millions (亿): "10,000 tonnes",
+# "Ten thousand tons of", "0,000s", "100 million tonnes". The figure beside them is that many times larger.
+_TEN_K = r"(?:\b(?:ten|10)[\s-]*thousands?|\b10\s?k\b|(?<![\d,.])10[,.]?000|(?<![\d,.])0,000s?|[万萬])"
+_HUNDRED_M = r"(?:\b(?:a\s+|one\s+)?(?:100|hundred)\s+millions?|[亿億])"
+_TONNE = r"\s*-?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?\b|tons?\b|mt\b|t\b|tco2|吨|噸)"
+_CUBIC = r"\s*-?\s*(?:of\s+)?(?:m3\b|cubic\s*met(?:re|er)s?|kl\b|立方米)"
 _GHG = [
+    (_HUNDRED_M + _TONNE, 1e8, "hundred million tonnes"),
+    (_TEN_K + _TONNE, 1e4, "ten thousand tonnes"),
     (r"\b(?:billion|bn)\s*(?:metric\s*)?(?:tonnes?|tons?|t)\b", 1e9, "billion tonnes"),
-    (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)\b|\bmn\s*(?:tonnes?|t)\b|\bmmt\b|\bmmtco2e?\b|\bmt\s*mn\b|\bmillions?\s+(?:of\s+)?tco2", 1e6, "million tonnes"),
+    (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)(?:\b|(?=co2))|\bmn\s*(?:tonnes?|t)\b|\bmmt\b|\bmmtco2e?\b|\bmt\s*mn\b|\bmillions?\s+(?:of\s+)?tco2", 1e6, "million tonnes"),
     (r"(?:^|[^A-Za-z])Mt\s*(?:CO2|CO|of\s+CO2|e\b|\b)", 1e6, "Mt (megatonnes)"),  # case-sensitive below
-    (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)\b|\bthousands?\s+(?:of\s+)?tco2|\b1[,.]000\s*-?\s*t(?:onnes?|ons?)?\b|\bkilo\s*-?\s*tonnes?\b|\bkt\s*co2|\bkt\b|\bktco2e?\b|\bgg\b|['’]\s*000\s*(?:metric\s*)?(?:tonnes?|tons?|t\b|tco2)|\(\s*['’]?000s?\s*\)|\b000\s*t(?:co2e?)?\b|in\s+thousands", 1e3, "thousand tonnes"),
+    (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?|mt|t)(?:\b|(?=co2))|\bths\.?\s*(?:tonnes?|tons?|t)\b|\bk\s?-?tonn?e?s?\b|\bthousands?\s+(?:of\s+)?tco2|\b1[,.]000\s*-?\s*t(?:onnes?|ons?)?\b|\bkilo\s*-?\s*tonnes?\b|\bkt\s*co2|\bkt\b|\bktco2e?\b|\bgg\b|['’]\s*000\s*(?:metric\s*)?(?:tonnes?|tons?|t\b|tco2)|\(\s*['’]?000s?\s*\)|\b000\s*t(?:co2e?)?\b|in\s+thousands", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b", 0.907185, "short tons"),
     (r"\bkg\s*co2|\bkilograms?\b|\bkgco2e?\b", 1e-3, "kilograms"),
-    (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?\b|\btco2e?\b|\bt\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b", 1.0, "tonnes"),
+    (r"\bmetric\s*tonnes?|\bmetric\s*tons?|\btonnes?|\btons?(?:\b|(?=co2))|\btco2e?\b|\bt\s*co2|\bmtco2e?\b|\bmt\s*co2|\bmt\b", 1.0, "tonnes"),
 ]
 
 _ENERGY = [
@@ -51,17 +59,21 @@ _ENERGY = [
 ]
 
 _WATER = [
+    (_HUNDRED_M + _CUBIC, 1e8, "hundred million m3"),
+    (_TEN_K + _CUBIC, 1e4, "ten thousand m3"),
     (r"\bbillion\s*lit(?:re|er)s?\b", 1e6, "billion litres"),
     (r"\bmillions?\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?|kl\b|kilo\s*-?\s*lit(?:re|er)s?)|\bmcm\b|\bmn\s*m3\b", 1e6, "million m3"),
     (r"\bmillion\s*gallons?\b", 3785.41, "million gallons"),
     (r"\bmegalit(?:re|er)s?\b|\bmega\s*lit(?:re|er)s?\b|\bmillion\s*lit(?:re|er)s?\b|\bML\b", 1e3, "megalitres"),  # ML case-sensitive
-    (r"\bthousands?\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?)\b|['’]\s*000\s*m3|\b000\s*m3\b|\bthousand\s*kl\b", 1e3, "thousand m3"),
+    (r"\b(?:thousands?|ths\.?)\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?)\b|\b(?:m3|cubic\s*met(?:re|er)s?)\s+thousands?\b|['’]\s*000\s*m3|\b000\s*m3\b|\bthousand\s*kl\b", 1e3, "thousand m3"),
     (r"\bkilo\s*-?\s*lit(?:re|er)s?\b|\bkl\b|\bm3\b|\bcubic\s*met(?:re|er)s?\b|\bcbm\b", 1.0, "m3"),
     (r"\bgallons?\b", 0.00378541, "gallons"),
     (r"\blit(?:re|er)s?\b", 1e-3, "litres"),
 ]
 
 _WASTE = [
+    (_HUNDRED_M + _TONNE, 1e8, "hundred million tonnes"),
+    (_TEN_K + _TONNE, 1e4, "ten thousand tonnes"),
     (r"\bmillions?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?)\b", 1e6, "million tonnes"),
     (r"\bthousands?\s*(?:of\s+)?(?:metric\s*)?(?:tonnes?|tons?)\b|\bkilo\s*-?\s*tonnes?\b|\bkt\b|['’]\s*000\s*t", 1e3, "thousand tonnes"),
     (r"\bshort\s*tons?\b", 0.907185, "short tons"),
@@ -103,21 +115,40 @@ def match_unit(text: str | None, family: str) -> UnitMatch | None:
     return None
 
 
+_WATER_TONNES = re.compile(r"\b(?:metric\s+)?(?:tonnes?|tons?)\b", re.I)
+
+
+def match_row_unit(text: str | None, family: str) -> UnitMatch | None:
+    """match_unit for text that belongs to the row itself (its unit cell or label). There, and only there, a tonne of
+    water is a cubic metre: a caption that says "tonnes" may be about another row."""
+    u = match_unit(text, family)
+    if u is None and family == "water" and text and _WATER_TONNES.search(_norm(text)):
+        if re.search(_TEN_K + _TONNE, _norm(text), re.I):
+            return UnitMatch(1e4, "m3", "ten thousand m3")
+        return UnitMatch(1.0, "m3", "m3")
+    return u
+
+
 # Unit labels that already include their scale ("million tonnes", "megalitres"): never scale these twice.
 SCALED_LABELS = {
     "billion tonnes", "million tonnes", "Mt (megatonnes)", "thousand tonnes", "billion litres", "million m3",
     "million gallons", "megalitres", "thousand m3",
+    "ten thousand tonnes", "hundred million tonnes", "ten thousand m3", "hundred million m3",
 }
 
 _MONEY = r"(?:₹|\brs\.?|\binr\b|\brupees?\b|\busd\b|\$|€|\beur\b)"
 # "per ₹ crore", "/ crore of turnover", "₹ in lakh": a money amount or an intensity denominator, not a scale.
 _NOT_A_SCALE = re.compile(
-    rf"(?:\bper\b|/)\s*(?:{_MONEY}\s*)?(?:in\s+)?(?:lakhs?|lacs?|crores?|millions?|mn|thousands?)\b"
+    rf"(?:\bper\b|/)\s*(?:{_MONEY}\s*)?(?:in\s+)?(?:lakhs?|lacs?|crores?|millions?|mn|thousands?|ten\s+thousand|10\s*thousand|10[,.]?000)\b"
     rf"|{_MONEY}\s*(?:in\s+)?(?:lakhs?|lacs?|crores?|millions?|mn|billions?|bn|thousands?)\b"
     rf"|(?:lakhs?|lacs?|crores?)\s+(?:of\s+)?(?:rupees|turnover|revenue)",
     re.I,
 )
+_COUNTED = r"\s*-?\s*(?:of\s+)?(?:metric|standard|tonnes?\b|tons?\b|t\b|tce\b|m3\b|cubic|kl\b|kwh\b|mwh\b|gj\b|tj\b|mj\b|kilowatt|lit(?:re|er)s?)"
 _SCALES = [
+    (re.compile(_HUNDRED_M + _COUNTED, re.I), 1e8, "hundred million"),
+    # "10,000" counts as a scale only right before a unit: "10,000 employees" is not one.
+    (re.compile(rf"\b(?:ten|10)[\s-]*thousands?\b|\b10\s?k\b{_COUNTED}|(?<![\d,.])0,000s?\b|(?<![\d,.])10[,.]?000{_COUNTED}|[万萬]", re.I), 1e4, "ten thousand"),
     (re.compile(r"\bcrores?\b|\bcr\.?(?=\s*(?:kl|lit|gj|kwh|units?)\b)", re.I), 1e7, "crore"),
     (re.compile(r"\blakhs?\b|\blacs?\b", re.I), 1e5, "lakh"),
     (re.compile(r"\bin\s+billions?\b|\(\s*billions?\s*\)|\b(?:billion|bn)\s+(?=[a-z])", re.I), 1e9, "billion"),
@@ -251,7 +282,7 @@ def plausible(value: float, canonical: str) -> bool:
 
 # Totals smaller than these are a dropped scale, a footnote number or a unit printed wrongly ("Joule" for
 # gigajoule), never a company's year: one household uses about 5 MWh.
-TOTAL_MIN = {"energy_total": 100.0, "water_withdrawal": 10.0}
+TOTAL_MIN = {"energy_total": 100.0, "water_withdrawal": 10.0, "water_consumption": 10.0}
 
 
 def credible_total(metric: str, value: float | None) -> bool:
@@ -269,3 +300,16 @@ def total_factor(unit_text: str | None, family: str) -> float | None:
         return None
     scale = scale_label(unit_text)[0] if u.label not in SCALED_LABELS else 1.0
     return u.factor * scale
+
+
+def counted_in(text: str | None) -> str | None:
+    """"ten thousand" or "hundred million" when a row's own text says its figures are counted that way."""
+    name = scale_label(text)[1]
+    if name in ("ten thousand", "hundred million"):
+        return name
+    t = _norm(text or "")
+    for family in ("ghg", "water"):
+        u = match_unit(t, family)
+        if u and u.label.startswith(("ten thousand", "hundred million")):
+            return " ".join(u.label.split()[:2])
+    return None

@@ -29,7 +29,8 @@ SCOPE2_KEYS = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 # 3: claims need the company's own stated status or pledge; restatements only on the later report
 # 4: a signal needs figures that pass the cross-checks (audit.py): not held, and under a row label that reads as
 #    the metric. A restatement is a signal from 25%, not 5%.
-RULES_VERSION = 4
+# 5: the row label checks also cover part rows (one source, place or business), running text and index pages.
+RULES_VERSION = 5
 
 SIGNALS = frozenset({"YOY_SWING", "SCOPE_SUM_MISMATCH", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL",
                      "NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"})
