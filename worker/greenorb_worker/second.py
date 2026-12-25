@@ -84,6 +84,8 @@ def _same_number(a: object, b: object, style: str | None) -> bool:
     x, y = _digits(a), _digits(b)
     if len(x) >= 4 and x == y:
         return True
+    if len(x) != len(y) and len(x.rstrip("0")) >= 3 and x.rstrip("0") == y.rstrip("0"):
+        return True                                  # "758,000" and "758 (thousand tonnes)"
     p, q = parse_number(str(a), style or "us"), parse_number(str(b), style or "us")
     return p is not None and q is not None and p != 0 and abs(p - q) <= 1e-6 * abs(p)
 

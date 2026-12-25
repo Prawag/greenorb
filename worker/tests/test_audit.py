@@ -464,3 +464,16 @@ def test_an_objection_needs_two_readers(monkeypatch):
     assert says(got) == ["part", "yes"] and got[1]["seconded"].startswith("strong")
     got = second.read_until_agreed([Reader("light", None), Reader("strong", [f(), third])], "X", "page", rows)
     assert says(got) == ["yes", "yes"]
+
+
+def test_one_source_a_targets_part_and_a_table_of_countries():
+    page = "INDICATOR 2022 2021 2020\nScope 1 GHG emissions [tonnes CO2e] 6,568 4,911 9,598\nScope 1 GHG emissions from combustion of natural gas and diesel [tonnes CO2e] 4,815 3,469 7,534"
+    k = _see(page, "ghg_scope1", "7,534", 2020, "Scope 1 GHG emissions from combustion of natural gas and diesel | [tonnes CO2e] | 4,815 3,469 7,534")
+    assert k.label == "part" and "9,598" in k.why["label"]
+    assert _see(page, "ghg_scope1", "9,598", 2020, "Scope 1 GHG emissions | [tonnes CO2e] | 6,568 4,911 9,598").label == "total"
+    page = "GHG Emissions (tonnes CO2e) 2020 2021\nGross Scope 3 Emissions, Total 2,601 2,561\nGross Scope 3 Emissions, SBTi Boundary 2,400 2,370"
+    assert _see(page, "ghg_scope3", "2,370", 2021, "Gross Scope 3 Emissions, SBTi Boundary | 2,400 2,370").label == "part"
+    page = "CO2 Emissions by Country Unit: tons-CO2\nCountry Scope 2018 2019 2020 2021 2022\nTotal of Scope 1+2 4840 4590 4330 3870 3270\nScope 1 1810 1910 1840 4900 5100\nTotal group Scope 1 9810 9910 9840 9900 9100"
+    assert not _see(page, "ghg_scope12_total", "4330", 2020, "Total of Scope 1+2 | 4840 4590 4330 3870 3270").whole
+    assert not _see(page, "ghg_scope1", "5100", 2022, "Scope 1 | 1810 1910 1840 4900 5100").whole
+    assert _see(page, "ghg_scope1", "9100", 2022, "Total group Scope 1 | 9810 9910 9840 9900 9100").whole
