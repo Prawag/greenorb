@@ -176,6 +176,36 @@ def other_reader(r, text):
     return ("NOHEAD" if not skipped else "NOCOUNT", None, skipped)
 
 
+NAMED = _re.compile(r"(?:[A-Z][\w&.'’-]*[ ]){1,4}(?:Limited|Ltd|Inc|Corporation|Corp|Group|Company|Bank|plc|PLC|AG|N\.V|S\.A|SE|ASA|AB|Holdings|Industries)\b")
+DANGER = _re.compile(r"\b(?:reductions?|reducing|reduced|savings?|saved|avoid\w*|offsets?|offsetting|credits?|removals?|remov\w+|sequest\w*|targets?|goals?|objectives?|planned|forecast\w*|project(?:ed|ions?)|expected|budget\w*|"
+                     r"scenarios?|pro\s?forma|simulat\w+|estimat\w+|cumulative|accumulated|averages?|quarter\w*|months?|half[\s-]year|h[12]|q[1-4]|samples?|pilot|selected|examples?|case\s+stud\w+|of\s+which|"
+                     r"financed|portfolio|clients?|customers?|tenants?|suppliers?|contractors?|investees?|peers?|benchmark\w*|industry|sector|competitors?|products?|lifecycle|life\s+cycle|"
+                     r"intensit\w+|per\s+(?:tonne|ton|unit|employee|fte|million|m2|sqm|capita|square|\w+\s+of)|ratio|rate|biogenic|outside\s+of\s+scopes?|out\s+of\s+scopes?)\b", _re.I)
+
+
+def words_around(r, text):
+    """What stands above a figure that could make it something else, if its own label does not say so: for reading by eye."""
+    lines = text.split("\n")
+    raw = str(r["raw_value"] or "").strip()
+    i = ev.find_row(lines, r["quote"] or "", raw)
+    if i is None:
+        return None
+    label = ((r["quote"] or "").split(" | ")[0] + " " + lines[i]).lower()
+    out, seen_rows = [], 0
+    for u in range(i - 1, max(-1, i - 9), -1):
+        hits = [m.group(0) for m in DANGER.finditer(lines[u]) if m.group(0).lower() not in label]
+        if hits and len(lines[u].split()) <= 22:
+            out.append((i - u, hits[0].lower(), " ".join(lines[u].split())[:86]))
+        if len(set(years_plain(lines[u]))) >= 2:
+            break
+    if i + 1 < len(lines):
+        for d in range(i + 1, min(len(lines), i + 3)):
+            hits = [m.group(0) for m in _re.finditer(r"\b(?:reductions?|savings?|avoided|offsets?|total\s+reduction)\b", lines[d], _re.I) if m.group(0).lower() not in label]
+            if hits and len(lines[d].split()) <= 16:
+                out.append((i - d, hits[0].lower(), " ".join(lines[d].split())[:86]))
+    return out[:2]
+
+
 import re
 FORM = re.compile(r"break\s*-?\s*up|\(?\s*A\s*\+\s*B|total\s+volume\s+of\s+water|\(\s*i\s*\+\s*ii|gross\s+(?:scope\s*[123]\s+ghg|location-based\s+scope|market-based\s+scope)|total\s+gross\s+indirect", re.I)
 groups_kept = {}
@@ -199,9 +229,11 @@ conn = db.connect(os.environ["DATABASE_URL"])
 print("TLS", conn.pgconn.ssl_in_use, conn.info.get_parameters().get("sslmode"), conn.execute("SELECT 1 AS one").fetchone())
 t0 = time.time()
 from greenorb_worker import directory
+from greenorb_worker import owner as OW
 ALL = db.audit_rows(conn)
 print("ROWS", len(ALL), f"{time.time() - t0:.0f}s")
 companies = {c["id"]: c for c in conn.execute("SELECT id, name, country, hq_city, hq_state, sector, aliases FROM esg.companies").fetchall()}
+DIRECTORY = [(c["name"], OW.core(c["name"])) for c in companies.values()]
 todo = directory.plan(list(companies.values()))
 into = {dup: keep for keep, _, dup, _ in todo["merge"]}
 moves = {rid: to for rid, _, to, _ in directory.reports_to_move(conn)}
@@ -235,6 +267,9 @@ for i in range(0, len(ids), 80):
     by = {}
     for r in rows:
         by.setdefault(r["company_id"], []).append(r)
+    PAGES_OF = {}
+    for (rid_, pg_), t_ in texts.items():
+        PAGES_OF.setdefault(rid_, []).append(t_)
     for cid, rs in by.items():
         seen = {}
 
@@ -278,6 +313,25 @@ for i in range(0, len(ids), 80):
             if r["id"] in renamed:
                 n["renamed " + r["metric"] + ">" + renamed[r["id"]]] += 1
                 r["metric"] = renamed[r["id"]]
+        for rid_ in sorted({r["report_id"] for r in rs if r["id"] not in checks}):
+            o = OW.whose(rs[0]["name"], PAGES_OF.get(rid_, []), DIRECTORY, aliases=[*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])])
+            full_ = [OW.plain(t) for t in PAGES_OF.get(rid_, [])]
+            mine_ = OW.core(rs[0]["name"])
+            others_ = {}
+            for nm, c in DIRECTORY:
+                if len(c.strip()) >= 5 and c != mine_ and c.strip() not in mine_ and mine_.strip() not in c and c.strip().replace(" ", "-") not in OW._ORDINARY and not (len(c.split()) == 1 and c.strip() in OW.GENERIC):
+                    k_ = sum(1 for p_ in full_ if c in p_)
+                    if k_:
+                        others_[nm] = k_
+            n["reports shown"] += 1
+            top = sorted(others_.items(), key=lambda kv: -kv[1])[:4]
+            named_ = collections.Counter(" ".join(m_.group(0).split())[:44] for t in PAGES_OF.get(rid_, []) for m_ in NAMED.finditer(t))
+            heads_ = [h_[:60] for h_, _n in OW.running_heads(PAGES_OF.get(rid_, []), 0.34)[:2]]
+            edge = " / ".join(heads_) or " … ".join(" ".join(x.split())[:58] for x in ([y for y in (PAGES_OF.get(rid_) or [""])[0].split("\n") if len(y.split()) >= 2][:1] + [y for y in (PAGES_OF.get(rid_) or [""])[0].split("\n") if len(y.split()) >= 2][-1:]))
+            if True:
+                lines.append(f"P {rid_}|{rs[0]['name'][:30]}|own {o.own}+{o.weak}/{len(full_)}|{'; '.join(f'{a} {b}' for a, b in named_.most_common(3))}|{edge}")
+            if not o.own or (top and top[0][1] >= max(2, o.own)) or len(others_) >= 4:
+                lines.append(f"O {rid_}|{rs[0]['name'][:26]}|own {o.own}+{o.weak}/{len(full_)}|{len(others_)} others|{', '.join(f'{a[:22]} {b}' for a, b in top)}|{'moved' if rid_ in moves else ''}|{edge}")
         groups = collections.OrderedDict()
         for r in rs:
             was, now = r["held_reason"] is None, r["id"] not in checks
@@ -314,6 +368,11 @@ for i in range(0, len(ids), 80):
                             lines.append(f"W {two[:34]}|{rs[0]['name'][:18]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|{r['report_id']}:{r['page']}|{r['raw_value']}|{kk.seen}|{kk.unit}|{(r['method'] or '')[:5]}|{float(fixes[r['id']][0] if r['id'] in fixes else r['value']):.6g}")
                     if o[0] in ("YEAR", "YEAR?") or (o[0] == "ONE" and o[1] and int(r["fiscal_year"]) not in o[1]):
                         lines.append(f"X {o[0]}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{str(o[1])[:40]}|{o[2]}|{kk.seen}/{kk.year}|{confirmed(r, rs, checks)}")
+                if kk and r["metric"] in SH and (r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:80]) not in groups_kept:
+                    around = words_around(r, texts.get((r["report_id"], r["page"]), ""))
+                    for d, word, line in (around or [])[:2]:
+                        n["words around"] += 1
+                        lines.append(f"T {word}|{d}|{SH[r['metric']]}|{rs[0]['name'][:18]}|{r['report_id']}:{r['page']}|{r['raw_value']}|{confirmed(r, rs, checks)}|{(r['quote'] or '').split(' | ')[0][-44:]}|{line}")
                 UNITS[r["id"]] = (k.unit if (k := seen.get((r["id"], float(r["value"])))) else "-")
                 groups_kept.setdefault((r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:80]), []).append((r["id"], r["fiscal_year"], r["raw_value"], confirmed(r, rs, checks), rs[0]["name"], float(fixes[r["id"]][0] if r["id"] in fixes else r["value"])))
                 keep.append(r["id"])
