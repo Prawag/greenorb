@@ -537,6 +537,18 @@ def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[
     return sibling
 
 
+def scaled_above(lines: list[str], i: int, family: str, own: UnitMatch) -> str | None:
+    """A scale that the table's heading states and the row's own label does not: "Water withdrawal by source (in 000'
+    kilolitres) | ... | Total volume of water withdrawal (in kilolitres) 13,079.5". One of the two is a slip."""
+    for u in range(i - 1, max(-1, i - 11), -1):
+        if _figures(re.sub(r"(?<!\d)0{3}(?!\d)", " ", lines[u])) or not re.search(r"\bwater\b|\bwaste\b|\benergy\b|\bemissions?\b", lines[u], re.I):
+            continue
+        said = stated_unit(lines[u], family)
+        if said is not None:
+            return said.label if any(abs(said.factor / own.factor / k - 1) < 0.001 for k in (1e3, 1e5, 1e6)) else None
+    return None
+
+
 def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
     """The one unit a page states for this family, wherever it stands. None when it states none, or two that differ."""
     found = {u.factor: u for line in lines if (u := stated_unit(line, family))}
@@ -605,6 +617,12 @@ _ONE_WASTE = re.compile(r"\bnon[\s-]?hazardous\b|\bhazardous\b", re.I)
 _VERB = re.compile(r"\b(?:is|are|was|were|has|have|had|been|being|which|we|installed|implemented|covered|covers)\b", re.I)
 
 
+def _some_part(line: str) -> re.Match | None:
+    """_SOME in a title. "Corbin Russwin manufacturing facility in Berlin, Connecticut" is a picture's caption."""
+    m = _SOME.search(line)
+    return None if m and m.group(0).lower().startswith("manufacturing") and not _MEASURE.search(line) and not re.search(r"\bonly\b", line, re.I) else m
+
+
 def _is_prose(line: str) -> bool:
     """A sentence, or a piece of one, that stands above the table by chance: "Also in our manufacturing plant we have"."""
     words = line.split()
@@ -620,7 +638,7 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
         if _figures(line) or len(line.split()) > 16 or not _MEASURE.search(line) or _is_prose(line):
             continue
         for title in (line, lines[u - 1] if u and not _figures(lines[u - 1]) and len(lines[u - 1].split()) <= 16 else ""):
-            if (m := _SOME.search(title)) and not _SOME.search(own) and not _is_prose(title):
+            if (m := _some_part(title)) and not _SOME.search(own) and not _is_prose(title):
                 return " ".join(title[max(0, m.start() - 30): m.end()].split())
         if family == "ghg" and _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
             return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
@@ -703,7 +721,7 @@ def title_of_part(lines: list[str], u: int, known: frozenset[str] = frozenset())
     """The part of the company that a table's title or heading (line u) names: "(PFRL Division)", "of Subsidiary HQ
     Buildings", "U.S. rental facilities and fleet". None when it names none."""
     for line in lines[max(0, u - 3): u + 1]:
-        if (m := _BUILDINGS.search(line)) or (len(line.split()) <= 24 and (m := _SOME.search(line)) and not _figures(line) and not _is_prose(line)):
+        if (m := _BUILDINGS.search(line)) or (len(line.split()) <= 24 and (m := _some_part(line)) and not _figures(line) and not _is_prose(line)):
             return " ".join(m.group(0).split())
         # "TOTAL GHG EMISSIONS BY ORIGIN - BIOTEST*": a subsidiary's table, titled in capitals like the group's.
         if (m := _TITLE_OF.search(line.strip())) and m.group(1) == m.group(1).upper() and line.strip().upper() == line.strip():
@@ -1258,6 +1276,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 heading = next((u for u in range(out.line - 1, max(-1, out.line - 41), -1) if len(set(years_in(lines[u]))) >= 2), None) if out.line is not None else None
                 out.near = where == ROW or (where == CAPTION and (out.line - at <= 12 or (heading is not None and at >= heading - 3)))
 
+    if out.unit == ROW and own is not None and out.line is not None and own.factor and (above := scaled_above(lines, out.line, family, own)):
+        out.unit = CONFLICT
+        out.why["unit"] = f"its label says \"{own.label}\", the heading of the table \"{above}\""
     if out.unit in (ROW, CAPTION, PAGE) and unit.label not in SCALED_LABELS and out.line is not None:
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
         if (scale := table_scale(lines, out.line, head.line if head else None)):

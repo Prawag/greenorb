@@ -502,7 +502,7 @@ def read_as_part(row: dict) -> str | None:
     return f"Read on its page: {what}." if what else None
 
 
-_TWO_ROWS = re.compile(r"^\W*total\s+(?:volume\s+of\s+water|energy\s+consum\w+|waste\s+generat\w+)\b.*\bintensity\b", re.I)
+_TWO_ROWS = re.compile(r"^\W*total\s+(?:volume\s+of\s+water|energy\s+consum\w+|waste\s+generat\w+)\b[^()]*\([^()]*\).*\bintensity\b", re.I)
 
 
 def label_hold(row: dict) -> str | None:
