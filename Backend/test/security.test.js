@@ -252,6 +252,13 @@ describe.skipIf(!url)('attacks on a running API (Postgres)', () => {
     expect(codes.slice(20).every((x) => x === 429)).toBe(true);
   });
 
+  it('does not hold a signed-in reviewer to a visitor’s allowance, only someone with a wrong token', async () => {
+    const app = start({ RATE_LIMIT_PER_MIN: '4' });
+    const codes = async (headers) => { const out = []; for (let i = 0; i < 9; i += 1) out.push((await request(app).get('/api/companies/facets').set(headers)).status); return out; };
+    expect((await codes(auth)).every((x) => x === 200)).toBe(true);
+    expect((await codes({ authorization: 'Bearer not-the-token' })).filter((x) => x === 200)).toHaveLength(4);
+  });
+
   it('answers only what comes through our website once the secret is set', async () => {
     const app = start({ ORIGIN_SECRET: SECRET });
     const site = { 'x-greenorb-origin': SECRET };

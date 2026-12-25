@@ -87,3 +87,47 @@ def test_a_heading_with_a_base_year_or_a_target():
     assert years("20242", "2023", "20221") == [2024, 2023, 2022]
     assert years("20151", "20234", "20312") == []                    # figures without separators
     assert years("2001", "2024", "1998") == []                       # in no order: figures that look like years
+
+
+def _read(cells, year):
+    from tests.conftest import make_pdf
+    cands = extract_page(open_document(make_pdf([cells])).page(1), doc_year=year)
+    return {(c.metric, c.fiscal_year): c.value for c in cands}
+
+
+def test_columns_that_say_whose_year_it_is():
+    """Ford Otosan 2022: a plant in Romania joined in 2022. A dash is a year's cell as well: read by count, 2021's figure became 2020's."""
+    xs = (250, 310, 370, 430, 490)
+    got = _read([(40, 100, "Greenhouse Gas Emissions (ton CO2e)"), *zip(xs, [100] * 5, ("2020 TR", "2021 TR", "2022 TR", "2022 RO", "2022 Total")),
+                 (40, 114, "Scope 1"), *zip(xs, [114] * 5, ("80,098", "88,051", "92,464", "22,460", "114,924")),
+                 (40, 128, "Scope 3"), *zip(xs, [128] * 5, ("-", "76,923,524", "78,263,847", "12,962,446", "91,226,293"))], 2023)
+    assert {k: v for k, v in got.items() if v} == {("ghg_scope1", 2020): 80098, ("ghg_scope1", 2021): 88051, ("ghg_scope1", 2022): 114924,
+                                                   ("ghg_scope3", 2021): 76923524, ("ghg_scope3", 2022): 91226293}
+
+
+def test_a_column_for_the_change_between_two_years():
+    """3M's 2024 report ends in 2023: "RY-2023 | RY-2022 | RY-2021 | 2022-2023"."""
+    xs = (300, 370, 440, 510)
+    got = _read([(40, 100, "Metric"), (200, 100, "Metric units"), *zip(xs, [100] * 4, ("RY-2023", "RY-2022", "RY-2021", "2022-2023")),
+                 (40, 114, "Total energy use"), (200, 114, "MWh"), *zip(xs, [114] * 4, ("7,510,000", "8,190,000", "8,370,000", "-8.30"))], 2024)
+    assert got == {("energy_total", 2023): 7510000, ("energy_total", 2022): 8190000, ("energy_total", 2021): 8370000}
+
+
+def test_a_second_table_with_one_year_of_its_own():
+    """CRISIL: the only column of the lower table stands where the upper one has 2021."""
+    got = _read([(40, 100, "Parameter"), (300, 100, "2023"), (380, 100, "2022"), (460, 100, "2021"),
+                 (40, 114, "Total volume of water withdrawal (in kilolitres)"), (300, 114, "30,000"), (380, 114, "28,000"), (460, 114, "12,000"),
+                 (40, 200, "Water withdrawal at our own offices"),
+                 (40, 214, "Parameter"), (460, 214, "2023"),
+                 (40, 228, "Total volume of water withdrawal (in kilolitres)"), (460, 228, "7,404")], 2023)
+    assert got[("water_withdrawal", 2021)] == 12000 and got[("water_withdrawal", 2023)] in (30000, 7404)
+
+
+def test_the_parent_its_subsidiaries_and_their_sum():
+    """Granules: three columns under each year. The company's figure is the sum."""
+    xs = (230, 285, 340, 400, 455, 510)
+    got = _read([(40, 86, "GHG Emissions Profile, tCO2 eq"), (250, 86, "Emission Profile for FY 23"), (420, 86, "Emission Profile for FY 24"),
+                 *zip(xs, [100] * 6, ("GIL", "All", "GIL", "GIL", "All", "GIL")),
+                 (40, 128, "Total Scope 1 emissions"), *zip(xs, [128] * 6, ("56,265", "1,551", "57,816", "56,254", "2,001", "58,254")),
+                 (40, 142, "Total Scope 3 emissions"), *zip(xs, [142] * 6, ("6,14,113", "11,123", "6,25,236", "6,33,837", "32,857", "6,66,694"))], 2024)
+    assert got == {("ghg_scope1", 2023): 57816, ("ghg_scope1", 2024): 58254, ("ghg_scope3", 2023): 625236, ("ghg_scope3", 2024): 666694}

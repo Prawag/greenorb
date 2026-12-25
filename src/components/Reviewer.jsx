@@ -1,21 +1,25 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { KeyRound, LogOut } from 'lucide-react';
 import { Logo } from './Logo.jsx';
 import { Notice } from './ui.jsx';
-import { api, signIn, signOut, upgradeToken } from '../api.js';
+import { api, getToken, signIn, signOut, upgradeToken } from '../api.js';
 
 const ReviewerCtx = createContext({ isReviewer: false, enabled: false, open: () => {}, signOut: () => {} });
 
 export function ReviewerProvider({ children }) {
   const [state, setState] = useState({ isReviewer: false, enabled: false, checked: false });
   const [dialog, setDialog] = useState(false);
+  const again = useRef(null);
 
   const check = useCallback(async () => {
+    clearTimeout(again.current);
     try {
       const r = await api('/auth/check');
       setState({ isReviewer: r.reviewer, enabled: r.enabled, checked: true });
-    } catch {
+    } catch (err) {
       setState((s) => ({ ...s, checked: true }));
+      // The server was waking up: a reviewer who is still signed in must not look signed out until they reload.
+      if (err.transient && getToken()) again.current = setTimeout(check, 10000);
     }
   }, []);
 
@@ -23,7 +27,10 @@ export function ReviewerProvider({ children }) {
     upgradeToken().finally(check);
     const on = () => check();
     window.addEventListener('greenorb:token', on);
-    return () => window.removeEventListener('greenorb:token', on);
+    return () => {
+      clearTimeout(again.current);
+      window.removeEventListener('greenorb:token', on);
+    };
   }, [check]);
 
   const value = {

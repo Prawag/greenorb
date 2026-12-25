@@ -100,6 +100,8 @@ _CONTRADICTS = {
         (r"\bsbti?\b[^|]{0,24}\bboundar\w+|\bboundar\w+[^|]{0,16}\bsbti?\b|\b(?:covered\s+by|within|in\s+scope\s+of)\s+(?:the\s+|our\s+)?(?:science[\s-]based\s+)?targets?\b|\btarget\s+(?:boundary|scope|coverage)\b", "the part that a target covers"),
         (r"\bscope\s*3\s*\.\s*\d|\bfuel-?\s+and\s+energy-?\s*related\s+activities", "one category of Scope 3"),
         (r"\bscope\s*3\b\W*other\b(?!\s+(?:indirect|energy|ghg|relevant))|\bother\s+scope\s*3\b(?!\s*\)?\s*(?:indirect|ghg))", "a part of Scope 3"),
+        (r"\bby\s+(?:emissions?\s+)?(?:sources?|constituents?(?:\s+gas(?:es)?)?|gas(?:es)?|fuels?(?:\s+types?)?|activit(?:y|ies)|processe?s?)\b[^a-z]{0,6}"
+         r"(?!(?:total|sum|all|overall|scopes?|and|or|for|in|of|the|as|ghg|co2\w*|t|mt|kt|tco2\w*|mtco2\w*|tonnes?|tons?|metric|million|thousand|units?|emissions?|\d)\b)[a-z]{3,}", "one source of it"),
         (r"\btransmission\s+and\s+distribution\s+loss|\bdelivery\s+system\s+loss|\bsystem\s+losses\b", "one source"),
     ],
     "energy": [

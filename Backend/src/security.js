@@ -104,11 +104,12 @@ export function limits(config, isAdmin) {
     }),
     rateLimit({
       ...base, windowMs: MINUTE, limit: config.RATE_LIMIT_PER_MIN, keyGenerator: visitorKey(config),
+      skip: reviewer,
       message: { error: 'Too many requests. Please slow down.' },
     }),
     rateLimit({
       ...base, windowMs: MINUTE, limit: config.RATE_LIMIT_PER_MIN * 5, keyGenerator: connectionKey(config),
-      skip: (req) => fromSite(req, config),
+      skip: (req) => fromSite(req, config) || reviewer(req),
       message: { error: 'Too many requests. Please slow down.' },
     }),
     rateLimit({

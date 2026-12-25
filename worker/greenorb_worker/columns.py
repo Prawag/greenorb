@@ -31,7 +31,8 @@ _CHANGE = re.compile(
     r"%\s*(?:change|chg|var\w*)|(?:%|percent\w*)?\s*(?:change|variance|variation|difference|deviation|trend|evolution|growth|yoy|y-o-y|cagr)\b(?:\s*\(?%\)?)?"
     r"|\btargets?\b|\bgoals?\b|\bstatus\b|[Δ∆]|\(\+/-\)|\+/-", re.I)
 _GAP_WORDS = (r"current|previous|prior|last|this|reporting|comparative|base(?:line)?|reference|restated|revised|updated|audited|unaudited|assured|financial|fiscal|calendar|"
-              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|ended|ending|as|at|on|the|"
+              r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|k?t?co2-?(?:e|eq)?|mt?co2-?(?:e|eq)?|scopes?|data|value|amount|consumption|emissions?|"
+              r"ended|ending|as|at|on|the|"
               r"jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|\d{1,2}(?:st|nd|rd|th)?|note|notes|kpmg|[ivx]{1,5}|[a-z]")
 _GAP = re.compile(rf"^(?:[\s*†‡§#^|()\[\]{{}}·•,;:/.%'\"+-]|\b(?:{_GAP_WORDS})\b|\d\)?)*$", re.I)
 
@@ -60,9 +61,11 @@ def columns(line: str) -> tuple[Column, ...]:
     for pat in _AIMS[1:]:
         for m in pat.finditer(t):
             add(*m.span(), None)
+    spans: dict[tuple[int, int], set[int]] = {}
     for m in _RANGE.finditer(t):
         if (p := find_periods(m.group(0))):
             add(*m.span(), p[0][0])
+            spans[m.span()] = {int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", m.group(0))}
     for m in _NAMED.finditer(t):
         y = int(m.group(1))
         year = y if y >= 1900 else 2000 + y if y <= 50 else None
@@ -79,7 +82,21 @@ def columns(line: str) -> tuple[Column, ...]:
             add(*m.span(), 2000 + int(m.group(1)))
     for m in _CHANGE.finditer(t):
         add(*m.span(), None)
+    # "RY-2023 RY-2022 RY-2021 2022-2023": years that have columns of their own; between them, the change.
+    single = {c.year for c in found if (c.start, c.end) not in spans}
+    found = [replace(c, year=None) if len(ys := spans.get((c.start, c.end), set())) == 2 and ys <= single else c for c in found]
     return tuple(sorted(found, key=lambda c: c.start))
+
+
+_TAG = re.compile(r"^\W*[A-Za-zÀ-ÿ]+(?:\W+[A-Za-zÀ-ÿ]+)?\W*$")
+_LINKS = frozenset("and to in from of the vs versus by compared with than or for at on until through between was were is are as our we".split())
+
+
+def _tagged(line: str, found: tuple[Column, ...]) -> bool:
+    """Every year has a short name behind it that says whose column it is: "2020 TR 2021 TR 2022 TR 2022 RO 2022 Total"."""
+    gaps = [line[a.end: b.start] for a, b in zip(found, found[1:])]
+    words = {w for g in gaps for w in re.findall(r"[a-zà-ÿ]+", g.lower())}
+    return len(found) >= 3 and None not in {c.year for c in found} and len(line.split()) <= 24 and not words & _LINKS and all(len(g) <= 20 and _TAG.match(g) for g in gaps)
 
 
 @lru_cache(maxsize=50_000)
@@ -88,12 +105,19 @@ def titled_runs(line: str) -> tuple[tuple[tuple[int | None, ...], str], ...]:
     intensity 2024 2025" is two tables. A sentence that mentions years ("in 2021, compared with 2020") has none."""
     out: list[tuple[list[int | None], str]] = []
     last: Column | None = None
-    for c in columns(line):
+    every = columns(line)
+    if _tagged(line, every):
+        return ((tuple(c.year for c in every), line[: every[0].start].strip()),)
+    apart = True                          # so far, each year of this run has the title in front of it
+    for c in every:
         gap = line[last.end if last else 0: c.start].translate(_DASHES)
-        if last is not None and len(gap) <= 60 and _GAP.match(gap):
+        again = last is not None and apart and len(gap.split()) >= 2 and out[-1][1].lower().endswith(gap.strip().lower())      # "Emission profile for FY 23 | Emission profile for FY 24"
+        if last is not None and (again or len(gap) <= 60 and _GAP.match(gap)):
             out[-1][0].append(c.year)
+            apart = again
         else:
             out.append(([c.year], gap.strip()))
+            apart = True
         last = c
     return tuple((tuple(r), title) for r, title in out if len({y for y in r if y is not None}) >= 2)
 
@@ -110,7 +134,7 @@ def years_in(text: str) -> list[int]:
 # ── the row ────────────────────────────────────────────────────────────────────────────────────
 _MARKS = re.compile(r"[*†‡#^§]+$")
 _BARE_YEAR = re.compile(r"^(?:19|20)\d\d$")
-_SMALL = re.compile(r"^\(?\d{1,2}\)?$")
+_SMALL = re.compile(r"^\(?\d{1,2}(?:,\d{1,2})*\)?$")          # the number of a note, or of two: "1,2"
 
 
 def join_percent(cells: list[str]) -> list[str]:
@@ -307,6 +331,12 @@ def by_change(lines: list[str], i: int, cells: list[str], at: int, stored: int, 
     return Place("agrees", year, top)
 
 
+_HEADS = re.compile(r"\b(?:units?|kpis?|metrics?|indicators?|restate\w*|parameters?|particulars|description|disclosures?)\b", re.I)
+_TOPIC = re.compile(r"\b(?:emissions?|energy|water|waste|ghg|co2\w*|scopes?|environment\w*|performance|fiscal|financial|year)\b", re.I)      # "Emissions 2022"
+_TELLS = re.compile(r"\b(?:in|to|from|since|until|than|was|were|we|our|vs|versus|compared|against|reduc\w+|achiev\w+|targets?|goals?|base\w*|by\s+(?:19|20)\d\d)\b", re.I)
+_AMOUNT = re.compile(r"(?<![\w.,])(?:\d{3,}|\d[\d.,]*[.,]\d+)(?![\w%]*\d)")
+
+
 def _in_order(heading: list[int | None]) -> bool:
     """The years run one way. "FY2021 FY2022 FY2023 FY2020" was read out of order from two lines of heading."""
     years = [y for y in heading if y is not None]
@@ -339,15 +369,14 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     if at >= len(cells):
         return Place("none")
     if len(cells) <= 2:
-        # "KPI | Unit | 2023 | Restatement": a heading with one year, right above a row of one or two figures.
-        for line in lines[max(0, i - 3): i][::-1]:
-            only = set(years_in(line))
-            if len(only) > 1:
+        # "KPI | Unit | 2023 | Restatement": a heading with one year over rows of one or two figures.
+        for u in range(i - 1, max(-1, i - 16), -1):
+            only = set(years_in(lines[u]))
+            if len(only) > 1 or len(_AMOUNT.findall(lines[u])) > len(cells):
                 break
-            if len(only) == 1 and len(line.split()) <= 9 and re.search(r"\b(?:units?|kpi|metric|indicator|restate\w*|parameter)\b", line, re.I):
-                if only != {year}:
-                    return Place("other", None, None, f"the heading above it names {next(iter(only))} and not {year}")
-                break
+            if len(only) == 1 and len(lines[u].split()) <= 9 and (_HEADS.search(lines[u]) or _TOPIC.search(lines[u]) and not _TELLS.search(lines[u])):
+                y = next(iter(only))
+                return Place("agrees", y, u) if y == year else Place("exact" if _HEADS.search(lines[u]) else "other", y, u, f"the heading above it names {y} and not {year}")
     variants = _variants(cells, at)
     above = [(u, found) for u in range(i - 1, max(-1, i - 1 - reach), -1) if (found := runs(lines[u]))]
     if not above:

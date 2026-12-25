@@ -23,7 +23,8 @@ from __future__ import annotations
 import logging
 import re
 
-from .evidence import page_style, stated_unit
+from .columns import years_in
+from .evidence import Look, page_style, stated_unit
 from .llm import LLMClient, LLMUnavailable
 from .metrics import METRICS
 from .numbers import parse_number
@@ -105,8 +106,8 @@ def unit_factor(unit: str | None, metric: str) -> float | None:
     return u.factor if u.label in SCALED_LABELS else u.factor * scale_label(unit)[0]
 
 
-def compare(row: dict, figures: list[dict], style: str | None) -> dict:
-    """What the second reading says about one stored figure."""
+def compare(row: dict, figures: list[dict], style: str | None, times: int = 1) -> dict:
+    """What the second reading says about one stored figure. `times` is how often the page prints its number."""
     metric, year, raw = row["metric"], int(row["fiscal_year"]), row.get("raw_value")
     mine = [f for f in figures if _same_number(f.get("value"), raw, style)]
     here = [f for f in mine if _kind(str(f.get("measure"))) == _kind(metric)]
@@ -114,14 +115,14 @@ def compare(row: dict, figures: list[dict], style: str | None) -> dict:
     # The method of a Scope 2 has to agree when both name one.
     named = [f for f in exact if f["measure"] == metric or "ghg_scope2" in (metric, f["measure"])]
     if (hit := next((f for f in named if f.get("covers") == "company"), None)):
-        return {"says": "yes", "unit": hit.get("unit"), "measure": hit["measure"]}
+        return {"says": "yes", "unit": hit.get("unit"), "measure": hit["measure"], "printed": hit.get("printed", True)}
     if (hit := next((f for f in exact if f.get("covers") == "part"), None)):
         return {"says": "part", "part": str(hit.get("part") or "")[:80]}
     if exact:
         return {"says": "measure", "measure": exact[0]["measure"]}
     if here:
-        return {"says": "year", "year": here[0].get("year")}
-    if mine:
+        return {"says": "year", "year": here[0].get("year"), "printed": here[0].get("printed", True)}
+    if mine and times < 2:                          # all water withdrawn was consumed: one number, printed for both
         return {"says": "measure", "measure": str(mine[0].get("measure"))[:40]}
     others = [f for f in figures if f.get("measure") == metric and f.get("year") == year and f.get("covers") == "company"]
     if others:
@@ -159,18 +160,25 @@ def read_page(client: LLMClient, name: str, page: str, rows: list[dict]) -> tupl
     return figures, f"{provider}:{model}"
 
 
+def years_on(page: str) -> set[int]:
+    """Every year a page prints, in any form."""
+    return {y for line in page.split("\n") for y in years_in(line)} | {int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", page)}
+
+
 def second_reading(client: LLMClient, name: str, page: str, rows: list[dict]) -> dict[int, dict]:
     """{figure id: record} for the stored figures of one page: what the model lists about each one's number and about
     its measure and year. The record holds what was read and not a verdict, so it stays true when a figure is moved to
     another year later. Stored in esg.metrics.second_read."""
     figures, by = read_page(client, name, page, rows)
-    style = page_style(page)
+    style, years = page_style(page), years_on(page)
+    figures = [{**f, "printed": f.get("year") in years} for f in figures]          # a year the page does not print was guessed
     out = {}
     for r in rows:
         about = [f for f in figures if _same_number(f.get("value"), r.get("raw_value"), style)
                  or (_kind(str(f["measure"])) == _kind(r["metric"]) and f.get("year") == int(r["fiscal_year"]))]
-        out[r["id"]] = {"v": VERSION, "by": by, "style": style, "listed": len(figures),
-                        "figures": [{k: (str(f[k])[:80] if isinstance(f[k], str) else f[k]) for k in ("measure", "year", "value", "unit", "covers", "part") if f.get(k) is not None}
+        raw = str(r.get("raw_value") or "").strip()
+        out[r["id"]] = {"v": VERSION, "by": by, "style": style, "listed": len(figures), "times": page.count(raw) if raw else 0,
+                        "figures": [{k: (str(f[k])[:80] if isinstance(f[k], str) else f[k]) for k in ("measure", "year", "printed", "value", "unit", "covers", "part") if f.get(k) is not None}
                                     for f in about[:8]]}
     return out
 
@@ -230,7 +238,7 @@ def verdict(row: dict) -> dict | None:
     record = row.get("second_read")
     if not record or record.get("v") != VERSION:
         return None
-    return compare(row, record.get("figures") or [], record.get("style"))
+    return compare(row, record.get("figures") or [], record.get("style"), int(record.get("times") or 1))
 
 
 def settles(row: dict) -> set[str]:
@@ -239,7 +247,7 @@ def settles(row: dict) -> set[str]:
     said = verdict(row)
     if not said or said["says"] != "yes":
         return set()
-    done = {"label", "year"}
+    done = {"label", "year"} if said.get("printed", True) else {"label"}
     factor = unit_factor(said.get("unit"), row["metric"])
     n = parse_number(str(row.get("raw_value")), (row["second_read"].get("style") or "us"))
     if factor and n and abs(float(row["value"]) - n * factor) <= 0.011 * abs(n * factor):
@@ -247,10 +255,16 @@ def settles(row: dict) -> set[str]:
     return done
 
 
-def objection(row: dict) -> str | None:
-    """Why the second reading keeps a figure from being shown."""
+def objection(row: dict, look: Look | None = None) -> str | None:
+    """Why the second reading keeps a figure from being shown.
+
+    Which column a number stands in is counted better than it is read: in the trials every objection about the year of a
+    figure whose column had been counted was mistaken (a heading printed "2024 | 2020 2021 2022 2023", a year given
+    twice, before and after a restatement), and every right one was about a figure whose column had not been."""
     said = verdict(row)
-    if not said:
+    if not said or (said["says"] == "year" and not said.get("printed", True)):
+        return None
+    if look is not None and look.firm and look.whole and look.label == "total" and said["says"] in ("year", "other"):
         return None
     label = METRICS[row["metric"]].label.lower()
     return {

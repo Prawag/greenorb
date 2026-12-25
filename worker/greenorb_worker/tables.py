@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 
+from .columns import years_in
 from .metrics import METRICS, match_intensity, match_metric, not_a_figure, reads_as_sentence
 from .numbers import find_periods, is_null_token, parse_number
 from .pdf import Cell, Page, Row
@@ -48,15 +49,19 @@ class Candidate:
 _METRIC_WORDS = re.compile(r"scope|emission|energy|water|waste|ghg|withdraw|consum|generated|renewable|total", re.I)
 _CURRENT = re.compile(r"current\s+(?:financial\s+|reporting\s+)?year|\bcurrent\s+fy|reporting\s+year", re.I)
 _PREVIOUS = re.compile(r"previous\s+(?:financial\s+|reporting\s+)?year|\bprevious\s+fy|prior\s+year", re.I)
-_BOUNDARY = re.compile(r"\b(standalone|consolidated)\b", re.I)
+_BOUNDARY = re.compile(r"\b(standalone|consolidated|subsidiar(?:y|ies))\b", re.I)
 _FY_LIKE = re.compile(
     r"(?:\bF\.?Y\.?\s*'?)?(?<!\d)(?:19|20)\d{2}\s*[-–/]\s*(?:19|20)?\d{2}(?!\d)|\bF\.?Y\.?\s*'?(?:(?:19|20)\d{2}|\d{2})(?![\d\-–/])|\bCY\s*20\d{2}"
     r"|\b[FPC]\.?Y\.?\s*'?\d{2}\s*[-–/]\s*'?\d{2}(?!\d)",  # FY 23-24, PY 22-23
     re.I,
 )
 _RATIO = re.compile(r"/\s*$|/\s*\w|\bper\b|intensity|revenue|turnover|\bk?g\s+of\s+co2", re.I)
-_PLAIN_YEAR = re.compile(r"^\(?(?:FY|CY)?\s*((?:19|20)\d{2})\)?\s*(?:[*†‡^¹²³⁴⁵⁶⁷⁸⁹]+|\(?base(?:line)?(?:\s+year)?\)?)?$", re.I)
+_PLAIN_YEAR = re.compile(r"^\(?(?:FY|CY|RY)?\s*-?\s*((?:19|20)\d{2})\)?\s*(?:[*†‡^¹²³⁴⁵⁶⁷⁸⁹]+|\(?base(?:line)?(?:\s+year)?\)?)?$", re.I)
 _NOTED_YEAR = re.compile(r"^((?:19|20)\d{2})[1-9]$")            # "20242": 2024 with note 2, when the other cells are years
+_TAGGED_YEAR = re.compile(r"^(?:FY|CY)?\s*((?:19|20)\d{2})\s+([A-Za-zÀ-ÿ(][A-Za-zÀ-ÿ()+&./ -]{0,24})$")      # "2022 TR", "2022 RO", "2022 Total (TR+RO)": whose column it is
+_ALL_OF_THEM = re.compile(r"\b(?:total|group|consolidated|overall|global|all)\b", re.I)
+_TWO_YEARS = re.compile(r"^\s*((?:19|20)\d{2})\s*[-–/]\s*((?:19|20)\d{2})\s*$")
+_HEADS = re.compile(r"\b(?:units?|kpis?|metrics?|indicators?|parameters?|particulars|descriptions?|disclosures?)\b", re.I)
 
 
 def _is_value_cell(c: Cell) -> bool:
@@ -90,14 +95,24 @@ class HeaderCol:
     year: int
     label: str
     explicit: bool
+    part: bool = False           # a column of one part of the company, or of a change: what stands under it is not the year's total
 
 
 def _header_columns(row: Row, doc_year: int | None) -> list[HeaderCol]:
     cols: list[HeaderCol] = []
     plain: list[tuple[Cell, int]] = []
     noted: list[tuple[Cell, int]] = []
+    tagged = [(c, int(m.group(1)), m.group(2)) if (m := _TAGGED_YEAR.match(c.text.strip())) and len(c.text.split()) <= 4 else (c, int(p.group(1)), "")
+              for c in row.cells if (m := _TAGGED_YEAR.match(c.text.strip())) or (p := _PLAIN_YEAR.match(c.text.strip()))]
+    if sum(1 for *_, tag in tagged if tag) >= 2 and len(tagged) >= 3 and not any(_CHANGES.search(tag) for *_, tag in tagged):
+        many = {y for _, y, _ in tagged if sum(1 for _, z, _ in tagged if z == y) > 1}
+        return [HeaderCol(c.xc, y, str(y), True, part=y in many and not _ALL_OF_THEM.search(tag)) for c, y, tag in tagged]
+    singles = {int(m.group(1)) for c in row.cells if (m := _PLAIN_YEAR.match(c.text.strip()))}
     for c in row.cells:
         t = c.text
+        if (m := _TWO_YEARS.match(t)) and {int(m.group(1)), int(m.group(2))} <= singles:
+            cols.append(HeaderCol(c.xc, int(m.group(2)), t.strip(), True, part=True))          # "2023 | 2022 | 2021 | 2022-2023": the change
+            continue
         if _FY_LIKE.search(t) or re.search(r"(?:19|20)\d{2}\s*[-–/]\s*\d{2}", t):
             found = find_periods(t)
             if found:
@@ -124,7 +139,18 @@ def _header_columns(row: Row, doc_year: int | None) -> list[HeaderCol]:
             plain = both
     if len(plain) >= 2 and _runs_as_a_heading([y for _, y in plain], doc_year):
         cols.extend(HeaderCol(c.xc, y, str(y), True) for c, y in plain)
+    elif len(plain) == 1 and not cols and len(row.cells) <= 4 and row.cells[-1] is plain[0][0] and _HEADS.search(" ".join(c.text for c in row.cells[:-1])):
+        cols.append(HeaderCol(plain[0][0].xc, plain[0][1], str(plain[0][1]), True))            # "Parameter | 2023"
     return cols
+
+
+_CHANGES = re.compile(r"\b(?:change|chg|var\w*|vs|versus|target|goal|to|and)\b|%", re.I)
+
+
+def _names_years(row: Row, lo: float, hi: float) -> bool:
+    """A line of column headings that could not be read: two or more of its cells over these values name a year. The table
+    below it has its own columns, so a heading further up is another table's."""
+    return sum(1 for c in row.cells if lo <= c.xc <= hi and len(c.text.split()) <= 5 and years_in(c.text)) >= 2
 
 
 def _runs_as_a_heading(years: list[int], doc_year: int | None) -> bool:
@@ -384,6 +410,19 @@ def _section_scale(rows, parts, has_values, i: int, header_idx: int | None, fami
     return None
 
 
+def _their_sums(assigned: list[tuple[Cell, HeaderCol | None]], locale: str) -> list[tuple[Cell, HeaderCol | None]]:
+    """Of three or more figures under one year, the one that is the sum of the others is the company's: "Parent 56,265 |
+    Subsidiaries 1,551 | Group 57,816"."""
+    out = []
+    for year in {h.year for _, h in assigned if h is not None}:
+        mine = [(c, h, v) for c, h in assigned if h is not None and h.year == year and (v := parse_number(c.text, locale)) is not None]
+        if len(mine) >= 3:
+            top = max(mine, key=lambda x: x[2])
+            if top[2] > 0 and abs(2 * top[2] - sum(v for *_, v in mine)) <= 0.005 * top[2]:
+                out += [c for c, h, _ in mine if c is not top[0]]
+    return [(c, None if any(c is x for x in out) else h) for c, h in assigned]
+
+
 def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None, prev: Tail | None = None) -> list[Candidate]:
     """Readings from one page. `prev` is the header of a table left open on the page before (see table_tail)."""
     rows = _split_side_by_side(page.rows)
@@ -475,10 +514,13 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
             cols = [c for c in cols if lo <= c.xc <= hi]
             if cols and len(cols) >= min(2, len(values)):
                 header, header_idx = cols, top
-                for kk in range(k, max(-1, top - 4), -1):
+                under = [kk for kk in (k + 1, k + 2) if kk < i and not has_values[kk]]          # "FY 23 | FY 24" over "Standalone | Subsidiaries | Consolidated | ..."
+                for kk in [*under, *range(k, max(-1, top - 4), -1)]:
                     if (b := _boundary_cols(rows[kk])):
                         bcols = b
                         break
+                break
+            if not cols and not has_values[k] and _names_years(rows[k], lo, hi):
                 break
         # Same-row headers are rare but appear in charts ("2023 1,234"): ignore them.
         carried = False
@@ -580,15 +622,18 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
 
         if any(n.startswith("Unit not stated") for n in notes) and any(n.startswith("No column header") for n in notes):
             continue  # neither unit nor period on the page: too weak to keep (chart labels, page furniture)
+        assigned = _their_sums(assigned, locale)
         quote = " | ".join(x for x in [label_text, " ".join(c.text for c in units), " ".join(c.text for c in values)] if x)[:300]
         seen_years: set[tuple[int, str]] = set()
         for c, h in assigned:
-            if h is None:
+            if h is None or h.part:
                 continue
             boundary = None
             if bcols:
                 # Group headers ("Standalone", "Consolidated") are centred over their columns.
                 boundary = min(bcols, key=lambda b: abs(b[0] - c.xc))[1]
+                if boundary.startswith("subsidiar"):
+                    continue              # the subsidiaries without their parent
             if (h.year, boundary or "") in seen_years:
                 continue  # two numbers under one header (e.g. a % change column)
             seen_years.add((h.year, boundary or ""))

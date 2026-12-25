@@ -57,6 +57,7 @@ _CATEGORY_ROW = re.compile(r"\bcategory\s*(?:[3-9]|1[0-5])\b|\bcat\.?\s*(?:[3-9]
 # "Electricity usage (primary source of Scope 2 emissions)" is the electricity, in kWh.
 _ELECTRICITY_ROW = re.compile(r"^\W*(?:purchased\s+)?electricity\s+(?:usage|used?|consum\w+)\b", re.I)
 _S123 = re.compile(r"scopes?\s*(?:1|i)\d?\s*(?:,|and|&|\+|/)\s*(?:scope\s*)?(?:2|ii)\d?\s*(?:,\s*and|,\s*&|,|and|&|\+|/)\s*(?:scope\s*)?(?:3|iii)|scopes?\s*1\s*(?:[-–—]|to)\s*(?:scope\s*)?3\b|scope\s*1\b.{1,40}scope\s*2\b.{0,30}(?:\+|\band\b|&)\s*scope\s*3\b", re.I)
+_JOINED = re.compile(r"\bscopes?\s*[-–]?\s*([1-3])\d?\s*(?:and|plus|&|\+|/|,)\s*(?:scopes?\s*)?[-–]?\s*([1-3])\b(?![\d.,%])", re.I)
 _LOCATION = re.compile(r"location[- ]?based", re.I)
 _MARKET = re.compile(r"market[- ]?based", re.I)
 _ENERGY_TOTAL = re.compile(
@@ -64,7 +65,7 @@ _ENERGY_TOTAL = re.compile(
     r"total\s+energy\s+consumption\s*\(\s*a\s*\+|^\s*total\s+energy\b|total\s+(?:primary\s+)?energy\s+(?:consumed|used)",
     re.I,
 )
-_ENERGY_EXCL = re.compile(r"from\s+(?:non[- ]?)?renewable|non[- ]renewable\s+sources|renewable\s+sources\s*\(|electricity\s+consumption\s*\(", re.I)
+_ENERGY_EXCL = re.compile(r"\(\s*(?:non[\s-]*)?renewables?\s*\)|from\s+(?:non[- ]?)?renewable|non[- ]renewable\s+sources|renewable\s+sources\s*\(|electricity\s+consumption\s*\(", re.I)
 # Energy that is not what the company used: what it delivered, sold, produced or saved, or one source of it.
 _ENERGY_NOT_USED = re.compile(
     r"\bdeliver|\bsold\b|\bsales\b|\bproduc(?:ed|tion)\b|\bgenerat(?:ed|ion)\b|\bexport|\bsavings?\b|\bsaved\b|self[- ]generat|"
@@ -180,7 +181,9 @@ def _match(label: str, page_context: str = "") -> str | None:
     t = re.sub(r"\s+", " ", label).strip()
     if not t or len(t) > 400:
         return None
-    if _S123.search(t):
+    # "Total scope 1, 2 (location-based), 3 emissions": what the inner brackets say must not hide the third scope.
+    bare = re.sub(r"[(\[](?![^()\[\]]*scope)[^()\[\]\d]*[)\]]", " ", t, flags=re.I)
+    if _S123.search(t) or _S123.search(bare):
         return None  # Scope 1+2+3 combined totals are not stored
     if _DIRECT_AND_INDIRECT.search(t) and not _S12.search(t):
         return None  # both scopes in one figure, under a label that names only one of them
@@ -190,8 +193,11 @@ def _match(label: str, page_context: str = "") -> str | None:
         return None
     if _CATEGORY_ROW.search(t) and (_S1.search(t) or _S2.search(t) or _S12.search(t)) and not _S3.search(t):
         return None  # "Scope 2 (tCO2e) Category 7 – Employee commuting": a Scope 3 category under a stray heading
-    if _S12.search(t):
+    if _S12.search(t) or _S12.search(bare):              # "Scope 1 (direct) and Scope 2 (indirect) emissions"
         return None if _NOT_ABSOLUTE.search(t) else "ghg_scope12_total"
+    if (pair := _JOINED.search(bare)) and pair.group(1) != pair.group(2):
+        both = {pair.group(1), pair.group(2)} == {"1", "2"}
+        return "ghg_scope12_total" if both and not _NOT_ABSOLUTE.search(t) else None          # "Scope 2 and Scope 1"; "Scope 2 (indirect) and Scope 3 (other)"
     if _NOT_ABSOLUTE.search(t) and not _RENEWABLE_PCT.search(t):
         return None
     if _S1.search(t) and not _S2.search(t) and not _S3.search(t):
