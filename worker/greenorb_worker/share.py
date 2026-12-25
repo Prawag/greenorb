@@ -70,6 +70,8 @@ def _ends(text: str, where: int, forward: bool) -> int:
 def basis_of(words: str) -> str | None:
     """Which of the two measures the words name; None when they name neither. "Renewable electricity as a share of total
     energy" is the share of energy."""
+    if _NAMED_ELECTRICITY.search(words):
+        return ELECTRICITY
     if re.search(r"\b(?:total|overall|all)\s+(?:primary\s+|final\s+)?energy\b|\bof\s+(?:our\s+|the\s+|its\s+)?(?:total\s+)?energy\b|\benergy\s+(?:consumed|consumption|use|mix)\b", words, re.I) \
             and not re.search(r"\bof\s+(?:our\s+|the\s+|its\s+)?(?:total\s+|purchased\s+)*(?:electricity|power)\b", words, re.I):
         return ENERGY
@@ -80,6 +82,24 @@ def basis_of(words: str) -> str | None:
     return None
 
 
+# Of places that only some of the company's work is done in: "65.8% of the electricity at decorative paint manufacturing units".
+_ANY_PLACE = r"units?|sites?|facilit(?:y|ies)|locations?|buildings?|premises|operations"
+_SOME_PLACE = r"plants?|factor(?:y|ies)|mills?|stores?|shops?|hotels?|warehouses?|campus(?:es)?|data\s+cent(?:er|re)s?|laborator(?:y|ies)|branches|mines?|refiner(?:y|ies)"
+_ALL_WORDS = frozenset("all our its the own owned operated controlled managed global globally worldwide company company's group group's entire total own-operated direct business various operational".split())
+_AT_PLACES = re.compile(rf"\b(?:at|in|for|across|within)\s+((?:[\w&'’-]+\s+){{0,5}}?)(?:({_SOME_PLACE})|(?:{_ANY_PLACE}))\b", re.I)
+
+
+def some_places(text: str) -> str | None:
+    """The places a sentence limits itself to, when they are not the whole company."""
+    for m in _AT_PLACES.finditer(text):
+        left = [w for w in re.findall(r"[a-z][\w&'’-]*", m.group(1).lower()) if w not in _ALL_WORDS]
+        if not re.search(r"\b(?:and|or|of|from|with|by|is|was|were|are|total|consumption|consumed|used)\b", " ".join(left)) and (left or m.group(2)):
+            return m.group(0).strip()
+    return None
+
+
+# "% Renewable electricity | percent of total energy" (Apple); "Percentage of total energy | Electricity | Percent" (Boston Scientific).
+_NAMED_ELECTRICITY = re.compile(r"^\W*(?i:(?:%|percent(?:age)?)\s+(?:of\s+)?renewable\s+electricity)|\b[Tt]otal\s+energy\s+Electricity\b")
 _POWER_MIX = re.compile(r"\bshare\s+of\s+(?:coal|gas|natural\s+gas|nuclear|oil|hydro)\b|\bgco2e?\s*/\s*kwh", re.I)
 _FORMULA = re.compile(r"^[\[(]?[a-z][/+(][a-z/+()]*[\])]?$", re.I)
 
@@ -100,7 +120,7 @@ def row_verdict(label: str, raw: str, values: str = "", around: str = "") -> tup
         return None, "the row does not say energy or electricity"
     goal = re.sub(r"\([^()]*\)", " ", label)
     hundred = re.search(r"(?<!\d)100\s?%", label)
-    several = len(re.findall(r"\d+(?:[.,]\d+)?\s?%?", values)) >= 2
+    several = len(re.findall(r"\d+(?:[.,]\d+)?\s?%?", re.sub(r"(?<![\d.,])20\d\d(?![\d.,]*\d|\s?%)", " ", values))) >= 2          # "... by | 2027 41"
     if (_AIM.search(goal) or _ORDER.search(goal)) and not _DONE.search(label) and not (hundred and several):
         return None, "a goal, not what was reached"
     if hundred and not _DONE.search(label) and (not several or re.fullmatch(r"\D*(?:100|0)(?:[.,]0+)?\D*", raw)):
@@ -111,6 +131,29 @@ def row_verdict(label: str, raw: str, values: str = "", around: str = "") -> tup
     if left:
         return None, "words not accounted for: " + ", ".join(left[:5])
     return basis, None
+
+
+_NO_NAME = ("the row does not say renewable", "the row does not say energy or electricity")
+
+
+def is_final(why: str | None) -> bool:
+    """A label that names the measure and was turned down is not saved by the sentence around the number."""
+    return why is not None and why not in _NO_NAME
+
+
+_PLANS = re.compile(r"\b(?:initiatives?|actions|measures|levers?|targets?|goals?|commitments?|ambitions?|roadmap|pathways?|plans?|objectives?)\b[^.;\n]{0,50}?\b(?:fy\s?)?20[2-5]\d\b|"
+                    r"\b20[3-5]\d\s+(?:targets?|goals?|ambitions?|commitments?|objectives?|roadmap|plan|vision)\b", re.I)
+
+
+def under_plans(lines: list[str], i: int, years_in) -> str | None:
+    """"Main initiatives by 2030": what stands in this list is still to come. Not where the heading has a column of
+    results, or a year that has passed."""
+    for u in range(i - 1, max(-1, i - 14), -1):
+        if _DONE.search(lines[u]) or years_in(lines[u]):
+            return None
+        if _PLANS.search(lines[u]) and len(lines[u].split()) <= 10:
+            return " ".join(lines[u].split())
+    return None
 
 
 def sentence_verdict(text: str, at: int, end: int) -> tuple[str | None, str | None]:
@@ -134,6 +177,8 @@ def sentence_verdict(text: str, at: int, end: int) -> tuple[str | None, str | No
             return None, why
     if _AIM.search(both):
         return None, "a goal, not what was reached"
+    if (places := some_places(f"{head[-70:]} 0% {tail}")):
+        return None, f"a part of the company: \"{places}\""
     if _CHANGE.search(head):
         return None, "a change, not the share"
     if re.search(r"\bpercentage\s+renew\w*(?:\s*wable)?\b(?!\s+(?:electric|power))", near, re.I):

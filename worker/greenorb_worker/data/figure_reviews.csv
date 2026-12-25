@@ -34,3 +34,6 @@ report,file,page,metric,what_it_is,year
 1848,china_longyuan_power_sustainability_report_2022.pdf,52,ghg_scope2,its two coal-fired power companies only
 1264,beiersdorf_sustainability_report_2020.pdf,64,*,the parent company (Beiersdorf AG) without the group,
 1265,beiersdorf_sustainability_report_2021.pdf,27,*,the parent company (Beiersdorf AG) without the group,
+436,aia_engineering_ltd_sustainability_report_2022.pdf,31,ghg_scope1,"two of its plants only (M1 and K1); the next year covers all of them",2021
+436,aia_engineering_ltd_sustainability_report_2022.pdf,31,ghg_scope2,"two of its plants only (M1 and K1); the next year covers all of them",2021
+436,aia_engineering_ltd_sustainability_report_2022.pdf,31,ghg_scope12_total,"two of its plants only (M1 and K1); the next year covers all of them",2021

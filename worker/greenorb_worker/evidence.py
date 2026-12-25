@@ -22,7 +22,7 @@ from .columns import REACH, Place, by_change, join_percent, place, years_in
 from .labels import _COMMON_WORDS, contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
-from .share import KEYS as SHARES, row_verdict, sentence_verdict
+from .share import KEYS as SHARES, is_final, row_verdict, sentence_verdict, under_plans
 from .units import credible_total, match_row_unit, match_unit, plausible_for, scale_label, SCALED_LABELS, UnitMatch
 
 VERSION = 1          # raise when the questions change: stored answers are then asked again
@@ -44,6 +44,7 @@ class Look:
     fiscal_year: int | None = None          # the year printed over the column, when that differs
     counted: bool = False                   # that year was counted: the heading has exactly as many columns as the row has figures
     firm: bool = False                      # the stored year was counted under its heading, or is printed right beside the figure; not only somewhere above it
+    seen: str = ""                          # where the year was found: exact, agrees, row, beside, told, line, block, page ... (for listing the figures that rest on little)
     metric: str | None = None               # the measure its words name, when the metric has two (renewable energy, renewable electricity)
     why: dict[str, str] = field(default_factory=dict)
 
@@ -67,10 +68,17 @@ _TWICE = re.compile(r"\b(FY\s?'?\d{2,4}|(?:19|20)\d\d)\1\b", re.I)              
 _ASSURED = re.compile(r"(?<=\d)\s?[Δ∆◊]+(?!\s*\d)")                                       # "18,883Δ/83%": assured
 
 
+_CUT_NUMBER = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})*)(?:,[ \u00a0]|[ \u00a0],)(\d{3})(?!\d|[.,]\d)")
+_WITH_COMMA = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?!\d)")
+
+
 def clean(text: str) -> str:
     """A page's text, or a stored quote, without what is printed but says nothing: marks nobody sees, a mark for
-    assurance against a figure, headings printed twice."""
-    return _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text)))
+    assurance against a figure, headings printed twice, a space inside a number ("229,252 | 217, 975")."""
+    text = _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text)))
+    if _CUT_NUMBER.search(text):           # only in a row that prints others like it: "sites 12, 150 and 200" is a list
+        text = "\n".join(_CUT_NUMBER.sub(r"\1,\2", x) if _CUT_NUMBER.search(x) and _WITH_COMMA.search(x) else x for x in text.split("\n"))
+    return text
 
 
 def _tokens(line: str) -> list[str]:
@@ -1121,6 +1129,8 @@ def page_number(lines: list[str], i: int, raw: str, family: str) -> bool:
     """"Total water consumption 136 5,813,743 m3" in an index with a column "(page)": 136 is where to read about it."""
     if not re.fullmatch(r"\d{1,3}", raw):
         return False
+    if re.search(rf"\b(?:pg|pgs|pp?|pages?)\b\.?\s*(?:\d+\s*[-–,&]\s*)?{raw}(?![\d.,]*\d|\s?%)", lines[i], re.I) and not re.search(rf"(?<![\d.,]){raw}(?![\d.,]*\d).*(?<![\d.,]){raw}(?![\d.,]*\d)", lines[i]):
+        return True                       # "100% renewable electricity by 2027 | Pg. 41"
     tokens = lines[i].split()
     after = next((k for k, t in enumerate(tokens[:-2]) if t == raw), None)
     if after is None or not _DATA.match(tokens[after + 1]) or all(match_row_unit(" ".join(tokens[after + 2: after + 2 + k]), family) is None for k in (1, 2)):
@@ -1290,7 +1300,7 @@ def _lost_scale(raw_unit: str | None, unit: UnitMatch, where: str, value: float,
 def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, parts: list[str], line_row) -> None:
     """The label of a renewable share: a row whose every word belongs to the measure, or a sentence that ties the number
     to the company's use of renewable energy (share.py)."""
-    verdict, why = None, "the number is not on the page"
+    verdict, why, final = None, "the number is not on the page", False
     around = " ".join(lines[max(0, out.line - 2): out.line + 3]) if out.line is not None else ""
     if table:
         said = " ".join(parts[:-1])
@@ -1298,8 +1308,15 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
         if verdict and line_row and (other := beside_another(line_row[0], said)):
             verdict, why = None, f"on the page this number stands beside \"{other}\""
     elif line_row:
-        verdict, why = row_verdict(f"{line_row[0]} {line_row[2]}", raw, " ".join(line_row[1]), around)
-    if verdict is None and out.line is not None and not (table and len(parts[-1].split()) > 1):
+        label = line_row[0]
+        joined = bool(out.line) and re.match(r"\W*[a-z]", label) and not _figures(lines[out.line - 1].replace("100%", ""))
+        if joined:
+            label = f"{lines[out.line - 1].strip()} {label}"          # "Data centers matched with 100% | renewable electricity 12%"
+        verdict, why = row_verdict(f"{label} {line_row[2]}", raw, " ".join(line_row[1]), around)
+        final = joined and verdict is None and is_final(why) and not why.startswith("words")
+    if table:
+        final = is_final(why) or len(parts[-1].split()) > 1
+    if verdict is None and out.line is not None and not final:
         text = "\n".join(lines[max(0, out.line - 4): out.line + 5])
         first = sum(len(x) + 1 for x in lines[max(0, out.line - 4): out.line])
         number = re.sub(r"[%\s*~]+$|^[~\s]+", "", raw)
@@ -1307,6 +1324,11 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
         if at >= 0:
             verdict, why2 = sentence_verdict(text, at, at + len(number))
             why = why2 if not table or verdict else why
+    if verdict and out.line is not None:
+        if page_number(lines, out.line, raw.rstrip("% "), "energy"):
+            verdict, why = None, "the number of a page"
+        elif (plans := under_plans(lines, out.line, years_in)):
+            verdict, why = None, f"a plan, not what was reached: it stands under \"{plans}\""
     out.metric = verdict
     out.label = "total" if verdict else "part"
     if not verdict:
@@ -1630,6 +1652,24 @@ _YEAR_OF_THE_NEXT = re.compile(r"^[^\d(]{0,40}\(\s*(?:in\s+)?((?:19|20)\d\d)\s*[
 _ROW_YEAR = re.compile(r"^\W*(?:FY\s?'?)?((?:19|20)\d\d)\s+(?=[A-Za-z])")
 
 
+# "15% of total consumption (compared to 8.8% at the end of 2020)", "up from 12,300 t in 2019": the year of the other figure.
+_COMPARED = re.compile(
+    r"\b(?:compar\w+\s+(?:to|with)|versus|vs\.?|against|(?:up|down|increase|decrease|reduction|improvement)\s+from|relative\s+to|than)\s+(?:the\s+|about\s+|around\s+|approximately\s+|only\s+|just\s+|a\s+|our\s+|its\s+)*"
+    r"(?:[~≈<>]?\d[\d.,]*\s*(?:%|per\s?cent)?(?:\s+[A-Za-z0-9₂]+){0,5}?\s+)?(?:(?:in|at|by|for|as\s+of|during)\s+)?(?:the\s+)?(?:(?:end|beginning|start|close|levels?|figures?|results?|value)\s+(?:of|in|for)\s+)?"
+    r"(?:the\s+)?(?:(?:fiscal|financial|calendar|reporting|previous|prior|base(?:line)?)\s+)*(?:year\s+)?(?:FY\s*'?)?(?:19|20)\d\d\b", re.I)
+_REPORT_NAME = r"(?:reports?|review|fact\s*(?:book|sheet)|data\s*(?:book|pack|supplement)|accounts|yearbook|supplement|addendum|csr|esg)"
+_NAMED_AFTER = re.compile(rf"\b(?:19|20)\d\d(?:\s*[-–/]\s*(?:20)?\d\d)?\b[^\d\n]{{0,70}}\b{_REPORT_NAME}\b|\b{_REPORT_NAME}\b[^\d\n]{{0,40}}\b(?:19|20)\d\d\b", re.I)
+
+
+def is_title_of_report(lines: list[str], u: int) -> bool:
+    """"3M 2024 Global Impact Report 127", "Sustainability Report 2023 | 45": the running head or foot of a page. It
+    names the report, whose figures may end in the year before."""
+    printed = [k for k, x in enumerate(lines) if x.strip()]
+    if u not in (*printed[:3], *printed[-3:]) or not _NAMED_AFTER.search(lines[u]):
+        return False
+    return len({int(m) for m in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", lines[u])}) == 1 or bool(re.search(r"\b(?:19|20)\d\d\s*[-–/]\s*(?:20)?\d\d\b", lines[u]))
+
+
 _CURRENT = re.compile(r"\b(?:current|this|reporting)\s+(?:financial\s+|fiscal\s+|reporting\s+)?(?:year|period)|\bCY\b|\bcurrent\b", re.I)
 _PREVIOUS = re.compile(r"\b(?:previous|prior|preceding|last|comparative)\s+(?:financial\s+|fiscal\s+|reporting\s+)?(?:year|period)|\bPY\b|\bprevious\b", re.I)
 
@@ -1652,7 +1692,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     named_by_label = bool(label_of_year) and str(int(row["fiscal_year"]))[2:] in label_of_year
     year = int(row["fiscal_year"])
     if out.line is None:
-        out.year = INFERRED if guessed else RELATIVE if relative else HEADING if table and named_by_label else CLAIMED
+        out.year, out.seen = INFERRED if guessed else RELATIVE if relative else HEADING if table and named_by_label else CLAIMED, "nowhere"
         return
     cells, spots = _row_cells(lines, out.line, raw, table, parts, line_row)
     total = adds_up(cells)
@@ -1664,13 +1704,13 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     next_year = _YEAR_OF_THE_NEXT.match(lines[out.line].partition(raw)[2]) if not table and raw in lines[out.line] else None
     if row_year and others - {row_year.group(1)}:
         # "2023 Scope 2 8 296 | 2022 Scope 2 9 288": each row is a year.
-        said = int(row_year.group(1))
+        said, out.seen = int(row_year.group(1)), "row"
         out.year, out.firm = (HEADING, True) if said == year else (CONFLICT, False)
         if said != year:
             out.fiscal_year = said
             out.why["year"] = f"its row begins with {said}"
     elif next_year:
-        said = int(next_year.group(1)) + 1
+        said, out.seen = int(next_year.group(1)) + 1, "next"
         out.year, out.firm = (NEARBY, True) if said == year and doc_year in (None, year) else (CONFLICT, False)
         if out.year == CONFLICT:
             out.fiscal_year = said
@@ -1682,6 +1722,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         out.year = CONFLICT
         out.why["year"] = "it stands in the column of percentages, beside the amount"
     elif spot and spot.kind in ("exact", "agrees", "share"):
+        out.seen = spot.kind
         if spot.year == year:
             out.year, out.firm = HEADING, True
         else:
@@ -1689,6 +1730,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
             out.counted = spot.kind == "exact"
             out.why["year"] = f"the heading over this number says {spot.year}" if spot.year else spot.why or "it stands under a change or target column"
     elif relative:
+        out.seen = "relative"
         out.year = RELATIVE if under_relative_years(lines, out.line) else CLAIMED
         out.firm = out.year == RELATIVE
         if out.year == CLAIMED:
@@ -1699,7 +1741,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         next_to = spot is not None and spot.kind == "other" and spot.line is None        # a heading with one year right above, and it is another year
         block = [] if next_to else lines[max(0, (spot.line - 2) if spot and spot.line is not None else out.line - REACH): out.line + 1]
         if (spot and spot.kind in ("names", "parts")) or any(year in years_in(line) for line in block):
-            out.year = HEADING
+            out.year, out.seen = HEADING, "above"
         else:
             out.year = CLAIMED
             out.why["year"] = spot.why if spot and spot.why else f"{year} is not printed above it"
@@ -1707,12 +1749,15 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         # One figure, no columns to count: a year printed beside it or in the lines just above.
         line = lines[out.line]
         before, _, rest = line.partition(raw) if raw in line else (line, "", "")
-        after = re.split(r"(?<![\w.,])\d{1,3}(?:[,.]\d{3})+|[.;]\s", rest, maxsplit=1)[0]
+        after = re.split(r"(?<![\w.,])\d{1,3}(?:[,.]\d{3})+|[.;]\s", _COMPARED.sub(" ", rest), maxsplit=1)[0]
         told = set(years_in(_BASE_YEAR.sub(" ", after)))                          # "26,682 metric tons of CO2e for CY22, 26,442 for CY21"
         beside = _YEAR_BEFORE.search(before)                  # "Global figure (Scope 1+2) 2018: 3,398,451"
-        plain = lambda t: _BASE_YEAR.sub(" ", _SINCE.sub(" ", _STANDARD.sub(" ", t.replace(raw, " "))))  # noqa: E731
-        named = set(years_in(plain(line))) or set(years_in(plain(" ".join(lines[max(0, out.line - 6): out.line + 1]))))
+        # The report's own name at the top of a page is no year for what stands below it (3M's "2024 Global Impact Report" ends in 2023).
+        plain = lambda t: _BASE_YEAR.sub(" ", _SINCE.sub(" ", _STANDARD.sub(" ", _COMPARED.sub(" ", t.replace(raw, " ")))))  # noqa: E731
+        own = [x if u == out.line or not is_title_of_report(lines, u) else "" for u, x in enumerate(lines)]
+        named = set(years_in(plain(line))) or set(years_in(plain("\n".join(own[max(0, out.line - 6): out.line + 1]))))
         alone = len(_numbers([c.rstrip("%") for c in cells])) == 1 or total is not None
+        out.seen = "beside" if beside and not table else "told" if len(told) == 1 and not table else "line" if year in years_in(plain(line)) else "block" if named == {year} else "page"
         if beside and not table:
             out.year = NEARBY if int(beside.group(1)) == year else CONFLICT
             out.firm = out.year == NEARBY
@@ -1731,7 +1776,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
             out.firm = year in years_in(plain(line)) or doc_year == year
         elif not named and alone and doc_year == year:
             # The only figure of its row, with no year near it: the report's year, if the page or the report's tables say so.
-            printed = {y for x in lines for y in years_in(plain(x))}
+            printed = {y for x in own for y in years_in(plain(x))}
             out.year = NEARBY if printed == {year} else REPORT if year in printed else COVER
             out.firm = out.year == NEARBY           # the page prints no other year at all
         elif named and year not in named and len(named) == 1:

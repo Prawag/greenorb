@@ -365,6 +365,12 @@ def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach:
     return replace(out, title=named[0] if len(set(named)) == 1 else "") if named else out
 
 
+def _same_heading(a: str, b: str) -> bool:
+    """Two headings of one table: the same words around other years."""
+    x, y = ({w.lower() for w in re.findall(r"[A-Za-z]{2,}", re.sub(_PREFIX, " ", t, flags=re.I))} for t in (a, b))
+    return bool(x) and x == y
+
+
 def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int, elsewhere: int | None) -> Place:
     """Where the figure cells[at] of the row on line i stands under the headings above it.
 
@@ -399,6 +405,7 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     if not above:
         return Place("none")
     counted: Place | None = None          # the nearest heading that can be counted, when it says another year than the stored one
+    weaker: Place | None = None           # the same once a note or a change was set aside in the row
     parts: Place | None = None
     for u, found in above:
         if counted is not None and counted.line - u > 12:
@@ -429,9 +436,17 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
                             parts = parts or Place("parts", y if y == year else None, u, "each year stands over several columns, for parts of the company side by side", pair=max(others, default=None))
                         elif y == year:
                             near = counted is None and parts is None and u == above[0][0]
+                            first = counted or weaker
+                            if first is not None and u != first.line:
+                                # The nearest heading was counted and says another year. A table goes on under its second heading
+                                # ("DESCRIPTION UNIT FY21 FY22 FY23", then "... CY20 CY21 CY22"); with other words it may be the
+                                # heading of the table next door, and then nobody can tell.
+                                return first if _same_heading(lines[first.line], lines[u]) else Place("names", None, first.line, f"two headings stand above it, and they put it under {first.year} and {y}")
                             return Place("exact" if strong and plain and near and _in_order(heading) else "agrees", y, u)
                         elif strong and plain and counted is None and parts is None and u == above[0][0] and _in_order(heading) and not any(year in r for r in found if r is not run):
                             counted = Place("exact", y, u)
+                        elif y is not None and weaker is None and parts is None and u == above[0][0] and sure and _in_order(heading) and not any(year in r for r in found if r is not run):
+                            weaker = Place("exact", y, u)
                     if baseline and len(row) == len(heading) + 1 and k >= 1 and heading[k - 1] == year and heading.count(year) == 1:
                         return Place("agrees", year, u)
     if counted is not None or parts is not None:

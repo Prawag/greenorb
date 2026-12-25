@@ -32,10 +32,78 @@ def shape(r, text):
 SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
       "energy_total": "EN", "energy_renewable_pct": "RE", "electricity_renewable_pct": "REL", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
 part = sys.argv[1] if len(sys.argv) > 1 else "audit"
+import re as _re
+YR = _re.compile(r"(?<![\d.,/])(?:(?:FY|CY|RY|PY)\s?'?-?\s?)?((?:19|20)\d\d)(?:\s?[-–/]\s?((?:20)?\d\d)(?!\d))?(?!\d|[.,]\d)|\b(?:FY|CY|RY|F|Y)\s?'?-?(\d\d)(?:\s?[-–/]\s?(\d\d))?(?!\d|[.,]\d)", _re.I)
+
+
+def years_plain(line):
+    out = []
+    for m in YR.finditer(line):
+        if m.group(1):
+            y = int(m.group(2)) if m.group(2) else int(m.group(1))
+            y = y if y >= 1900 else 2000 + y
+            y = y if abs(y - int(m.group(1))) <= 1 else int(m.group(1))
+        else:
+            y = 2000 + int(m.group(4) or m.group(3))
+        out.append(y)
+    return out
+
+
+CELL = _re.compile(r"^\(?[-–]?[$€£₹]?\d[\d.,'’]*\)?[%*†‡#^§]*$|^[-–—]$|^(?:n/?a|n\.a\.?|nil|nr|na)$", _re.I)
+
+
+def other_reader(r, text):
+    """A second way to find the year, written apart from the product's: the nearest line above with as many years as the row has cells."""
+    lines = text.split("\n")
+    raw = str(r["raw_value"] or "").strip()
+    q = (r["quote"] or "")
+    words = {w for w in _re.findall(r"[a-z]{3,}", q.lower())}
+    nums = set(_re.findall(r"\d[\d.,]*\d", q))
+    best, score = None, -1
+    for i, l in enumerate(lines):
+        if raw and raw in l:
+            s = len(words & set(_re.findall(r"[a-z]{3,}", l.lower()))) + 2 * len(nums & set(_re.findall(r"\d[\d.,]*\d", l)))
+            if s > score:
+                best, score = i, s
+    if best is None:
+        return "NOLINE", None, None
+    toks = lines[best].split()
+    strip = lambda t: _re.sub(r"[*†‡#^§]+$", "", t.strip("();:"))
+    at = next((k for k, t in enumerate(toks) if strip(t) == strip(raw) or strip(t).rstrip("%") == strip(raw).rstrip("%")), None)
+    if at is None:
+        return "GLUED", None, None
+    a = b = at
+    while a and CELL.match(toks[a - 1]) and not (_re.fullmatch(r"\d", strip(toks[a - 1])) and a >= 2 and _re.search(r"scope|and|&|\+|,$|category", toks[a - 2], _re.I)):
+        a -= 1
+    while b + 1 < len(toks) and CELL.match(toks[b + 1]):
+        b += 1
+    n, k = b - a + 1, at - a
+    if n == 1:
+        near = [set(years_plain(lines[u])) for u in range(max(0, best - 12), best + 1)]
+        ys = {y for s_ in near for y in s_ if 1990 <= y <= 2026}
+        return ("ONE", ys, n)
+    skipped = 0
+    for u in range(best - 1, max(-1, best - 46), -1):
+        ys = years_plain(lines[u])
+        if len(set(ys)) >= 2:
+            if len(ys) == n:
+                return ("OK" if ys[k] == int(r["fiscal_year"]) else "YEAR", ys[k], skipped)
+            extra = n - len(ys)
+            if extra > 0:                       # changes or notes behind the years
+                left, right = ys[k] if k < len(ys) else None, ys[k - extra] if k >= extra else None
+                if left == right == int(r["fiscal_year"]):
+                    return ("OK", left, skipped)
+                if skipped == 0 and int(r["fiscal_year"]) not in (left, right):
+                    return ("YEAR?", (left, right), skipped)
+            skipped += 1
+    return ("NOHEAD" if not skipped else "NOCOUNT", None, skipped)
+
+
 import re
 FORM = re.compile(r"break\s*-?\s*up|\(?\s*A\s*\+\s*B|total\s+volume\s+of\s+water|\(\s*i\s*\+\s*ii|gross\s+(?:scope\s*[123]\s+ghg|location-based\s+scope|market-based\s+scope)|total\s+gross\s+indirect", re.I)
 groups_kept = {}
 UNITS = {}
+SEEN = {}
 
 
 def confirmed(r, rs, holds):
@@ -157,6 +225,13 @@ for i in range(0, len(ids), 80):
             if now and (r["metric"].startswith("intensity") or r["metric"] in ("revenue", "employees_total")):
                 special.setdefault((r["metric"], rs[0]["name"][:24], r["report_id"], r["page"], (r["quote"] or "")[:75]), []).append(f"{str(r['fiscal_year'])[2:]}={r['raw_value']}→{float(r['value']):.5g}")
             if now:
+                kk = seen.get((r["id"], float(r["value"])))
+                SEEN[r["id"]] = f"{kk.seen or '-'}/{kk.year}" if kk else "-"
+                if kk and r["metric"] in SH:
+                    o = other_reader(r, texts.get((r["report_id"], r["page"]), ""))
+                    n["other reader " + o[0] + ("" if o[0] != "ONE" else " same" if o[1] == {int(r["fiscal_year"])} else " several" if int(r["fiscal_year"]) in o[1] else " none" if not o[1] else " another")] += 1
+                    if o[0] in ("YEAR", "YEAR?") or (o[0] == "ONE" and o[1] and int(r["fiscal_year"]) not in o[1]):
+                        lines.append(f"X {o[0]}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{str(o[1])[:40]}|{o[2]}|{kk.seen}/{kk.year}|{confirmed(r, rs, checks)}")
                 UNITS[r["id"]] = (k.unit if (k := seen.get((r["id"], float(r["value"])))) else "-")
                 groups_kept.setdefault((r["report_id"], r["page"], r["metric"], (r["quote"] or "")[:80]), []).append((r["id"], r["fiscal_year"], r["raw_value"], confirmed(r, rs, checks), rs[0]["name"], float(fixes[r["id"]][0] if r["id"] in fixes else r["value"])))
                 keep.append(r["id"])
@@ -198,7 +273,7 @@ for (m, c, rid, pg, q), v in sorted(special.items()):
 review = []
 for (rid, pg, m, q), xs in sorted(groups_kept.items(), key=lambda kv: str(kv[0])):
     how = max((x[3] for x in xs), key=len)
-    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}|{' '.join(format(x[5], '.6g') for x in sorted(xs, key=lambda x: x[1]))} u:{UNITS.get(xs[0][0], '-')} r:{str(xs[0][2])[:16]}")
+    print(f"G {rid}:{pg}|{SH.get(m, m)}|{','.join(str(x[1])[2:] for x in sorted(xs, key=lambda x: x[1]))}|{how}|{xs[0][4][:24]}|{q[:60]}|{' '.join(format(x[5], '.6g') for x in sorted(xs, key=lambda x: x[1]))} u:{UNITS.get(xs[0][0], '-')} r:{str(xs[0][2])[:16]} y:{','.join(sorted({SEEN.get(x[0], '-') for x in xs}))}")
     if not how:
         review.append(xs[0][0])
 print("REVIEW groups", len(groups_kept), "not confirmed otherwise", len(review))
