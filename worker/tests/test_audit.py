@@ -670,3 +670,75 @@ def test_a_number_that_another_page_calls_the_head_offices():
     assert not a_part_elsewhere(rows, {1: ("label", "Read on its page: the figure is another year's.")})       # says nothing about what it counts
     assert not a_part_elsewhere(rows, {1: ("year", "Read on its page: a part of Head Office.")})
     assert not a_part_elsewhere(rows, {1: ("label", "The smaller of two columns.")})
+
+
+def _line(i, report, page, metric, quote, years, start=0, **k):
+    """Rows of one table line: {year: (value, printed)}."""
+    return [dict(id=start + i * 100 + n, report_id=report, report_year=2024, page=page, metric=metric, fiscal_year=y, value=v, raw_value=raw, quote=quote, method="table", **k)
+            for n, (y, (v, raw)) in enumerate(sorted(years.items()))]
+
+
+def test_tons_that_are_short_tons():
+    """Church & Dwight: "Total Waste Produced (Tons)" is in short tons; the next report prints the same waste in metric tons;
+    a third heads tonnes with "[short tons]"."""
+    from greenorb_worker.audit import settle, tons_or_tonnes
+    a = _line(1, 10, 59, "waste_generated", "Total Waste Generation | 62,174 70,058", {2023: (62_174.0, "62,174"), 2024: (70_058.0, "70,058")})
+    b = _line(2, 10, 90, "waste_generated", "Total Waste Produced | Tons | 77,226 68,535 59,687 59,888", {2020: (59_888.0, "59,888"), 2022: (59_687.0, "59,687"), 2023: (68_535.0, "68,535"), 2024: (77_226.0, "77,226")})
+    c = _line(3, 11, 60, "waste_generated", "Total Waste Generation | 54,147 62,174", {2022: (54_147 * 0.907185, "54,147"), 2023: (62_174 * 0.907185, "62,174")})
+    right = {i: round(v) for i, (v, _) in tons_or_tonnes(a + b + c).items()}
+    assert [right[r["id"]] for r in a] == [62_174, 70_058]
+    assert [right[r["id"]] for r in b] == [round(59_888 * 0.90718474), 54_147, 62_174, 70_058]            # 2020 stands in the same row
+    assert [right[r["id"]] for r in c] == [54_147, 62_174]
+    done = settle(a + b + c, sector="Consumer goods")
+    assert {i: round(v) for i, (v, _) in done.values.items()} == {i: v for i, v in right.items() if i in {r["id"] for r in b + c}}
+    fixed = [{**r, "value": right_} for r in a + b + c for right_ in [tons_or_tonnes(a + b + c)[r["id"]][0]]]
+    assert not settle(fixed, sector="Consumer goods").values                                               # and again: nothing to correct
+    assert not tons_or_tonnes(a + _line(4, 12, 1, "waste_generated", "Total waste | 68,100", {2023: (68_100.0, "68,100")}))      # restated, not another unit
+    # Adobe: one number, "metric tons" in three reports and "short tons" above it in one.
+    ad = [_line(5 + n, 20 + n, 25, "waste_generated", f"Total waste generated {n} | 1,850", {2019: (1850.0 * f, "1,850")}) for n, f in enumerate((1, 1, 0.907185))]
+    assert {round(v) for v, _ in tons_or_tonnes([r for rs in ad for r in rs]).values()} == {1850}
+    assert not tons_or_tonnes(ad[0] + ad[2])                                                               # one against one: nothing says which
+
+
+def test_a_part_printed_under_the_total_of_the_next_page():
+    from greenorb_worker.audit import one_of_the_parts
+    from greenorb_worker.evidence import Look
+    office = _line(1, 10, 150, "ghg_scope1", "TOTAL DIRECT EMISSIONS - SCOPE 1 | 313 359", {2022: (313.0, "313"), 2021: (359.0, "359")})
+    bought = _line(2, 10, 150, "ghg_scope2", "TOTAL INDIRECT EMISSIONS - SCOPE 2 | 460 495", {2022: (460.0, "460"), 2021: (495.0, "495")})
+    group = _line(3, 10, 152, "ghg_scope1", "TOTAL SCOPE 1 | 344 399", {2022: (344.0, "344"), 2021: (399.0, "399")})
+    both = _line(4, 10, 152, "ghg_scope2_location", "TOTAL SCOPE 2 (Location-based) | 958 1,035", {2022: (958.0, "958"), 2021: (1035.0, "1,035")})
+    part = {2021: ("359", "40"), 2022: ("313", "31")}, {2021: ("495", "540"), 2022: ("460", "498")}
+    looks = {r["id"]: Look(line=1, label="total", parts=p[r["fiscal_year"]]) for rs, p in ((group, part[0]), (both, part[1])) for r in rs}
+    assert set(one_of_the_parts(office + bought + group + both, looks)) == {r["id"] for r in office + bought}
+
+
+def test_two_series_for_one_measure_in_one_report():
+    from greenorb_worker.audit import two_series_in_a_report
+    form = _line(1, 10, 162, "ghg_scope1", "Total Scope 1 emissions | 32,69,59,946 31,38,49,119", {2025: (326_959_946.0, "32,69,59,946"), 2024: (313_849_119.0, "31,38,49,119")})
+    group = _line(2, 10, 81, "ghg_scope1", "SCOPE 1 Emissions (after adjustment) | 335.70 352.47 370.37", {2023: (335_700_000.0, "335.70"), 2024: (352_470_000.0, "352.47"), 2025: (370_370_000.0, "370.37")})
+    assert set(two_series_in_a_report(form + group)) == {r["id"] for r in form}                             # NTPC
+    # What another report repeats is stronger than a larger number, and rounding is no second series.
+    a = _line(3, 11, 170, "ghg_scope2", "Scope 2 emissions | 3,32,211", {2021: (332_211.0, "3,32,211")})
+    b = _line(4, 11, 305, "ghg_scope2", "Total Scope 2 emissions | 6,14,281", {2021: (614_281.0, "6,14,281")})
+    c = _line(5, 12, 147, "ghg_scope2", "Scope 2 emissions | 3,32,211", {2021: (332_211.0, "3,32,211")})
+    assert set(two_series_in_a_report(a + b + c)) == {r["id"] for r in b}
+    assert not two_series_in_a_report(_line(6, 13, 1, "ghg_scope2", "Scope 2 | 3,018", {2022: (3018.0, "3,018")}) + _line(7, 13, 2, "ghg_scope2", "Scope 2 | 3.0", {2022: (3000.0, "3.0")}))
+    # Only the year they disagree about.
+    d = _line(8, 14, 49, "ghg_scope3", "Scope 3 | 471,649 2,023,072 1,887,215", {2022: (471_649.0, "471,649"), 2023: (2_023_072.0, "2,023,072"), 2024: (1_887_215.0, "1,887,215")})
+    e = _line(9, 14, 52, "ghg_scope3", "Scope 3 total | 471,649 2,023,072 1,828,018", {2022: (471_649.0, "471,649"), 2023: (2_023_072.0, "2,023,072"), 2024: (1_828_018.0, "1,828,018")})
+    assert set(two_series_in_a_report(d + e)) == {e[2]["id"]}
+
+
+def test_the_total_is_counted_one_way_in_every_year():
+    from greenorb_worker.audit import one_method_for_the_total
+    old = _line(1, 10, 5, "ghg_scope12_total", "Total Scope 1 and 2 (location-based) | 336,560 335,510", {2019: (336_560.0, "336,560"), 2020: (335_510.0, "335,510")})
+    new = _line(2, 11, 7, "ghg_scope12_total", "Total Scope 1 and 2 (market-based) | 295,170 282,930", {2021: (295_170.0, "295,170"), 2022: (282_930.0, "282,930")})
+    assert set(one_method_for_the_total(old + new)) == {r["id"] for r in old}                               # Danaher: two years each, the later ones stay
+    # A row that does not say: 84,000 is Scope 1 with the location-based Scope 2 of its report, so it is no year of the market-based series.
+    s1 = _line(3, 12, 3, "ghg_scope1", "Scope 1 | 20,000", {2019: (20_000.0, "20,000")})
+    s2 = _line(4, 12, 3, "ghg_scope2_location", "Scope 2 (location) | 64,000", {2019: (64_000.0, "64,000")})
+    t = _line(5, 12, 3, "ghg_scope12_total", "Total Scope 1 and 2 | 84,000", {2019: (84_000.0, "84,000")})
+    assert set(one_method_for_the_total(new + s1 + s2 + t)) == {r["id"] for r in t}
+    assert not one_method_for_the_total(new + t)                                                            # nothing says which: it stays
+    both = _line(6, 11, 7, "ghg_scope12_total", "Total Scope 1 and 2 (location-based) | 301,000 290,000", {2021: (301_000.0, "301,000"), 2022: (290_000.0, "290,000")})
+    assert set(one_method_for_the_total(new + both)) == {r["id"] for r in both}
