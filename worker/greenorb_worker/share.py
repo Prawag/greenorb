@@ -92,6 +92,8 @@ _AT_PLACES = re.compile(rf"\b(?:at|in|for|across|within)\s+((?:[\w&'’-]+\s+){{
 def some_places(text: str) -> str | None:
     """The places a sentence limits itself to, when they are not the whole company."""
     for m in _AT_PLACES.finditer(text):
+        if re.search(r"-\s", m.group(1)):
+            continue                      # "for both continu- | Own operations": two columns of a page
         left = [w for w in re.findall(r"[a-z][\w&'’-]*", m.group(1).lower()) if w not in _ALL_WORDS]
         if not re.search(r"\b(?:and|or|of|from|with|by|is|was|were|are|total|consumption|consumed|used)\b", " ".join(left)) and (left or m.group(2)):
             return m.group(0).strip()
@@ -138,7 +140,7 @@ _NO_NAME = ("the row does not say renewable", "the row does not say energy or el
 
 def is_final(why: str | None) -> bool:
     """A label that names the measure and was turned down is not saved by the sentence around the number."""
-    return why is not None and why not in _NO_NAME
+    return why is not None and why not in _NO_NAME and not why.startswith("words not accounted for")
 
 
 _PLANS = re.compile(r"\b(?:initiatives?|actions|measures|levers?|targets?|goals?|commitments?|ambitions?|roadmap|pathways?|plans?|objectives?)\b[^.;\n]{0,50}?\b(?:fy\s?)?20[2-5]\d\b|"

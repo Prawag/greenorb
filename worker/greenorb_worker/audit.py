@@ -755,6 +755,14 @@ def newest_year(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
     return out
 
 
+def named_after_its_year(rows: list[dict], newest: dict[int, int]) -> bool:
+    """The company's reports carry the year their figures end in: every one of them whose tables show it, and at least
+    one. Then the year in the name of a report without such a table is the year of its figures as well. Where one does
+    not (3M's "2024 Global Impact Report" ends in 2023), the name says nothing."""
+    noted = {r["report_id"]: r.get("report_year") for r in rows if r.get("report_id") in newest and r.get("report_year")}
+    return bool(noted) and all(newest[rid] == year for rid, year in noted.items())
+
+
 def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[str]]:
     """{figure id: which of "label", "unit" and "year" other readings settle} for one company.
 
@@ -768,9 +776,10 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
     """
     out: dict[int, set[str]] = {r["id"]: second.settles(r) for r in rows}        # a second, blind reading of the page (second.py)
     newest = newest_year(rows, looks)
+    usual = named_after_its_year(rows, newest)
     for r in rows:
         k = looks.get(r["id"])
-        if k and k.year in ("report", "cover") and newest.get(r.get("report_id")) == r["fiscal_year"]:
+        if k and k.year in ("report", "cover") and (newest.get(r.get("report_id")) == r["fiscal_year"] or r.get("report_id") not in newest and usual and r["fiscal_year"] == r.get("report_year")):
             out[r["id"]].add("year")
     good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]]))}      # filed data is its own proof
     for _ in range(2):

@@ -619,3 +619,17 @@ def test_water_that_cannot_be_the_companys():
     coal = [fig("water_consumption", 2023, 5_841), fig("ghg_scope1", 2023, 24_000_000)]
     assert set(water_out_of_scale(coal, "Energy")) == {coal[0]["id"]}
     assert not water_out_of_scale([fig("water_consumption", 2022, 278_000), fig("ghg_scope1", 2022, 15_200_000)], "Industrials")      # a shipping line
+
+
+def test_the_year_in_a_reports_name_is_worth_what_the_companys_other_reports_say():
+    from greenorb_worker.audit import confirmations
+    from greenorb_worker.evidence import Look
+    seen = lambda year, firm=True: Look(line=1, label="total", unit="row", year=year, firm=firm)  # noqa: E731
+    r = lambda i, report, noted, year, value: dict(id=i, report_id=report, report_year=noted, page=1, metric="ghg_scope1", fiscal_year=year, value=value, raw_value=str(value), quote=f"Scope 1 | {value}", method="table")  # noqa: E731
+    rows = [r(1, 10, 2022, 2022, 500.0), r(2, 11, 2023, 2023, 610.0)]
+    looks = {1: seen("heading"), 2: seen("cover", False)}
+    assert "year" in confirmations(rows, looks)[2]                              # the 2022 report ends in 2022, so the 2023 one ends in 2023
+    rows = [r(1, 10, 2022, 2021, 500.0), r(2, 11, 2023, 2023, 610.0)]
+    assert "year" not in confirmations(rows, looks)[2]                          # the report named 2022 ends in 2021
+    rows = [r(1, 11, 2024, 2023, 500.0), r(2, 11, 2024, 2024, 610.0)]
+    assert "year" not in confirmations(rows, looks)[2]                          # 3M: its own tables end the year before

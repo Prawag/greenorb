@@ -583,6 +583,25 @@ def told_after(lines: list[str], i: int, raw: str, label: str, metric: str) -> s
     return None
 
 
+_A_UNIT = r"(?:(?:metric|short|tonnes?|tons?|t|mt|kt|tco\w*|mtco\w*|ktco\w*|co2\w*|e|eq|equivalents?|million|thousand|of|carbon|dioxide|emissions?|ghg|greenhouse|gas(?:es)?)\b\W*){1,8}"
+_SCOPE_AFTER = re.compile(rf"^\W*{_A_UNIT}(?P<verb>(?:(?:were|was|are|is|in|from|for|under|as|to|being|correspond\w*|relat\w+|belong\w*|attribut\w+|classified|direct|indirect|our|the)\b\W*){{0,5}})"
+                          r"scopes?\s*(?P<n>[123])\b(?!\s*(?:and|&|\+|,|/|-)\s*(?:scopes?\s*)?[123]\b)(?P<rest>[^.;,\d]{0,40})", re.I)
+
+
+def scope_after(lines: list[str], i: int, raw: str) -> tuple[int, str | None] | None:
+    """(scope, "market" or "location") when a sentence names the scope behind the number: "147,758 tCO2e were Scope 1, and
+    25,035 tCO2e were Scope 2 market-based (156,753 tCO2e Scope 2 location-based)". In "Scope 1 98 t Scope 2 35 t" the
+    word behind 98 t belongs to the next number: without a verb, it counts only inside brackets."""
+    rest = " ".join([lines[i].partition(raw)[2], *lines[i + 1: i + 3]])
+    m = _SCOPE_AFTER.match(rest)
+    if m is None or not (m.group("verb").strip() or re.match(r"[^()\d]*\)", rest[m.start("rest"):])):
+        return None
+    if m.group("verb").strip().lower().rstrip(" ,") in ("our", "the", "direct", "indirect") or re.match(r"[^.;()]{0,25}\b(?:were|was|are|is|amounted|totall?ed|stood|of)\s+\d", rest[m.end("n"):], re.I):
+        return None                       # "... tonnes. Our Scope 2 emissions were 35"
+    how = _METHOD.search(m.group("rest"))
+    return int(m.group("n")), how.group(1).lower() if how else None
+
+
 def beside_another(line_label: str, label: str) -> str | None:
     """The words the number really stands beside, when they have nothing to do with the row's label: "Dividends paid to
     shareholders 2,431 939 1,479", read as "Scope 1+2 greenhouse-gas emissions" from the next column."""
@@ -1311,11 +1330,11 @@ def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, 
             verdict, why = None, f"on the page this number stands beside \"{other}\""
     elif line_row:
         label = line_row[0]
-        joined = bool(out.line) and re.match(r"\W*[a-z]", label) and not _figures(lines[out.line - 1].replace("100%", ""))
+        joined = bool(out.line) and re.match(r"\W*[a-z]", label) and not _figures(lines[out.line - 1].replace("100%", "")) and not re.search(r"[A-Za-z]{3}", lines[out.line].partition(raw)[2])
         if joined:
             label = f"{lines[out.line - 1].strip()} {label}"          # "Data centers matched with 100% | renewable electricity 12%"
         verdict, why = row_verdict(f"{label} {line_row[2]}", raw, " ".join(line_row[1]), around)
-        final = joined and verdict is None and is_final(why) and not why.startswith("words")
+        final = bool(joined) and verdict is None and is_final(why)
     if table:
         final = is_final(why) or len(parts[-1].split()) > 1
     if verdict is None and out.line is not None and not final:
@@ -1437,6 +1456,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.why["scopes"] = f"the label goes on: \"{whole[-60:]}\""
         wants = _OF_METRIC.get(metric)
         beside = scopes_in(line_row[0]) if line_row else set()
+        after = scope_after(lines, out.line, raw) if wants and not table and out.line is not None and raw in lines[out.line] else None
+        if after:
+            beside = {after[0]}           # the words behind the number name it, not those before
+            out.why.pop("scopes", None)
         if wants and beside and (beside - wants or not beside & wants or (table and len(wants) == 2 and beside != wants and _ends_there(lines, out.line, line_row[0]))):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
         if wants and not beside and out.line is not None and (under := scope_below(lines, out.line)) and under != wants:
@@ -1444,7 +1467,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
         if not says and out.line is not None and (hit := note_of_part(lines, out.line, raw, metric, f"{line_row[0]} {line_row[2]}" if line_row else "")):
             says = f"a part: \"{hit}\""
-        if not says and wants and line_row and out.line is not None:
+        if not says and wants and line_row and out.line is not None and not after:
             says = total_of_another_scope(lines, out.line, line_row[0], wants) or block_of_another_scope(lines, out.line, line_row[0], wants)
         if not says and line_row and out.line is not None:
             own = line_row[0]
@@ -1555,7 +1578,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.label = "extra"                # "all other indirect GHG emissions (Scope 3) | 18": the number of a note
             out.why["label"] = "a lone number of one or two digits with no unit of its own, which may be a note's"
         below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
-        if below:
+        if after and after[1] and metric.startswith("ghg_scope2"):
+            out.metric = f"ghg_scope2_{after[1]}" if metric != f"ghg_scope2_{after[1]}" else None
+        elif below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
         elif metric.startswith("ghg_scope2") and out.line is not None and (stated := (method_word(label) if label.count("(") <= label.count(")") else None)
                                                                            or method_in_the_rest(lines, out.line, label) or method_word(whole_label(lines, out.line, label)) or method_above(lines, out.line)):

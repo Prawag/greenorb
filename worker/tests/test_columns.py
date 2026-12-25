@@ -78,6 +78,19 @@ def test_the_second_heading_of_a_table():
     assert place(lines, 6, "43,864 49,705 55,218".split(), 2, 2022).kind == "exact"
 
 
+def test_targets_beside_the_years_and_headings_cut_up():
+    from greenorb_worker.columns import years_in
+    assert years_in("Metric Target 2021 2020 2019") == [2021, 2020, 2019]              # Scotiabank: a column "Target", then three years
+    assert years_in("Target 2025 2024 2023") == [2024, 2023] and years_in("2024 2023 Target 2030") == [2024, 2023]
+    lines = ["Metric 2021 2020 2019", "a", "Metric Target 2021 2020 2019", "Scope 1 12,433 12,783 15,221"]
+    assert place(lines, 3, "12,433 12,783 15,221".split(), 0, 2021).year == 2021
+    lines = ["FY2014 FY2015 FY2016", "(2015/3) (2016/3) (2017/3)", "(1) Total energy consumed 683,021 685,503 735,810"]                       # Advantest: the year and the month it ends in
+    assert place(lines, 2, "683,021 685,503 735,810".split(), 0, 2014).year == 2014
+    lines = ["Financials 2024 2023 2022 2021 2020 Ratios 2024 2023 2022 2021 2020", *["x"] * 6, "2023 2022 2021 2020Gross investment 2,092 2,030 1,514 1,180 1,121 Sustainability 2024",
+             "Total CO2 scope 1 ('000 tCO2e) 202 220 215 135 80"]                                                                              # DSV
+    assert [place(lines, 8, "202 220 215 135 80".split(), k, 2024 - k).year for k in range(5)] == [2024, 2023, 2022, 2021, 2020]
+
+
 def test_the_heading_of_the_table_next_door():
     lines = ["Other Fuels Metric 2019 2023 2024 2025 2030 Target", "a", "b", "Metric 2024 2025 Percentage of refrigerants 91.3% Private Delivery Fleet", "c",
              "*Scope 1 and 2 market-based method Tonnes of CO2e 30,681 85,330 62,210 78,008"]

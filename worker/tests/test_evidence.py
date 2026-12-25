@@ -659,3 +659,16 @@ def test_one_category_named_two_lines_below():
     page = ["Level of # Performance Indicator 2021 Value Units", "Assurance", "Scope 3 (indirect) GHG Emissions - Emissions 132 million tonnes", "Limited 6 arising from the end use of sold products CO2e", "(Category 11)"]
     k = see(page, "Scope 3 (indirect) GHG Emissions - Emissions | million tonnes | 132", "132", 2021, "ghg_scope3", factor=1e6, company="CNRL")
     assert k.label == "part" and "category 11" in k.why["label"]
+
+
+def test_the_scope_is_named_behind_the_number():
+    from greenorb_worker.evidence import scope_after
+    page = ["The sum of Scope 1 and Scope 2 CO2e emissions generated in 2021 was 172,792 tonnes, of", "which 147,758 tCO2e were Scope 1, and 25,035 tCO2e were Scope 2 market-based (156,753", "tCO2e Scope 2 location-based)."]          # Acciona
+    said = " ".join(page)
+    assert see(page, said, "25,035", 2021, method="llm", doc=2021).label == "part"                          # kept as Scope 1
+    assert see(page, said, "147,758", 2021, method="llm", doc=2021).label != "part"
+    assert see(page, said, "156,753", 2021, "ghg_scope2_market", method="llm", doc=2021).metric == "ghg_scope2_location"
+    assert see(page, said, "25,035", 2021, "ghg_scope2_market", method="llm", doc=2021).metric is None
+    assert scope_after(["Scope 1 98 tCO2e Scope 2 35 tCO2e"], 0, "98") is None
+    assert scope_after(["we emitted 98 tonnes. Our Scope 2 emissions were 35 tonnes"], 0, "98") is None
+    assert scope_after(["1,200 tonnes of CO2e from Scope 1 and 2"], 0, "1,200") is None

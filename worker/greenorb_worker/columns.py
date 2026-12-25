@@ -27,6 +27,8 @@ _YEAR = re.compile(r"(?<![\d.,/\-])((?:19[89]|20[0-4])\d)([1-9]\d?)?(?!\d|,\d|\.
 # "2030 target", "target 2030", "by 2030", "2019 Goals": one column, and not a year reported on.
 _AIMS = (re.compile(r"\b(?:by|targets?|goals?|ambition)\s*(?:for\s+|by\s+|:\s*)?20[1-5]\d\b", re.I), re.compile(r"\b20[1-5]\d\s*(?:targets?|goals?|ambitions?)\b", re.I),
          re.compile(r"\b(?:vs\.?|versus|compared\s+(?:to|with)|since|from)\s*(?:FY\s?)?20[0-5]\d(?:\s*(?:to|-)\s*20[0-5]\d)?\b", re.I))
+# "Metric Target 2021 2020 2019": a column of targets and three years. "Target 2025 2024 2023" stays the target of 2025.
+_TARGET_THEN_YEARS = re.compile(r"(?i:targets?|goals?|ambition)\s+(?!20\d[05])(20[0-4]\d)\s+(?:20[0-4]\d\s*){1,}")
 _CHANGE = re.compile(
     r"%\s*(?:change|chg|var\w*)|(?:%|percent\w*)?\s*(?:change|variance|variation|difference|deviation|trend|evolution|growth|yoy|y-o-y|cagr)\b(?:\s*\(?%\)?)?"
     r"|\btargets?\b|\bgoals?\b|\bstatus\b|[Δ∆]|\(\+/-\)|\+/-", re.I)
@@ -55,7 +57,7 @@ def columns(line: str) -> tuple[Column, ...]:
             found.append(Column(a, b, year))
 
     # "2020 | Target 2025" is 2025's target; "2019 Goals | 2020 Goals" are the goals of 2019 and 2020.
-    ahead, behind = list(_AIMS[0].finditer(t)), list(_AIMS[1].finditer(t))
+    ahead, behind = [m for m in _AIMS[0].finditer(t) if not _TARGET_THEN_YEARS.match(t, m.start())], list(_AIMS[1].finditer(t))
     for m in (behind if len(behind) > len(ahead) else ahead):
         add(*m.span(), None)
     for pat in _AIMS[1:]:
@@ -448,6 +450,7 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
     counted: Place | None = None          # the nearest heading that can be counted, when it says another year than the stored one
     weaker: Place | None = None           # the same once a note or a change was set aside in the row
     parts: Place | None = None
+    garbled: set[int | None] | None = None
     for u, found in above:
         if counted is not None and counted.line - u > 12:
             break
@@ -468,6 +471,9 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
                             continue
                         row, heading = row[:cut], full[:cut]
                     if len(row) == len(heading):
+                        if _out_of_order(heading):
+                            garbled = garbled or set(heading)       # the same years in order further up say how it was meant
+                            continue
                         y = heading[k]
                         if y is not None and heading.count(y) == 1 and (rest := _larger_group(heading, row, k)) is not None:
                             parts = parts or Place("parts", None, u, "the heading has two groups of columns with years of their own, and in the years both have, this group is the smaller", pair=rest)
@@ -478,13 +484,15 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
                         elif y == year:
                             near = counted is None and parts is None and u == above[0][0]
                             first = counted or weaker
-                            if first is not None and u != first.line:
+                            if garbled is not None and garbled != set(heading):
+                                return Place("names", None, u, "the years of its heading stand in no order, so its column is not certain")
+                            # "FY2014 FY2015" over "(2015/3) (2016/3)" is one heading, and "2023 2022 2021 2020 ... 2024" the same years as further up, cut up.
+                            same = first is weaker and first is not None and set(years_in(lines[first.line])) == set(heading)
+                            if first is not None and first.line - u > 1 and not same:
                                 # The nearest heading was counted and says another year. A table goes on under its second heading
                                 # ("DESCRIPTION UNIT FY21 FY22 FY23", then "... CY20 CY21 CY22"); with other words it may be the
                                 # heading of the table next door, and then nobody can tell.
                                 return first if _same_heading(lines[first.line], lines[u]) else Place("names", None, first.line, f"two headings stand above it, and they put it under {first.year} and {y}")
-                            if _out_of_order(heading):
-                                return Place("names", None, u, "the years of its heading stand in no order, so its column is not certain")
                             return Place("exact" if strong and plain and near and _in_order(heading) else "agrees", y, u)
                         elif strong and plain and counted is None and parts is None and u == above[0][0] and _in_order(heading) and not any(year in r for r in found if r is not run):
                             counted = Place("exact", y, u)
@@ -494,6 +502,8 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
                         return Place("agrees", year, u)
     if counted is not None or parts is not None:
         return counted or parts
+    if garbled is not None:
+        return Place("names", None, above[0][0], "the years of its heading stand in no order, so its column is not certain")
     u, found = above[0]
     # "2019* 2023" over "Units 2020* 2021* 2022": one heading printed on two or three lines, its years in order.
     block = [years_in(lines[v]) for v in range(max(0, u - 2), min(i, u + 3))]
