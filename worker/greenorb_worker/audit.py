@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from datetime import date
 from statistics import median
 
+from . import second
 from .evidence import Look
 from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric, not_a_figure, reads_as_sentence
 from .numbers import parse_number
@@ -555,7 +556,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
       the sum           Scope 1 + Scope 2 = the total printed in the same report, so all three are what they are called
       the energy        Scope 1 + 2 per MWh of the energy used is what fuel and grids emit, so no scale was lost
     """
-    out: dict[int, set[str]] = {r["id"]: set() for r in rows}
+    out: dict[int, set[str]] = {r["id"]: second.settles(r) for r in rows}        # a second, blind reading of the page (second.py)
     newest = newest_year(rows, looks)
     for r in rows:
         k = looks.get(r["id"])
@@ -849,6 +850,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
     for r in live():
         if (why := (misfiled or {}).get(r.get("report_id"))):
             hold(r["id"], "owner", why)
+    for r in live():
+        if r.get("method") != "xbrl" and (why := second.objection(r)):
+            hold(r["id"], "second", why)
     foreign = parent_reports(rows, country)
     for r in live():
         if r.get("report_id") in foreign:

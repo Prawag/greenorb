@@ -302,6 +302,53 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
     return 0
 
 
+def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
+    """Have a language model read pages again, blind, and compare what it lists with the stored figures (second.py). A few
+    pages per run, inside the free allowance that reading new reports needs too. With --apply the readings are stored and
+    the companies' figures go through the checks again."""
+    from collections import Counter
+
+    from .llm import LLMClient, LLMUnavailable
+    from .second import VERSION, second_reading, verdict
+
+    conn = _connect(settings)
+    llm = LLMClient(settings)
+    if not db.has_column(conn, "metrics", "second_read"):
+        print("The API has not applied migration 022 yet; nothing to read again.")
+        return 0
+    if not llm.configured:
+        print("No language model is configured; nothing to read again.")
+        return 0
+    said: Counter[str] = Counter()
+    companies: set[int] = set()
+    done = 0
+    for p in db.pages_to_read_again(conn, pages):
+        if _stop:
+            break
+        text = db.page_texts(conn, {(p["report_id"], p["page"])}).get((p["report_id"], p["page"]))
+        if not text:
+            records = {f["id"]: {"v": VERSION, "by": "no text stored", "listed": 0, "figures": []} for f in p["figures"]}
+        else:
+            try:
+                records = second_reading(llm, p["name"], text, p["figures"])
+            except LLMUnavailable as exc:
+                log.info("Second readings stop here: %s", str(exc)[:160])
+                break
+        done += 1
+        for f in p["figures"]:
+            v = verdict({**f, "second_read": records[f["id"]]})
+            said[v["says"]] += 1
+        if apply:
+            db.save_second(conn, records)
+            companies.add(p["company_id"])
+    print(f"Pages read a second time: {done}. " + ", ".join(f"{k} {n}" for k, n in said.most_common()))
+    if apply and companies:
+        res = db.audit_company(conn, sorted(companies))
+        print(f"Their companies' figures checked again: {res['released']:,} released, {res['new']:,} newly held.")
+    conn.close()
+    return 0
+
+
 def cmd_xbrl(settings: Settings, paths: list[str], apply: bool) -> int:
     """Read BRSR filings' XBRL data files (files, or folders of .xml files) and, with --apply, store their figures.
     A dry run by default. Files are read from disk only: this command fetches nothing."""
@@ -1042,8 +1089,12 @@ def main(argv: list[str] | None = None) -> int:
     rf = sub.add_parser("reflag", help="re-check stored signals against the current rules (dry run; no LLM)")
     rf.add_argument("folder", nargs="?", default=None, help="folder of PDFs: also recompute claim signals from each report's full text")
     rf.add_argument("--apply", action="store_true", help="save the decisions")
-    au = sub.add_parser("audit", help="hold figures that disagree with the same company's other years (dry run)")
-    au.add_argument("--apply", action="store_true", help="hold them back from public pages")
+    au = sub.add_parser("audit", help="check every figure against its page and the company's other figures (dry run)")
+    au.add_argument("--apply", action="store_true", help="correct and hold them; only companies not yet checked under the current rules")
+    au.add_argument("--all", action="store_true", help="with --apply: check every company again")
+    sr = sub.add_parser("second", help="have a language model read pages again, blind, and compare (dry run)")
+    sr.add_argument("--pages", type=int, default=12, help="pages per run (default 12)")
+    sr.add_argument("--apply", action="store_true", help="store the readings and check the figures again")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
@@ -1091,7 +1142,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reflag":
         return cmd_reflag(settings, args.folder, args.apply)
     if args.cmd == "audit":
-        return cmd_audit(settings, args.apply)
+        return cmd_audit(settings, args.apply, args.all)
+    if args.cmd == "second":
+        return cmd_second(settings, args.pages, args.apply)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":

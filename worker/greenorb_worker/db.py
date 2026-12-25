@@ -854,12 +854,12 @@ def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -
     """Every figure the cross-check looks at: what is public now plus what is already held, reports of others included."""
     if not has_column(conn, "metrics", "held_reason"):
         return []
-    whose_ = "r.owner, r.status AS report_status" if has_column(conn, "reports", "owner") else "NULL::jsonb AS owner, r.status AS report_status"
+    whose_ = ("r.owner" if has_column(conn, "reports", "owner") else "NULL::jsonb AS owner") + (", m.second_read" if has_column(conn, "metrics", "second_read") else "")
     return conn.execute(
         f"""SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
                   c.name, c.country, c.aliases, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page, m.boundary,
-                  r.file_name, r.fiscal_year AS report_year, r.page_count, {whose_}
+                  r.file_name, r.fiscal_year AS report_year, r.page_count, r.status AS report_status, {whose_}
              FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id LEFT JOIN esg.reports r ON r.id = m.report_id
             WHERE (m.held_reason IS NOT NULL OR r.status = 'misfiled' OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
@@ -898,6 +898,29 @@ def misfiled_reports(rows: list[dict]) -> dict[int, "Owner"]:
 def checks_ready(conn: psycopg.Connection) -> bool:
     """True once the API has applied migration 022, which these checks write to."""
     return has_column(conn, "companies", "audit_version")
+
+
+def pages_to_read_again(conn: psycopg.Connection, limit: int) -> list[dict]:
+    """Pages for a second reading (second.py), a page's figures together: first those with figures the public sees, the
+    latest years first; then those with figures that only wait for proof."""
+    from .second import MEASURES, VERSION
+    return conn.execute(
+        """SELECT m.report_id, m.page, m.company_id, c.name,
+                  jsonb_agg(jsonb_build_object('id', m.id, 'metric', m.metric, 'fiscal_year', m.fiscal_year, 'raw_value', m.raw_value) ORDER BY m.id) AS figures
+             FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+            WHERE m.page IS NOT NULL AND m.status = 'extracted' AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND r.status = 'processed'
+              AND m.metric = ANY(%s) AND m.raw_value IS NOT NULL
+              AND (m.held_reason IS NULL OR m.held_reason LIKE 'Not shown until it is confirmed%%')
+            GROUP BY m.report_id, m.page, m.company_id, c.name
+           HAVING bool_or(m.second_read IS NULL OR (m.second_read->>'v')::int <> %s)
+            ORDER BY bool_or(m.held_reason IS NULL) DESC, max(m.fiscal_year) DESC, count(*) DESC, m.report_id, m.page
+            LIMIT %s""", (list(MEASURES), VERSION, limit)).fetchall()
+
+
+def save_second(conn: psycopg.Connection, records: dict[int, dict]) -> None:
+    if records:
+        with conn.cursor() as cur:
+            cur.executemany("UPDATE esg.metrics SET second_read = %s WHERE id = %s", [(Jsonb(rec), mid) for mid, rec in records.items()])
 
 
 def stale_companies(conn: psycopg.Connection) -> list[int]:

@@ -14,6 +14,9 @@ it are the whole company's totals. It is not told what was stored, only which me
 
 A "yes" answers what the page left open; a "no" of any kind keeps a figure from being shown even when the page seemed to
 prove it: two readers have to agree. The model never supplies a number: what it says is only compared with what was read.
+
+On 25 December 2026, asked about 58 figures the checks had passed, it confirmed 47 and objected to 7, six of them rightly
+(a parent company's own column taken for the group's; a year taken from a sentence about "the prior year").
 """
 from __future__ import annotations
 
@@ -155,40 +158,52 @@ def read_page(client: LLMClient, name: str, page: str, rows: list[dict]) -> tupl
 
 
 def second_reading(client: LLMClient, name: str, page: str, rows: list[dict]) -> dict[int, dict]:
-    """{figure id: what the second reading says} for the stored figures of one page."""
+    """{figure id: record} for the stored figures of one page: what the model lists about each one's number and about
+    its measure and year. The record holds what was read and not a verdict, so it stays true when a figure is moved to
+    another year later. Stored in esg.metrics.second_read."""
     figures, by = read_page(client, name, page, rows)
-    if not figures:
-        return {}                         # nothing usable came back: asked again another time
     style = page_style(page)
     out = {}
     for r in rows:
-        said = compare(r, figures, style)
-        out[r["id"]] = {"v": VERSION, "by": by, **{k: v for k, v in said.items() if v is not None}}
+        about = [f for f in figures if _same_number(f.get("value"), r.get("raw_value"), style)
+                 or (_kind(str(f["measure"])) == _kind(r["metric"]) and f.get("year") == int(r["fiscal_year"]))]
+        out[r["id"]] = {"v": VERSION, "by": by, "style": style, "listed": len(figures),
+                        "figures": [{k: (str(f[k])[:80] if isinstance(f[k], str) else f[k]) for k in ("measure", "year", "value", "unit", "covers", "part") if f.get(k) is not None}
+                                    for f in about[:8]]}
     return out
 
 
-def settles(record: dict | None, row: dict, style: str | None = None) -> set[str]:
-    """Which open questions of a figure a second reading answers. Not whether it is the whole company's: a table titled
+def verdict(row: dict) -> dict | None:
+    """What the stored second reading says about a figure as it stands now; None when there is none."""
+    record = row.get("second_read")
+    if not record or record.get("v") != VERSION:
+        return None
+    return compare(row, record.get("figures") or [], record.get("style"))
+
+
+def settles(row: dict) -> set[str]:
+    """Which open questions of a figure its second reading answers. Not whether it is the whole company's: a table titled
     "U.S. rental facilities" looks like a total to both readers."""
-    if not record or record.get("says") != "yes":
+    said = verdict(row)
+    if not said or said["says"] != "yes":
         return set()
     done = {"label", "year"}
-    factor = unit_factor(record.get("unit"), row["metric"])
-    n = parse_number(str(row.get("raw_value")), style or "us")
+    factor = unit_factor(said.get("unit"), row["metric"])
+    n = parse_number(str(row.get("raw_value")), (row["second_read"].get("style") or "us"))
     if factor and n and abs(float(row["value"]) - n * factor) <= 0.011 * abs(n * factor):
         done.add("unit")
     return done
 
 
-def objection(record: dict | None, metric: str) -> str | None:
-    """Why a second reading keeps a figure from being shown."""
-    if not record:
+def objection(row: dict) -> str | None:
+    """Why the second reading keeps a figure from being shown."""
+    said = verdict(row)
+    if not said:
         return None
-    says = record.get("says")
-    label = METRICS[metric].label.lower()
+    label = METRICS[row["metric"]].label.lower()
     return {
-        "part": f"A second reading of the page takes it for a part of the company{' (' + record['part'] + ')' if record.get('part') else ''}.",
-        "year": f"A second reading of the page takes it for {record.get('year') or 'another year'}'s figure.",
+        "part": f"A second reading of the page takes it for a part of the company{' (' + said['part'] + ')' if said.get('part') else ''}.",
+        "year": f"A second reading of the page takes it for {said.get('year') or 'another year'}'s figure.",
         "measure": f"A second reading of the page takes it for another measure, not {label}.",
-        "other": f"A second reading of the page finds {record.get('value')} as this year's {label}.",
-    }.get(says)
+        "other": f"A second reading of the page finds {said.get('value')} as this year's {label}.",
+    }.get(said["says"])

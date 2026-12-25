@@ -74,3 +74,16 @@ def test_catalogue_copies_are_identical():
     root = Path(__file__).resolve().parents[2]
     worker, api = root / "worker/greenorb_worker/metrics_catalog.json", root / "Backend/src/metrics.catalog.json"
     assert worker.read_bytes() == api.read_bytes()
+
+
+def test_a_heading_with_a_base_year_or_a_target():
+    from greenorb_worker.pdf import Cell, Row
+    from greenorb_worker.tables import _header_columns
+    row = lambda *t: Row(y=10, cells=[Cell(100 + 60 * k, 130 + 60 * k, x) for k, x in enumerate(t)])  # noqa: E731
+    years = lambda *t: [c.year for c in _header_columns(row(*t), 2024)]  # noqa: E731
+    assert years("2012", "2022", "2023", "2024") == [2012, 2022, 2023, 2024]
+    assert years("2024", "2023", "2019", "2030") == [2024, 2023, 2019, 2030]
+    assert years("2024", "2023", "2022 (base year)") == [2024, 2023, 2022]
+    assert years("20242", "2023", "20221") == [2024, 2023, 2022]
+    assert years("20151", "20234", "20312") == []                    # figures without separators
+    assert years("2001", "2024", "1998") == []                       # in no order: figures that look like years

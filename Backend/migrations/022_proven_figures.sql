@@ -14,12 +14,15 @@
 --   companies.audit_version     the version of the worker's checks this company's figures last went through. The
 --                               scheduled run used to read every figure of every company from the database every
 --                               30 minutes (about 13 GB a month); now it reads only companies that need it.
+--   metrics.second_read         what a language model listed when it read the figure's page a second time, without being
+--                               told what was stored (worker/greenorb_worker/second.py). Two readers have to agree.
 -- Figures without proof are held with a reason, as before (metrics.held_reason, migration 018), and a new figure is held
--- until it has been checked. Nothing is deleted and no table is rewritten: both columns are new and have constant or no
+-- until it has been checked. Nothing is deleted and no table is rewritten: the new columns have constant or no
 -- defaults.
 
 ALTER TABLE esg.reports ADD COLUMN IF NOT EXISTS owner JSONB;
 ALTER TABLE esg.companies ADD COLUMN IF NOT EXISTS audit_version INT NOT NULL DEFAULT 0;
+ALTER TABLE esg.metrics ADD COLUMN IF NOT EXISTS second_read JSONB;
 
 -- Two measures stood under one name: the renewable share of all energy, and of electricity. A company that buys only
 -- green electricity and burns gas has 100% of one and perhaps 30% of the other. Each now has its own row.
