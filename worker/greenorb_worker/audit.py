@@ -980,8 +980,10 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
             if twin[r["id"]]:
                 # Where the page names two scales, another report with the same slip does not say which one is right.
                 k = looks.get(r["id"])
-                if any(_as_printed(r, o) or _near(r["value"], o["value"], 0.0005) for o in twins[r["id"]]):
-                    out[r["id"]].add("label")          # not 352,909 of electricity beside 353,716 of all of Scope 2 (Adient)
+                # Words of the next column in a label are settled by a figure that is nearly the same. A label that does not
+                # name the measure needs the very number: 352,909 of electricity stands beside 353,716 of all of Scope 2 (Adient).
+                if not (k and "does not name this metric" in k.why.get("label", "")) or any(_as_printed(r, o) or _near(r["value"], o["value"], 0.0005) for o in twins[r["id"]]):
+                    out[r["id"]].add("label")
                 if not (k and k.unit == "conflict" and "two ways" not in k.why.get("unit", "")):
                     out[r["id"]].add("unit")
                 if any(_as_printed(r, o) for o in twins[r["id"]]):
