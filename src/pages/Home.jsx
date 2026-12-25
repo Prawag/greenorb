@@ -220,11 +220,10 @@ export function coverageRows(c) {
 function Overview({ stats, delay }) {
   const t = stats?.totals;
   const cov = stats?.coverage;
-  const traced = t?.metrics_extracted ? Math.round((t.metrics_grounded / t.metrics_extracted) * 100) : null;
   const facts = t ? [
     ['Companies with figures', fmtCompact(t.companies_with_data), `of ${fmtCompact(t.companies)} tracked`, '/companies'],
     ['Reports read', fmtCompact(t.reports_processed), Number(t.reports_pending) ? `${t.reports_pending} waiting` : 'none waiting', null],
-    ['Figures traced to a page', fmtCompact(t.metrics_grounded), traced != null ? `${traced}% of all figures` : '', null],
+    ['Figures shown', fmtCompact(t.metrics_public ?? t.metrics_grounded), Number(t.metrics_held) ? `${fmtCompact(t.metrics_held)} held until proven` : 'each with its page', null],
     ['Checked by a reviewer', fmtCompact(t.metrics_verified), Number(t.open_flags) ? `${t.open_flags} flags open` : 'no flags open', '/review'],
     ['Median disclosure score', cov?.median_disclosure ?? '–', 'out of 100, latest year', '/companies?sort=disclosure'],
   ] : [];

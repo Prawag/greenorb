@@ -53,6 +53,9 @@ export function publicReport(report) {
   return redactPaths(out);
 }
 
+/** A report filed under the wrong company is not shown to visitors: not in lists, and not by its address. */
+const LISTED = `r.status <> 'misfiled'`;
+
 /** Figures of one report a visitor may see: the public ones, and rows the report prints as nil. */
 const VISIBLE = `(id IN (SELECT p.id FROM esg.public_metrics p WHERE p.report_id = $1)
                   OR (value IS NULL AND status <> 'rejected' AND method <> 'legacy'))`;
@@ -61,7 +64,8 @@ export function reportsRouter({ db, config }) {
   const r = Router();
 
   r.get('/', async (req, res) => {
-    const q = parse(pageQuery.extend({ status: z.enum(['queued', 'processing', 'processed', 'failed', 'legacy']).optional() }), req.query);
+    const q = parse(pageQuery.extend({ status: z.enum(['queued', 'processing', 'processed', 'failed', 'legacy', 'misfiled']).optional() }), req.query);
+    const reviewer = isAdmin(req, config);
     const rows = await db.query(
       `SELECT r.id, r.title, r.fiscal_year, r.status, r.source_type, r.assurance_level, r.processed_at, r.created_at,
               c.slug AS company_slug, c.name AS company_name,
@@ -69,10 +73,10 @@ export function reportsRouter({ db, config }) {
               (SELECT count(*) FROM esg.public_flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags,
               count(*) OVER () AS total
          FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
-        WHERE ($1::text IS NULL OR r.status = $1)
+        WHERE ($1::text IS NULL OR r.status = $1) AND ($4::boolean OR ${LISTED})
         ORDER BY coalesce(r.processed_at, r.created_at) DESC
         LIMIT $2 OFFSET $3`,
-      [q.status || null, q.limit, (q.page - 1) * q.limit],
+      [q.status || null, q.limit, (q.page - 1) * q.limit, reviewer],
     );
     const total = rows[0]?.total ?? 0;
     res.json({ data: rows.map(({ total: _t, ...x }) => x), page: q.page, limit: q.limit, total, totalPages: Math.max(1, Math.ceil(total / q.limit)) });
@@ -89,8 +93,8 @@ export function reportsRouter({ db, config }) {
         WHERE r.id = $1`,
       [id],
     );
-    if (!report) throw notFound('Report');
     const reviewer = isAdmin(req, config);
+    if (!report || (report.status === 'misfiled' && !reviewer)) throw notFound('Report');
     report.provenance = publicProvenance(report.provenance, reviewer);
     const [metrics, held, flags, job, products] = await Promise.all([
       db.query(
@@ -145,7 +149,7 @@ export function reportsRouter({ db, config }) {
         WHERE r.id = $1`,
       [id],
     );
-    if (!report) throw notFound('Report');
+    if (!report || (report.status === 'misfiled' && !isAdmin(req, config))) throw notFound('Report');
     const [image, chunks, pages, metrics] = await Promise.all([
       // The page as printed, when the worker kept a snapshot of it (migration 011).
       db.one(`SELECT width, height, format, boxes FROM esg.page_images WHERE report_id = $1 AND page = $2`, [id, page]).catch(() => null),
@@ -176,7 +180,9 @@ export function reportsRouter({ db, config }) {
   // The snapshot of a cited page: a compressed image a few kilobytes in size, shown beside the extracted text.
   r.get('/:id/pages/:page/image', async (req, res) => {
     const { id, page } = parse(z.object({ id: z.coerce.number().int().positive(), page: z.coerce.number().int().positive().max(5000) }), req.params);
-    const img = await db.one(`SELECT format, content FROM esg.page_images WHERE report_id = $1 AND page = $2`, [id, page]);
+    const img = await db.one(
+      `SELECT i.format, i.content FROM esg.page_images i JOIN esg.reports r ON r.id = i.report_id
+        WHERE i.report_id = $1 AND i.page = $2 AND ($3::boolean OR ${LISTED})`, [id, page, isAdmin(req, config)]);
     if (!img) throw new HttpError(404, 'No snapshot is stored for this page.');
     res.set({ 'content-type': `image/${img.format === 'png' ? 'png' : 'webp'}`, 'cache-control': 'public, max-age=86400, s-maxage=604800', 'x-content-type-options': 'nosniff' });
     res.send(img.content);
@@ -185,6 +191,8 @@ export function reportsRouter({ db, config }) {
   // Serve the stored PDF (so citations can open at #page=N) or redirect to the original URL.
   r.get('/:id/file', async (req, res) => {
     const { id } = parse(idParam, req.params);
+    const known = await db.one(`SELECT source_url, status FROM esg.reports WHERE id = $1`, [id]);
+    if (!known || (known.status === 'misfiled' && !isAdmin(req, config))) throw notFound('Report');
     const file = await db.one(`SELECT content_type, content FROM esg.report_files WHERE report_id = $1`, [id]);
     if (file) {
       res.set({
@@ -197,9 +205,7 @@ export function reportsRouter({ db, config }) {
       res.removeHeader('content-security-policy');
       return res.send(file.content);
     }
-    const report = await db.one(`SELECT source_url FROM esg.reports WHERE id = $1`, [id]);
-    if (!report) throw notFound('Report');
-    if (report.source_url && /^https?:\/\//i.test(report.source_url)) return res.redirect(302, report.source_url);
+    if (known.source_url && /^https?:\/\//i.test(known.source_url)) return res.redirect(302, known.source_url);
     throw new HttpError(404, 'The original PDF is not stored for this report.');
   });
 
@@ -216,6 +222,27 @@ export function reportsRouter({ db, config }) {
     const job = await db.tx((q) => enqueueReport(q, { reportId: id, companyId: report.company_id, reason: 'Reprocess requested by reviewer' }));
     await db.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id) VALUES ($1,'reprocess','report',$2)`, [req.actor, id]);
     res.status(202).json({ job_id: job.id });
+  });
+
+  // A reviewer settles whose report it is. The worker's own judgement (worker/greenorb_worker/owner.py) never overrules
+  // this. Its figures are held or released by the next run of the checks, within half an hour.
+  r.patch('/:id/owner', requireAdmin(config), async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ theirs: z.boolean(), whose: z.string().trim().max(120).optional() }), req.body);
+    const report = await db.tx(async (q) => {
+      const before = await q.one(`SELECT id, company_id, status, owner FROM esg.reports WHERE id = $1 FOR UPDATE`, [id]);
+      if (!before) throw notFound('Report');
+      if (!['processed', 'misfiled'].includes(before.status)) throw new HttpError(409, 'This report has not been read yet.');
+      const owner = { ...(before.owner || {}), by: 'reviewer', verdict: b.theirs ? 'own' : 'other', other: b.theirs ? undefined : b.whose || before.owner?.other || 'another organisation' };
+      const row = await q.one(`UPDATE esg.reports SET owner = $2, status = $3 WHERE id = $1 RETURNING id, company_id, status, owner`,
+        [id, JSON.stringify(owner), b.theirs ? 'processed' : 'misfiled']);
+      await q.query(`UPDATE esg.companies SET audit_version = 0 WHERE id = $1`, [before.company_id]);
+      await q.query(`SELECT esg.recompute_primary($1)`, [before.company_id]);
+      await q.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id, data) VALUES ($1,'owner','report',$2,$3)`,
+        [req.actor, id, JSON.stringify({ before: { status: before.status, owner: before.owner }, after: b })]);
+      return row;
+    });
+    res.json(report);
   });
 
   r.delete('/:id', requireAdmin(config), async (req, res) => {
@@ -261,11 +288,15 @@ export function metricsRouter({ db, config }) {
         .filter(Boolean)
         .join(' ');
       const row = await q.one(
-        `UPDATE esg.metrics SET status = coalesce($2, status), value = coalesce($3, value), notes = nullif($4, '')
+        // Taken back to 'extracted', a figure waits for the checks like any other.
+        `UPDATE esg.metrics SET status = coalesce($2, status), value = coalesce($3, value), notes = nullif($4, ''),
+                held_reason = CASE WHEN $2 = 'extracted' AND status <> 'extracted' THEN 'Waiting for its check.' ELSE held_reason END
           WHERE id = $1 RETURNING *`,
         [id, b.value !== undefined ? 'verified' : b.status ?? null, b.value ?? null, notes],
       );
       await q.query(`SELECT esg.recompute_primary($1)`, [m.company_id]);
+      // The company's other figures are judged against this one too: they go through the checks again.
+      await q.query(`UPDATE esg.companies SET audit_version = 0 WHERE id = $1`, [m.company_id]);
       await q.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id, data) VALUES ($1,'review','metric',$2,$3)`, [
         req.actor, id, JSON.stringify({ before: { value: m.value, status: m.status }, after: b }),
       ]);

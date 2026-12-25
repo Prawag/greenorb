@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { HttpError, isAdmin, notFound, parse, requireAdmin } from '../http.js';
 import { answerQuestion } from '../services/ask.js';
 import { MAX_COMPANIES, compareCompanies } from '../services/askCompare.js';
-import { sectorKey } from '../services/benchmarks.js';
+import { sectorAsked, sectorKey } from '../services/benchmarks.js';
 import { issueSession, visitorKey } from '../security.js';
 import { findCompany } from './companies.js';
 
@@ -14,7 +14,8 @@ export function statsRouter({ db }) {
     const [totals, sectors, recentFlags, recentReports, flagCodes, coverage, movers] = await Promise.all([
       db.one(`SELECT
           (SELECT count(*) FROM esg.companies) AS companies,
-          (SELECT count(DISTINCT company_id) FROM esg.metrics WHERE status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL) AS companies_with_data,
+          (SELECT count(DISTINCT company_id) FROM esg.public_metrics) AS companies_with_data,
+          (SELECT count(*) FROM esg.public_metrics) AS metrics_public,
           (SELECT count(*) FROM esg.reports WHERE status = 'processed') AS reports_processed,
           (SELECT count(*) FROM esg.reports WHERE status IN ('queued','processing')) AS reports_pending,
           (SELECT count(*) FROM esg.reports WHERE status = 'failed') AS reports_failed,
@@ -38,7 +39,7 @@ export function statsRouter({ db }) {
                        c.slug AS company_slug, c.name AS company_name,
                        (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
-                 WHERE r.status <> 'legacy'
+                 WHERE r.status NOT IN ('legacy', 'misfiled')
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
       db.query(`SELECT code, count(*)::int AS n FROM esg.public_flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
       // What the companies with figures disclose in their latest year.
@@ -48,19 +49,20 @@ export function statsRouter({ db }) {
                      count(*) FILTER (WHERE assurance_level IN ('limited', 'reasonable'))::int AS assured,
                      (percentile_cont(0.5) WITHIN GROUP (ORDER BY disclosure_score))::int AS median_disclosure
                 FROM esg.company_summary WHERE latest_year IS NOT NULL`),
-      // Largest changes in Scope 1 between a company's two latest consecutive years. Left out: a change of
-      // boundary between the years, a base under 1,000 t, and jumps of five times or more, which are far
-      // more often a reading or unit problem (flagged for review) than a real change.
+      // Largest changes in Scope 1 between a company's two latest consecutive years. A list of extremes finds every
+      // mistake there is, so both years must stand in the same printed row. Left out: a change of boundary between the
+      // years, a base under 1,000 t, and jumps of three times or more.
       db.query(`WITH s AS (
-                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary, report_id
+                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary, report_id, page, quote
                     FROM esg.public_metrics WHERE metric = 'ghg_scope1'
                    ORDER BY company_id, fiscal_year, is_primary DESC, (status = 'verified') DESC, confidence DESC, id DESC
                 ), pair AS (
                   SELECT a.company_id, a.fiscal_year, a.value AS now, b.value AS prev, round(((a.value - b.value) / b.value * 100)::numeric, 1)::float AS pct
                     -- both years as one report prints them, so the boundary and the method are the same
-                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1 AND b.report_id = a.report_id
+                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1
+                         AND b.report_id = a.report_id AND b.page IS NOT DISTINCT FROM a.page AND b.quote IS NOT DISTINCT FROM a.quote
                    WHERE a.fiscal_year = (SELECT max(x.fiscal_year) FROM s x WHERE x.company_id = a.company_id)
-                     AND b.value >= 1000 AND a.value > 0 AND a.value < 5 * b.value AND b.value < 5 * a.value
+                     AND b.value >= 1000 AND a.value > 0 AND a.value < 3 * b.value AND b.value < 3 * a.value
                      AND NOT (a.boundary IS NOT NULL AND b.boundary IS NOT NULL AND lower(a.boundary) <> lower(b.boundary))
                 ), ranked AS (
                   SELECT p.*, row_number() OVER (ORDER BY p.pct) AS down, row_number() OVER (ORDER BY p.pct DESC) AS up FROM pair p WHERE abs(p.pct) >= 0.5
@@ -180,7 +182,8 @@ export function askRouter({ db, config, llm, features }) {
         `SELECT c.id, c.slug, c.name, c.sector, (SELECT count(*) FROM esg.public_metrics m WHERE m.company_id = c.id) AS figures
            FROM esg.companies c WHERE c.sector IS NOT NULL`,
       );
-      companies = all.filter((c) => sectorKey(c.sector) === sectorKey(b.sector) && Number(c.figures) > 0).sort((x, y) => y.figures - x.figures || x.name.localeCompare(y.name)).slice(0, MAX_COMPANIES);
+      const wanted = sectorKey(await sectorAsked(db, b.sector));
+      companies = all.filter((c) => sectorKey(c.sector) === wanted && Number(c.figures) > 0).sort((x, y) => y.figures - x.figures || x.name.localeCompare(y.name)).slice(0, MAX_COMPANIES);
     }
     if (companies.length < 2) throw new HttpError(404, 'Fewer than two companies with figures match.');
     try {

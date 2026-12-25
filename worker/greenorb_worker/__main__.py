@@ -302,6 +302,38 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
     return 0
 
 
+def cmd_backup(settings: Settings, file: str | None, everything: bool) -> int:
+    """Save a copy of the database in one .zip on this computer (backup.py)."""
+    from datetime import date
+
+    from .backup import backup
+    path = Path(file) if file else Path("backups") / f"greenorb-{date.today().isoformat()}{'-all' if everything else ''}.zip"
+    conn = _connect(settings)
+    print(f"Saving a copy of the database to {path.resolve()} ...")
+    contents = backup(conn, path, everything=everything)
+    conn.close()
+    print(f"Saved {_mb(path.stat().st_size)}: " + ", ".join(f"{t} {x['rows']:,}" for t, x in contents["tables"].items()))
+    print("Keep it somewhere private: it holds figures that are not public yet. To put it back: python -m greenorb_worker restore <file>")
+    return 0
+
+
+def cmd_restore(settings: Settings, file: str) -> int:
+    """Load a copy into an empty database (backup.py). A database that already holds companies is refused."""
+    from .backup import BackupError, contents_of, restore
+    contents = contents_of(Path(file))
+    print(f"This copy was made on {contents['made']} and holds " + ", ".join(f"{t} {x['rows']:,}" for t, x in contents["tables"].items()))
+    conn = _connect(settings)
+    try:
+        loaded = restore(conn, Path(file))
+    except BackupError as exc:
+        print(f"Nothing was changed. {exc}")
+        return 1
+    finally:
+        conn.close()
+    print(f"Loaded {sum(loaded.values()):,} rows into {len(loaded)} tables.")
+    return 0
+
+
 def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
     """Have a language model read pages again, blind, and compare what it lists with the stored figures (second.py). A few
     pages per run, inside the free allowance that reading new reports needs too. With --apply the readings are stored and
@@ -1092,6 +1124,11 @@ def main(argv: list[str] | None = None) -> int:
     au = sub.add_parser("audit", help="check every figure against its page and the company's other figures (dry run)")
     au.add_argument("--apply", action="store_true", help="correct and hold them; only companies not yet checked under the current rules")
     au.add_argument("--all", action="store_true", help="with --apply: check every company again")
+    bk = sub.add_parser("backup", help="save a copy of the database in one .zip on this computer")
+    bk.add_argument("file", nargs="?", default=None, help="where to write it (default: backups/greenorb-<date>.zip)")
+    bk.add_argument("--all", action="store_true", help="also page text, page snapshots and stored PDFs, which can be made again from the reports")
+    rs = sub.add_parser("restore", help="load such a copy into an empty database")
+    rs.add_argument("file")
     sr = sub.add_parser("second", help="have a language model read pages again, blind, and compare (dry run)")
     sr.add_argument("--pages", type=int, default=12, help="pages per run (default 12)")
     sr.add_argument("--apply", action="store_true", help="store the readings and check the figures again")
@@ -1143,6 +1180,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_reflag(settings, args.folder, args.apply)
     if args.cmd == "audit":
         return cmd_audit(settings, args.apply, args.all)
+    if args.cmd == "backup":
+        return cmd_backup(settings, args.file, args.all)
+    if args.cmd == "restore":
+        return cmd_restore(settings, args.file)
     if args.cmd == "second":
         return cmd_second(settings, args.pages, args.apply)
     if args.cmd == "suspects":

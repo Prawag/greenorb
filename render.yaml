@@ -19,6 +19,8 @@ services:
         generateValue: true  # copy it from the dashboard to sign in as reviewer
       - key: ALLOWED_ORIGINS
         sync: false          # e.g. https://greenorb.vercel.app
+      - key: ORIGIN_SECRET
+        sync: false          # the same value as on Vercel; set it there first (docs/SECURITY.md)
       - key: GROQ_API_KEY
         sync: false
       - key: GEMINI_API_KEY

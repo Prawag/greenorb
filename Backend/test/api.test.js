@@ -22,8 +22,9 @@ import { aggregateRegions } from '../src/services/regions.js';
 import { buildCoverage, integrityChecks } from '../src/services/coverage.js';
 import { buildSeries, deriveIntensity } from '../src/services/trends.js';
 import { nameKey, slugify } from '../src/http.js';
+import { checked } from './helpers.js';
 
-const url = process.env.TEST_DATABASE_URL;
+const url = checked(process.env.TEST_DATABASE_URL);
 const TOKEN = 'test-reviewer-token-0123456789';
 const auth = { authorization: `Bearer ${TOKEN}` };
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF');
@@ -257,8 +258,7 @@ describe('benchmarks', () => {
     expect(b.companies.map((c) => [c.name, c.rank, c.percentile])).toEqual([['A', 1, 20], ['B', 2, 40], ['C', 3, 60], ['D', 4, 80], ['E', 5, 100]]);
   });
   it('groups spellings of one sector', () => {
-    expect(sectorKey('Information Technology ')).toBe(sectorKey('IT'));
-    expect(sectorKey('Metals & Mining')).toBe(sectorKey('metals and mining'));
+    expect(sectorKey('Metals & Mining')).toBe(sectorKey('metals and mining '));
     expect(sectorKey('Oil, Gas & Consumable Fuels')).toBe(sectorKey('Oil Gas and Consumable Fuels'));
     expect(sectorKey('Chemicals')).not.toBe(sectorKey('Power'));
   });
@@ -590,6 +590,105 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(list.body.data).toHaveLength(0);
     const health = await request(app).get('/api/health').set(auth);
     expect(typeof health.body.database_size_mb).toBe('number');
+  });
+
+  it('shows a new figure only after the checks, whoever stored it', async () => {
+    const anybody = createDb(loadConfig({ DATABASE_URL: process.env.TEST_DATABASE_URL, ADMIN_TOKEN: TOKEN, NODE_ENV: 'test' }));
+    try {
+      const c = await db.one(`INSERT INTO esg.companies (slug, name, audit_version) VALUES ('waiting-co', 'Waiting Co', 7) RETURNING id`);
+      const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+      const m = await anybody.one(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
+        VALUES ($1, $2, 'ghg_scope1', 2024, 1234, 'tCO2e', 'table', 0.9, true, true, 3, 'Scope 1 | 1,234') RETURNING id, held_reason`, [c.id, r.id]);
+      expect(m.held_reason).toBe('Waiting for its check.');
+      expect((await db.one(`SELECT audit_version FROM esg.companies WHERE id = $1`, [c.id])).audit_version).toBe(0);
+      const page = async () => (await request(app).get('/api/companies/waiting-co')).body;
+      expect((await page()).metrics).toEqual([]);
+      expect((await page()).held_figures).toBe(1);
+      await anybody.query(`UPDATE esg.metrics SET held_reason = NULL WHERE id = $1`, [m.id]);       // an old copy of the worker lets it go
+      expect((await page()).metrics).toEqual([]);
+      await db.query(`UPDATE esg.metrics SET held_reason = NULL WHERE id = $1`, [m.id]);            // the checks let it go
+      expect((await page()).metrics[0].points[0].value).toBe(1234);
+      // A reviewer's word counts at once; taken back, the figure waits again.
+      await request(app).patch(`/api/metrics/${m.id}`).set(auth).send({ status: 'verified' }).expect(200);
+      expect((await page()).metrics[0].points[0].value).toBe(1234);
+      await db.query(`UPDATE esg.companies SET audit_version = 7 WHERE id = $1`, [c.id]);
+      const back = await request(app).patch(`/api/metrics/${m.id}`).set(auth).send({ status: 'extracted' });
+      expect(back.body.held_reason).toBe('Waiting for its check.');
+      expect((await page()).metrics).toEqual([]);
+      expect((await db.one(`SELECT audit_version FROM esg.companies WHERE id = $1`, [c.id])).audit_version).toBe(0);
+    } finally {
+      await anybody.close();
+    }
+  });
+
+  it('shows nothing of a report that is somebody else’s, until a reviewer says otherwise', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, sector) VALUES ('misfiled-co', 'Misfiled Co', 'Banks') RETURNING id`);
+    const own = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year, title) VALUES ($1, 'upload', 'processed', 2022, 'Its own') RETURNING id`, [c.id]);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year, title, lca) VALUES ($1, 'url', 'https://example.com/other.pdf', 'processed', 2024, 'Another bank', '{"status":"yes"}') RETURNING id`, [c.id]);
+    const add = (report, year, value) => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, page, quote)
+       VALUES ($1, $2, 'ghg_scope1', $3, $4, 'tCO2e', 'table', 0.9, true, 3, 'Scope 1')`, [c.id, report, year, value]);
+    await add(own.id, 2022, 5000);
+    await add(r.id, 2022, 91000);
+    await add(r.id, 2024, 93000);
+    await db.query(`INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES ($1, $2, 3, 0, 'The zebra programme of another bank reached every branch.')`, [r.id, c.id]);
+    await db.query(`INSERT INTO esg.products (company_id, report_id, fiscal_year, ord, name) VALUES ($1, $2, 2024, 0, 'Zebra loans')`, [c.id, r.id]);
+    await db.query(`INSERT INTO esg.page_images (report_id, page, width, height, format, content) VALUES ($1, 3, 10, 10, 'webp', '\\x00')`, [r.id]);
+    expect((await request(app).patch(`/api/reports/${r.id}/owner`).send({ theirs: false })).status).toBe(401);
+    const said = await request(app).patch(`/api/reports/${r.id}/owner`).set(auth).send({ theirs: false, whose: 'Zebra Bank' });
+    expect(said.body).toMatchObject({ status: 'misfiled', owner: { by: 'reviewer', verdict: 'other', other: 'Zebra Bank' } });
+    const seen = (await request(app).get('/api/companies/misfiled-co')).body;
+    expect(seen.reports.map((x) => x.title)).toEqual(['Its own']);
+    expect(seen.metrics[0].points.map((p) => [p.fiscal_year, p.value])).toEqual([[2022, 5000]]);
+    expect(seen.products).toEqual([]);
+    expect(seen.lca).toBeNull();
+    expect(seen.summary).toMatchObject({ latest_year: 2022, scope1: 5000 });
+    expect(Number(seen.summary.report_count)).toBe(1);
+    for (const path of ['', '/pages/3', '/pages/3/image', '/file']) expect((await request(app).get(`/api/reports/${r.id}${path}`)).status, path).toBe(404);
+    expect((await request(app).get('/api/reports?status=misfiled')).body.data).toEqual([]);
+    expect((await request(app).get('/api/products?q=Zebra')).body.data).toEqual([]);
+    expect(await retrieve(db, { companyId: c.id, question: 'What is the zebra programme?' })).toEqual([]);
+    // A reviewer still sees it, and can put it back.
+    expect((await request(app).get(`/api/reports/${r.id}`).set(auth)).body.report.owner.other).toBe('Zebra Bank');
+    expect((await request(app).get('/api/reports?status=misfiled').set(auth)).body.data).toHaveLength(1);
+    expect((await request(app).get('/api/companies/misfiled-co').set(auth)).body.reports).toHaveLength(2);
+    await request(app).patch(`/api/reports/${r.id}/owner`).set(auth).send({ theirs: true }).expect(200);
+    expect((await request(app).get('/api/companies/misfiled-co')).body.metrics[0].points.map((p) => p.fiscal_year)).toEqual(expect.arrayContaining([2022, 2024]));
+    const log = await db.query(`SELECT data FROM esg.audit_log WHERE entity = 'report' AND entity_id = $1 AND action = 'owner' ORDER BY id`, [r.id]);
+    expect(log).toHaveLength(2);
+    await db.query(`DELETE FROM esg.companies WHERE id = $1`, [c.id]);
+  });
+
+  it('has one name for each sector, whatever list a company came from', async () => {
+    const name = async (sector, company = null) => (await db.one('SELECT esg.sector_name($1, $2) AS s', [sector, company])).s;
+    // The 60 names in use on 25 Dec 2026.
+    const used = ['Banking', 'Construction', 'Capital Goods', 'Diversified Financials', 'Financial Services', 'Chemicals', 'Materials', 'Consumer Durables', 'Insurance', 'Oil & Gas Operations',
+      'Business Services & Supplies', 'Food, Drink & Tobacco', 'Utilities', 'Transportation', 'Retailing', 'Drugs & Biotechnology', 'IT Software & Services', 'Healthcare', 'Technology Hardware & Equipment',
+      'Telecommunications Services', 'Automobile and Auto Components', 'Trading Companies', 'Consumer Services', 'Household & Personal Products', 'Information Technology', 'Fast Moving Consumer Goods',
+      'Health Care Equipment & Services', 'Semiconductors', 'Media', 'Conglomerates', 'Food Markets', 'Technology', 'Metals & Mining', 'Power', 'Oil Gas & Consumable Fuels', 'Services', 'Aerospace & Defense',
+      'Hotels, Restaurants & Leisure', 'Construction Materials', 'Realty', 'Telecommunication', 'Mining', 'Energy', 'Textiles', 'Automotive', 'Media Entertainment & Publication', 'Real Estate', 'Consumer Goods',
+      'Diversified', 'Food Products', 'Agriculture', 'Financials', 'Food & Drink', 'Pharmaceuticals', 'Steel', 'Agricultural Chemicals', 'Agriculture & Food Products', 'Beverage', 'Consumer Goods and Retail', 'Engineering & Construction'];
+    const names = new Set(await Promise.all(used.map((s) => name(s))));
+    expect(names.size).toBe(25);
+    for (const n of names) expect(await name(n), n).toBe(n);                       // naming twice changes nothing
+    expect(await name('Financial Services', 'HDFC Bank Ltd.')).toBe('Banks');
+    expect(await name('Diversified Financials', 'SBI Life Insurance Company Ltd.')).toBe('Insurance');
+    expect(await name('Financials', 'Bajaj Finance Ltd.')).toBe('Financial services');
+    expect(await name('Space Elevators')).toBe('Space Elevators');
+    expect(await name('  ')).toBeNull();
+    await db.query(`INSERT INTO esg.companies (slug, name, sector) VALUES ('sector-co', 'Sector Commerzbank', 'Diversified Financials')`);
+    const list = await request(app).get('/api/companies?sector=Banking&q=Sector%20Commerz');        // an old link
+    expect(list.body.data.map((c) => c.sector)).toEqual(['Banks']);
+  });
+
+  it('leads an address from before a merge to the company that was kept', async () => {
+    const keep = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('merge-chemicals', 'Merge Chemicals') RETURNING id`);
+    const dup = await db.one(`INSERT INTO esg.companies (slug, name) VALUES ('merge-chem-se', 'Merge Chem SE') RETURNING id`);
+    await db.query(`SELECT esg.merge_company($1, $2)`, [keep.id, dup.id]);
+    const res = await request(app).get('/api/companies/merge-chem-se');
+    expect(res.status).toBe(200);
+    expect(res.body.company).toMatchObject({ slug: 'merge-chemicals', aliases: ['Merge Chem SE'] });
+    expect((await request(app).get('/api/companies/merge-nothing')).status).toBe(404);
   });
 
   it('ignores targets read as data and implausibly small emissions', async () => {

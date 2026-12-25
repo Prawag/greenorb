@@ -12,6 +12,9 @@ them into **emissions and environmental figures you can check**:
 
 - **Every number is cited.** Each Scope 1/2/3, energy, water and waste value links to the PDF page it
   came from, together with the text exactly as printed ("8,56,434 · Metric tonnes of CO2 equivalent").
+- **Every number is proven, or not shown.** The page has to say what the figure is, in which unit, for which
+  year, and that it is the whole company's; and the report has to be the company's own. A second reader, a
+  language model that is not told what was stored, reads the page again and has to agree.
 - **Integrity flags.** GreenOrb checks for missing assurance, Scope 1 printed as nil, totals that don't
   add up, ±50% year-on-year swings, restatements, net-zero targets with no interim milestone, and
   carbon-neutral claims that lean on offsets. A reviewer confirms or dismisses each one.
@@ -131,7 +134,10 @@ python -m greenorb_worker harvest --count 20          # queue public reports lis
 python -m greenorb_worker drain --harvest 8           # top up from the seed lists, process the queue, exit
 python -m greenorb_worker provenance ../Backend/downloaded_reports --urls   # backfill provenance + products for older reports
 python -m greenorb_worker retext ../Backend/downloaded_reports       # re-read stored text of pages laid out in columns (no LLM)
-python -m greenorb_worker audit                       # figures that disagree with the same company's other years (dry run; --apply holds them)
+python -m greenorb_worker audit                       # check every figure against its page and the company's other figures (dry run; --apply corrects and holds)
+python -m greenorb_worker second --pages 20           # have a language model read pages again, blind, and compare (dry run; --apply stores it)
+python -m greenorb_worker backup                      # save a copy of the database in backups\greenorb-<date>.zip on this computer
+python -m greenorb_worker restore backups/greenorb-2026-12-25.zip    # put a copy into an empty database
 python -m greenorb_worker reflag                      # re-check stored signals against the current rules (dry run; --apply saves)
 python -m greenorb_worker reflag ../Backend/downloaded_reports --apply   # also recompute claim signals from each PDF's full text
 python -m greenorb_worker storage                     # what takes space, and the compaction plan (dry run; --apply trims and compacts)
@@ -158,12 +164,26 @@ means metric tonnes; a Scope 3 of 0 means the field was left empty. See `worker/
 
 A signal raised under older rules is hidden until `reflag` has checked it (`flags.rules_version`).
 
-**Figures held back.** `audit` (run after every report and at the start of every queue run) compares each
-figure with the same company's other figures. A figure 8 times or more away from the level the other years
-agree on, a series split evenly between two scales, a Scope 1 + 2 total 1.5 times away from its parts, and
-megatonnes of own-operations emissions at a bank are held (`metrics.held_reason`): they stay on the report
-page for reviewers and leave every public summary, series, benchmark, map and answer until the report is read
-again or a reviewer verifies the figure. Holds lift by themselves when the figures agree.
+**What is shown, and what is held.** A new figure is held from the moment it is stored (the database itself
+sees to that, migration 022) until it has passed the checks. They run after every report and at the start of every
+queue run, only for companies that have not been through the current version of them:
+
+1. *Is it the company's report?* Reports were collected by searching for a company's name, and about one in ten was
+   somebody else's. `owner.py` counts who the pages name; `data/report_owners.csv` holds the ones a person settled.
+   Such a report gets the status `misfiled` and nobody but a reviewer sees it.
+2. *Does the page prove the figure?* `evidence.py` reads the figure's row, headings and units again and answers four
+   questions: is the label the company's total and nothing else, is it the whole company, which unit, which year.
+   `columns.py` finds the year by counting columns, and `share.py` tells shares of energy from shares of electricity.
+   What the page settles is corrected (a scale, a year, a Scope 2 method that is not printed). What stays open must be
+   confirmed by another report, by a sum that adds up, or by the second reader. Otherwise the figure is held.
+3. *Does it fit the rest?* `audit.py` compares it with the company's other years, its parts and totals, its energy,
+   and with other reports that give another number for the same year.
+4. *Does a second reader agree?* `second.py` asks a language model to list the figures on the page. It is not told what
+   was stored and never supplies a number. Where it objects, another model is asked, and two objections hold a figure.
+
+A held figure keeps its reason (`metrics.held_reason`). It stays on the report page for reviewers and leaves every
+public page, series, benchmark, map and answer until something proves it or a reviewer verifies it. Raise
+`audit.VERSION` when a check changes: the next scheduled run then checks every company again.
 
 **Products and provenance.** Every report now records:
 
@@ -220,7 +240,9 @@ waiting it queues the next ones from `worker/seeds/*.csv` (newest first, one per
 downloads and reads them. Add rows to a seed file (`company,country,sector,year,url`) to widen coverage;
 URLs already read are skipped. Set the repository variable `HARVEST_PER_RUN` to change the batch size.
 After imports, spelling variants of the same company ("3i Group" / "3i Group plc") are merged by
-`esg.merge_duplicate_companies()`, which keeps every report and figure.
+`esg.merge_duplicate_companies()`, which keeps every report and figure. Other facts about companies (their country,
+the names they use, entries that are the same organisation) are kept in `worker/greenorb_worker/data/companies.csv`;
+the scheduled run applies the list once after it changes. Old addresses lead to the entry that was kept.
 
 ### Migrating from v3
 
@@ -246,6 +268,11 @@ PDFs (`bulk`) to replace them with cited values.
 | `DATABASE_URL` | API, worker | — | Required. Neon: use the connection string with `sslmode=require`. |
 | `ADMIN_TOKEN` | API | — | Reviewer token (long random string). Without it, ingest/review/edit are disabled. |
 | `PUBLIC_INGEST` | API | `false` | Allow anyone to submit reports (rate-limited to `INGEST_RATE_LIMIT_PER_HOUR`). |
+| `ORIGIN_SECRET` | API, web host | — | The same long random string in both places. With it, the API answers only what comes through the website, and reviewers. See [docs/SECURITY.md](docs/SECURITY.md). |
+| `DAILY_DETAIL_LIMIT` | API | `800` | Company and report pages one visitor can open in a day. |
+| `ASK_DAILY_LIMIT` / `ASK_DAILY_TOTAL` | API | `40` / `400` | Questions a day, for one visitor and for everybody together: they cost language-model allowance. |
+| `DATABASE_SSL`, `DATABASE_CA` | API, worker | `auto` | The database server's certificate is checked. `no-verify` only for a server with a self-made certificate. |
+| `SECOND_PER_RUN` | GitHub variable | `12` | Pages read a second time per scheduled run. |
 | `ALLOWED_ORIGINS` | API | — | Comma-separated browser origins (e.g. your Vercel URL). localhost is allowed in dev. |
 | `LLM_PROVIDERS` | API, worker | `groq,gemini,openai,ollama` | Order of fallback. Only providers with a key/URL are used. |
 | `GROQ_API_KEY`, `GROQ_MODEL` | API, worker | `openai/gpt-oss-120b` | If a model is retired, the API and worker move to the next one in their fallback list. |
@@ -280,8 +307,8 @@ with 1 GB+ RAM. The web app, API, worker and Postgres all run there.
    `Backend`, start `node index.js`, health check `/api/health`). Set `DATABASE_URL`,
    `ALLOWED_ORIGINS` and any LLM keys. `ADMIN_TOKEN` is generated for you.
 3. **Web:** import the repo in Vercel (root directory = repo root) and set `VITE_API_BASE` to the
-   Render URL. If your API URL differs from `https://greenorb-api.onrender.com`, change the `/api`
-   rewrite in [`vercel.json`](vercel.json) too. Reads go through that rewrite, and the API's
+   Render URL. If your API URL differs from `https://greenorb-api.onrender.com`, change the two
+   routes in [`vercel.json`](vercel.json) too. Reads go through them, and the API's
    `Cache-Control` headers let Vercel's CDN keep public pages for 2 minutes and serve a stale copy
    for up to a day while it refreshes, so visitors don't wait for the free Render instance to wake.
    Writes go straight to Render (the proxy limits request size).
@@ -303,6 +330,7 @@ with 1 GB+ RAM. The web app, API, worker and Postgres all run there.
 | GET | `/companies/:slug` | – | Profile: summary, metric series, reports, flags |
 | POST / PATCH | `/companies`, `/companies/:slug` | reviewer | Create or edit company details (sector, HQ coordinates…) |
 | GET | `/reports?status`, `/reports/:id` | – | Report with every extracted value, evidence and flags |
+| PATCH | `/reports/:id/owner` | reviewer | `{theirs: true\|false, whose?}`: whose report it is; a misfiled one is hidden from visitors |
 | GET | `/reports/:id/file` | – | Stored PDF (append `#page=N`) or redirect to the source URL |
 | GET | `/reports/:id/pages/:page` | – | Text of one page as read, the figures taken from it, and the neighbouring pages (the evidence view) |
 | POST | `/reports/:id/reprocess` | reviewer | Re-queue a report |
@@ -311,10 +339,10 @@ with 1 GB+ RAM. The web app, API, worker and Postgres all run there.
 | GET | `/flags?status&severity&code&company` | – | Review queue |
 | POST | `/flags/:id/review` | reviewer | `{status: confirmed\|dismissed\|open, note?}` |
 | POST | `/ingest` | reviewer* | multipart: `file` **or** `url`, plus `company_name` or `company_slug`, optional `country`, `fiscal_year` |
-| GET | `/jobs`, `/jobs/:id` | – | Queue status, progress and logs |
+| GET | `/jobs`, `/jobs/:id` | reviewer | Queue status, progress and logs |
 | POST | `/ask` | – | `{company, question, report_id?}` → answer + cited passages (rate-limited) |
 | GET | `/globe` | – | Companies with known locations (exact or country-level) |
-| GET | `/companies/export.csv?q&sector&country&has_data&sort&order` | – | The directory as a spreadsheet (formula-safe CSV) |
+| GET | `/companies/export.csv?q&sector&country&has_data&sort&order` | reviewer | The directory as a spreadsheet (formula-safe CSV) |
 | GET | `/products?q=&nic=` | – | Who sells what: product and service lines from each company's latest BRSR |
 
 \* or anyone, when `PUBLIC_INGEST=true`. Reviewer requests send `Authorization: Bearer <ADMIN_TOKEN>`.
@@ -323,9 +351,10 @@ Every reviewer action is recorded in `esg.audit_log`.
 ## Tests
 
 ```bash
-cd worker && pip install -r requirements-dev.txt && python -m pytest -q        # 51 tests, no DB needed
-cd Backend && TEST_DATABASE_URL=postgresql://… npm test                        # 13 tests (drops/recreates schema esg!)
-npm run build                                                                  # web app
+cd worker && pip install -r requirements-dev.txt && python -m pytest -q        # with TEST_DATABASE_URL also the database tests
+cd worker && python -m greenorb_worker eval --strict                           # the golden corpus: every figure right, none invented
+cd Backend && TEST_DATABASE_URL=postgresql://… npm test                        # drops and recreates the schema esg!
+npm test && npm run build && npm run size                                      # web app
 ```
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all three on every push.
@@ -339,20 +368,10 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs all three on ev
 - Company headquarters coordinates are only exact when set (via `PATCH /companies/:slug`). Otherwise
   the globe groups companies by country.
 
-## Security notes
+## Security
 
-- **Revoke the two Gemini API keys that were committed in v3** (they were redacted in v4 but remain
-  in git history, and the repository is public).
-- The reviewer token is never built into the frontend. Each reviewer pastes it into their own browser.
-  Token checks are limited to 20 attempts per IP every 15 minutes.
-- All SQL is parameterised; inputs are validated with zod; uploads must be real PDFs; URL fetching
-  blocks private networks.
-- The web app is served with a strict Content Security Policy (scripts and fonts only from the app
-  itself, no framing), HSTS, `nosniff`, a referrer policy and a permissions policy (`vercel.json`).
-  If you add a third-party script, font or API host, add it to the policy.
-- Responses that depend on who is asking (`Authorization` header, sign-in checks, job status) are
-  sent `private, no-store`; errors are never cached. Reviewers' reads skip the CDN.
-- Dependabot ([`.github/dependabot.yml`](.github/dependabot.yml)) proposes dependency updates weekly.
+[docs/SECURITY.md](docs/SECURITY.md) says what protects the data and the product, which settings to make once, and what
+to do when a key leaks. To report a weakness, use **Security → Report a vulnerability** on GitHub, not an issue.
 
 ## Brand
 

@@ -116,6 +116,8 @@ export function ingestRouter({ db, config }) {
       const dup = await q.one(
         `SELECT id, status FROM esg.reports
           WHERE company_id = $1 AND (($2::text IS NOT NULL AND file_sha256 = $2) OR ($3::text IS NOT NULL AND source_url = $3))
+            -- a copy known to be somebody else's report must not be offered as this company's
+            AND status <> 'misfiled'
           ORDER BY id DESC LIMIT 1`,
         [company.id, sha256, b.url || null],
       );

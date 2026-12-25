@@ -6,7 +6,7 @@ import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
 import { redactPaths } from '../redact.js';
 import { buildSeries, deriveIntensity } from '../services/trends.js';
-import { benchmark, sectorKey } from '../services/benchmarks.js';
+import { benchmark, sectorAsked, sectorKey } from '../services/benchmarks.js';
 import { MEASURES, aggregateRegions } from '../services/regions.js';
 import { buildCoverage, integrityChecks } from '../services/coverage.js';
 import { CATALOG } from '../metrics.js';
@@ -38,7 +38,10 @@ const likeEscape = (s) => s.replace(/[\\%_]/g, (m) => `\\${m}`);
 export async function findCompany(db, slugOrId) {
   if (String(slugOrId).includes('\u0000') || String(slugOrId).length > 200) return null;
   const isId = /^\d{1,15}$/.test(String(slugOrId));
-  return db.one(`SELECT * FROM esg.companies WHERE ${isId ? 'id = $1::bigint' : 'slug = $1'}`, [String(slugOrId)]);
+  const found = await db.one(`SELECT * FROM esg.companies WHERE ${isId ? 'id = $1::bigint' : 'slug = $1'}`, [String(slugOrId)]);
+  if (found || isId) return found;
+  // An address from before two entries of one organisation were merged ("basf-se") leads to the entry that was kept.
+  return db.one(`SELECT c.* FROM esg.companies c WHERE EXISTS (SELECT 1 FROM unnest(c.aliases) a WHERE esg.slugify(a) = $1) ORDER BY c.id LIMIT 1`, [String(slugOrId)]);
 }
 
 export function companiesRouter({ db, config }) {
@@ -75,7 +78,7 @@ export function companiesRouter({ db, config }) {
          LEFT JOIN peer p ON p.company_id = c.id
         WHERE ($1::text IS NULL OR c.name ILIKE '%' || $1 || '%' OR c.ticker ILIKE $1 OR EXISTS (
                 SELECT 1 FROM unnest(c.aliases) a WHERE a ILIKE '%' || $1 || '%'))
-          AND ($2::text IS NULL OR c.sector = $2)
+          AND ($2::text IS NULL OR c.sector = coalesce(esg.sector_name($2), $2))
           AND ($3::text IS NULL OR c.country = $3)
           AND ($4::boolean IS NULL OR (s.latest_year IS NOT NULL) = $4)
           AND ($7::text IS NULL OR c.hq_city = $7)
@@ -130,13 +133,13 @@ export function companiesRouter({ db, config }) {
       `SELECT c.name, c.slug, c.ticker, c.sector, c.country, s.latest_year,
               s.scope1, s.scope2, s.scope3, s.scope12, s.energy_mwh, s.water_withdrawal_m3, s.water_consumption_m3, s.waste_t,
               s.disclosure_score, s.assurance_level, s.open_flags, s.open_material_flags, s.report_count,
-              (SELECT string_agg(p.name, ' | ' ORDER BY p.ord) FROM esg.products p
-                WHERE p.report_id = (SELECT report_id FROM esg.products WHERE company_id = c.id
+              (SELECT string_agg(p.name, ' | ' ORDER BY p.ord) FROM esg.public_products p
+                WHERE p.report_id = (SELECT report_id FROM esg.public_products WHERE company_id = c.id
                                       ORDER BY fiscal_year DESC NULLS LAST, report_id DESC LIMIT 1)) AS products
          FROM esg.companies c
          JOIN esg.company_summary s ON s.company_id = c.id
         WHERE ($1::text IS NULL OR c.name ILIKE '%' || $1 || '%' OR c.ticker ILIKE $1)
-          AND ($2::text IS NULL OR c.sector = $2)
+          AND ($2::text IS NULL OR c.sector = coalesce(esg.sector_name($2), $2))
           AND ($3::text IS NULL OR c.country = $3)
           AND ($4::boolean IS NULL OR (s.latest_year IS NOT NULL) = $4)
         ORDER BY ${SORTS[q.sort]} ${order} NULLS LAST, c.name ASC
@@ -174,11 +177,11 @@ export function companiesRouter({ db, config }) {
       db.query(
         `SELECT id, title, file_name, fiscal_year, period_label, source_type, source_url, status, assurance_level,
                 assurance_provider, page_count, frameworks, processed_at, created_at, error,
-                (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count,
+                (SELECT count(*) FROM esg.public_metrics m WHERE m.report_id = r.id) AS metric_count,
                 (SELECT count(*) FROM esg.public_flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags
-           FROM esg.reports r WHERE company_id = $1
+           FROM esg.reports r WHERE company_id = $1 AND ($2::boolean OR r.status <> 'misfiled')
           ORDER BY fiscal_year DESC NULLS LAST, created_at DESC`,
-        [company.id],
+        [company.id, isAdmin(req, config)],
       ),
       db.query(
         `SELECT id, report_id, metric_id, code, severity, title, detail, evidence, status, review_note, reviewed_at, created_at
@@ -191,15 +194,15 @@ export function companiesRouter({ db, config }) {
       // Products and services from the latest report that lists them (BRSR Section A).
       db.query(
         `SELECT p.name, p.nic_code, p.turnover_pct, p.raw_pct, p.page, p.report_id, p.fiscal_year
-           FROM esg.products p
-          WHERE p.report_id = (SELECT report_id FROM esg.products WHERE company_id = $1
+           FROM esg.public_products p
+          WHERE p.report_id = (SELECT report_id FROM esg.public_products WHERE company_id = $1
                                 ORDER BY fiscal_year DESC NULLS LAST, report_id DESC LIMIT 1)
           ORDER BY p.ord`,
         [company.id],
       ),
       db.one(
         `SELECT id AS report_id, fiscal_year, lca FROM esg.reports
-          WHERE company_id = $1 AND lca IS NOT NULL ORDER BY fiscal_year DESC NULLS LAST, id DESC LIMIT 1`,
+          WHERE company_id = $1 AND lca IS NOT NULL AND status <> 'misfiled' ORDER BY fiscal_year DESC NULLS LAST, id DESC LIMIT 1`,
         [company.id],
       ),
       // What the latest report does not cover, as facts about the disclosure (never counted as flags).
@@ -211,8 +214,9 @@ export function companiesRouter({ db, config }) {
           ORDER BY f.code`,
         [company.id],
       ),
-      // Figures held back because they disagree with this company's other figures: counted, not shown.
-      db.one(`SELECT count(*)::int AS n FROM esg.metrics WHERE company_id = $1 AND held_reason IS NOT NULL AND status = 'extracted'`, [company.id]),
+      // Figures held back because nothing proves them or something contradicts them: counted, not shown.
+      db.one(`SELECT count(*)::int AS n FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
+               WHERE m.company_id = $1 AND m.held_reason IS NOT NULL AND m.status = 'extracted' AND r.status <> 'misfiled'`, [company.id]),
     ]);
     const metrics = {};
     for (const row of series) {
@@ -272,7 +276,7 @@ export function companiesRouter({ db, config }) {
       db.query(
         `SELECT m.metric, m.fiscal_year, m.value, m.status, m.report_id, m.page
            FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
-          WHERE m.company_id = $1 AND m.method <> 'legacy' AND (m.value IS NULL OR m.status = 'rejected')
+          WHERE m.company_id = $1 AND m.method <> 'legacy' AND r.status <> 'misfiled' AND (m.value IS NULL OR m.status = 'rejected')
             AND m.fiscal_year <= LEAST(coalesce(r.fiscal_year, 9999), EXTRACT(YEAR FROM now())::int)`,
         [company.id],
       ),
@@ -353,7 +357,7 @@ export function benchmarksRouter({ db }) {
       }),
       req.query,
     );
-    const key = sectorKey(q.sector);
+    const key = sectorKey(await sectorAsked(db, q.sector));
     const sectors = (await db.query(`SELECT DISTINCT sector FROM esg.companies WHERE sector IS NOT NULL`)).map((x) => x.sector).filter((x) => sectorKey(x) === key);
     // One figure per company: the requested year, or else its latest within the two most recent years the sector has.
     const rows = sectors.length
@@ -419,7 +423,8 @@ export function globeRouter({ db }) {
         WHERE s.latest_year IS NOT NULL AND ($1::int IS NULL OR v.company_id IS NOT NULL)`,
       [q.fy ?? null],
     );
-    const rows = all.filter((x) => (!q.sector || sectorKey(x.sector) === sectorKey(q.sector)) && (!q.country || x.country === q.country));
+    const wanted = sectorKey(await sectorAsked(db, q.sector));
+    const rows = all.filter((x) => (!q.sector || sectorKey(x.sector) === wanted) && (!q.country || x.country === q.country));
     const points = [];
     for (const row of rows) {
       let { lat, lng } = row;
@@ -480,11 +485,11 @@ export function productsRouter({ db }) {
     const rows = await db.query(
       `WITH latest AS (
          SELECT DISTINCT ON (company_id) company_id, report_id
-           FROM esg.products ORDER BY company_id, fiscal_year DESC NULLS LAST, report_id DESC
+           FROM esg.public_products ORDER BY company_id, fiscal_year DESC NULLS LAST, report_id DESC
        )
        SELECT p.name, p.nic_code, p.turnover_pct, p.page, p.report_id, p.fiscal_year,
               c.slug AS company_slug, c.name AS company_name, c.sector, c.country
-         FROM esg.products p
+         FROM esg.public_products p
          JOIN latest l ON l.report_id = p.report_id
          JOIN esg.companies c ON c.id = p.company_id
         WHERE ($1::text IS NULL OR p.name ILIKE '%' || $1 || '%')
@@ -494,8 +499,8 @@ export function productsRouter({ db }) {
       [q.q ? likeEscape(q.q) : null, q.nic || null, q.limit],
     );
     const totals = await db.one(
-      `SELECT count(*)::int AS products, count(DISTINCT company_id)::int AS companies FROM esg.products p
-        WHERE p.report_id IN (SELECT DISTINCT ON (company_id) report_id FROM esg.products ORDER BY company_id, fiscal_year DESC NULLS LAST, report_id DESC)`,
+      `SELECT count(*)::int AS products, count(DISTINCT company_id)::int AS companies FROM esg.public_products p
+        WHERE p.report_id IN (SELECT DISTINCT ON (company_id) report_id FROM esg.public_products ORDER BY company_id, fiscal_year DESC NULLS LAST, report_id DESC)`,
     );
     res.json({ data: rows, totals });
   });

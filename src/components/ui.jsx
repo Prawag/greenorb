@@ -91,8 +91,8 @@ export function FlagName({ code }) {
 }
 
 export function StatusTag({ status }) {
-  const tone = { processed: 'ok', succeeded: 'ok', failed: 'high', legacy: 'medium', queued: 'info', processing: 'info', running: 'info' }[status] || 'quiet';
-  const label = { processed: 'Processed', succeeded: 'Done', failed: 'Failed', legacy: 'Imported (v3)', queued: 'Queued', processing: 'Processing', running: 'Processing' }[status] || status;
+  const tone = { processed: 'ok', succeeded: 'ok', failed: 'high', legacy: 'medium', misfiled: 'medium', queued: 'info', processing: 'info', running: 'info' }[status] || 'quiet';
+  const label = { processed: 'Processed', succeeded: 'Done', failed: 'Failed', legacy: 'Imported (v3)', misfiled: 'Another company’s', queued: 'Queued', processing: 'Processing', running: 'Processing' }[status] || status;
   return <span className={`tag tag-${tone}`}>{label}</span>;
 }
 

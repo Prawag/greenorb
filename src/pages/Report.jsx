@@ -107,6 +107,51 @@ function FigureRow({ m, reportId, reviewer, onChange }) {
   );
 }
 
+/** For reviewers: whose report this is. A report filed under the wrong company is hidden from everybody else. */
+export function WhoseReport({ report, onChange }) {
+  const [asking, setAsking] = useState(false);
+  const [whose, setWhose] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const misfiled = report.status === 'misfiled';
+  if (!misfiled && report.status !== 'processed') return null;
+  const settle = async (body) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api(`/reports/${report.id}/owner`, { method: 'PATCH', body });
+      setAsking(false);
+      onChange();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const said = { list: 'on the reviewed list', reviewer: 'settled by a reviewer', count: `counted on ${report.owner?.pages ?? 'its'} pages` }[report.owner?.by];
+  return (
+    <Notice tone={misfiled ? 'warn' : 'info'}>
+      <div className="row" style={{ gap: 10 }}>
+        <span>
+          {misfiled ? <>This is <b>{report.owner?.other || 'another organisation'}</b>’s report, not {report.company.name}’s{said ? ` (${said})` : ''}. Visitors see nothing of it.</>
+            : <>Filed as {report.company.name}’s own report{said ? ` (${said})` : ''}.</>}
+        </span>
+        <span className="spacer" />
+        {misfiled && <button className="btn btn-sm" disabled={busy} onClick={() => settle({ theirs: true })}>It is {report.company.name}’s</button>}
+        {!misfiled && !asking && <button className="btn btn-sm btn-ghost" onClick={() => setAsking(true)}>It is somebody else’s</button>}
+        {asking && (
+          <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); settle({ theirs: false, ...(whose.trim() ? { whose: whose.trim() } : {}) }); }}>
+            <input className="input" style={{ height: 28, width: 190 }} placeholder="Whose is it?" aria-label="Whose report is it?" value={whose} maxLength={120} onChange={(e) => setWhose(e.target.value)} autoFocus />
+            <button className="btn btn-sm btn-primary" disabled={busy}>Hide it</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAsking(false)}>Cancel</button>
+          </form>
+        )}
+      </div>
+      {err && <div className="small" style={{ color: 'var(--red)', marginTop: 6 }}>{err}</div>}
+    </Notice>
+  );
+}
+
 export default function Report() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -183,6 +228,7 @@ export default function Report() {
       </div>
 
       {actionErr && <Notice tone="error">{actionErr}</Notice>}
+      {reviewer.isReviewer && <WhoseReport report={r} onChange={() => reload(true)} />}
       {r.status === 'legacy' && <Notice tone="warn">These figures were imported from GreenOrb v3 without page sources. Add the original PDF to replace them with sourced figures.</Notice>}
       {r.status === 'failed' && <Notice tone="error">This report could not be read{r.error ? `: ${r.error}` : '.'}</Notice>}
       {(active || (job && job.status !== 'succeeded' && r.status !== 'processed')) && (

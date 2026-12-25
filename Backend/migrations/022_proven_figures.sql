@@ -92,6 +92,10 @@ SELECT m.*
    -- 4. held by the cross-check of the company's own figures
    AND (m.status = 'verified' OR m.held_reason IS NULL);
 
+-- Products read from the company's own reports.
+CREATE OR REPLACE VIEW esg.public_products AS
+SELECT p.* FROM esg.products p JOIN esg.reports r ON r.id = p.report_id WHERE r.status <> 'misfiled';
+
 -- As in migration 021, without the signals of somebody else's report.
 CREATE OR REPLACE VIEW esg.public_flags AS
 SELECT f.*
@@ -196,6 +200,60 @@ LEFT JOIN pivot p ON p.company_id = c.id
 LEFT JOIN latest_report lr ON lr.company_id = c.id
 LEFT JOIN open_flags f ON f.company_id = c.id
 LEFT JOIN report_counts rc ON rc.company_id = c.id;
+
+-- One name for each sector. The companies came from three lists with three vocabularies ("Banking", "Financials" and
+-- "Financial Services"; "Utilities" and "Power"; "Realty" and "Real Estate"), so the sector filter had 60 entries and a
+-- company was compared with a third of its peers. Every writer goes through this function (the trigger below).
+CREATE OR REPLACE FUNCTION esg.sector_name(p_sector TEXT, p_company TEXT DEFAULT NULL) RETURNS TEXT AS $$
+DECLARE
+  k TEXT := trim(regexp_replace(regexp_replace(lower(coalesce(p_sector, '')), '&', ' and ', 'g'), '[^a-z0-9]+', ' ', 'g'));
+BEGIN
+  IF k = '' THEN RETURN NULL; END IF;
+  IF k IN ('financial services', 'diversified financials', 'financials', 'nbfc', 'finance') THEN
+    RETURN CASE WHEN p_company ~* '\m(bank|banks|banc|bancorp|banca|banco|bancshares|bankshares|banque)\M|bank\M' THEN 'Banks'
+                WHEN p_company ~* '\m(insurance|assurance|reinsurance|life)\M' THEN 'Insurance'
+                ELSE 'Financial services' END;
+  END IF;
+  RETURN CASE
+    WHEN k IN ('banking', 'banks', 'bank') THEN 'Banks'
+    WHEN k = 'insurance' THEN 'Insurance'
+    WHEN k IN ('oil and gas operations', 'oil gas and consumable fuels', 'oil and gas', 'oil gas', 'energy') THEN 'Oil and gas'
+    WHEN k IN ('utilities', 'power', 'power and utilities') THEN 'Power and utilities'
+    WHEN k IN ('chemicals', 'agricultural chemicals') THEN 'Chemicals'
+    WHEN k IN ('metals and mining', 'metals', 'mining', 'steel', 'materials', 'metals mining and materials') THEN 'Metals, mining and materials'
+    WHEN k IN ('construction', 'construction materials', 'cement', 'engineering and construction', 'construction and building materials') THEN 'Construction and building materials'
+    WHEN k = 'capital goods' THEN 'Capital goods'
+    WHEN k IN ('automobile and auto components', 'automotive', 'auto', 'automobile', 'automobiles', 'automobiles and components') THEN 'Automobiles and components'
+    WHEN k = 'consumer durables' THEN 'Consumer durables'
+    WHEN k IN ('food drink and tobacco', 'food and drink', 'food products', 'beverage', 'beverages', 'agriculture', 'agriculture and food products') THEN 'Food, drink and tobacco'
+    WHEN k IN ('household and personal products', 'fast moving consumer goods', 'fmcg', 'consumer staples', 'consumer goods', 'consumer goods and retail', 'textiles') THEN 'Consumer goods'
+    WHEN k IN ('retailing', 'food markets', 'retail') THEN 'Retail'
+    WHEN k IN ('healthcare', 'health care', 'health care equipment and services', 'drugs and biotechnology', 'pharmaceuticals', 'pharma', 'healthcare and pharmaceuticals') THEN 'Healthcare and pharmaceuticals'
+    WHEN k IN ('it software and services', 'information technology', 'technology', 'it', 'it services', 'software', 'it and software') THEN 'IT and software'
+    WHEN k IN ('technology hardware and equipment', 'semiconductors', 'technology hardware and semiconductors') THEN 'Technology hardware and semiconductors'
+    WHEN k IN ('telecommunications services', 'telecommunication', 'telecommunications', 'telecom') THEN 'Telecommunications'
+    WHEN k IN ('media', 'media entertainment and publication', 'media and entertainment') THEN 'Media and entertainment'
+    WHEN k IN ('transportation', 'transport', 'logistics', 'transport and logistics') THEN 'Transport and logistics'
+    WHEN k IN ('business services and supplies', 'services', 'business services') THEN 'Business services'
+    WHEN k IN ('hotels restaurants and leisure', 'consumer services', 'travel and leisure') THEN 'Travel and leisure'
+    WHEN k IN ('real estate', 'realty') THEN 'Real estate'
+    WHEN k IN ('conglomerates', 'diversified', 'trading companies', 'conglomerates and trading companies') THEN 'Conglomerates and trading companies'
+    WHEN k IN ('aerospace and defense', 'aerospace and defence', 'defence', 'defense') THEN 'Aerospace and defence'
+    ELSE trim(p_sector) END;
+END;
+$$ LANGUAGE plpgsql IMMUTABLE;
+
+CREATE OR REPLACE FUNCTION esg.name_sector() RETURNS trigger AS $$
+BEGIN
+  NEW.sector := esg.sector_name(NEW.sector, NEW.name);
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS companies_name_sector ON esg.companies;
+CREATE TRIGGER companies_name_sector BEFORE INSERT OR UPDATE OF sector ON esg.companies
+  FOR EACH ROW EXECUTE FUNCTION esg.name_sector();
+UPDATE esg.companies SET sector = sector WHERE sector IS DISTINCT FROM esg.sector_name(sector, name);
 
 -- As in migration 020, but a figure that is held, or read from somebody else's report, is only the company's primary
 -- figure for a metric and year when there is no other.

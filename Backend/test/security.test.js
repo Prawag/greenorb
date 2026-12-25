@@ -19,8 +19,9 @@ import { isAdmin } from '../src/http.js';
 import { migrate } from '../src/migrate.js';
 import { connectionAddress, issueSession, sessionValid, visitorAddress, weakToken } from '../src/security.js';
 import { createLlm } from '../src/services/llm.js';
+import { checked } from './helpers.js';
 
-const url = process.env.TEST_DATABASE_URL;
+const url = checked(process.env.TEST_DATABASE_URL);
 const TOKEN = 'a-long-reviewer-token-0123456789abcdef';
 const SECRET = 'the-secret-our-website-adds-0123456789';
 const auth = { authorization: `Bearer ${TOKEN}` };
