@@ -230,6 +230,8 @@ for i in range(0, len(ids), 80):
                 if kk and r["metric"] in SH:
                     o = other_reader(r, texts.get((r["report_id"], r["page"]), ""))
                     n["other reader " + o[0] + ("" if o[0] != "ONE" else " same" if o[1] == {int(r["fiscal_year"])} else " several" if int(r["fiscal_year"]) in o[1] else " none" if not o[1] else " another")] += 1
+                    if o[0] != "OK" and not (o[0] == "ONE" and o[1] == {int(r["fiscal_year"])}) and not confirmed(r, rs, checks):
+                        lines.append(f"W {o[0]}|{rs[0]['name'][:18]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|{r['report_id']}:{r['page']}|{r['raw_value']}|{kk.seen}|{kk.unit}|{(r['method'] or '')[:5]}|{float(fixes[r['id']][0] if r['id'] in fixes else r['value']):.6g}")
                     if o[0] in ("YEAR", "YEAR?") or (o[0] == "ONE" and o[1] and int(r["fiscal_year"]) not in o[1]):
                         lines.append(f"X {o[0]}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{str(o[1])[:40]}|{o[2]}|{kk.seen}/{kk.year}|{confirmed(r, rs, checks)}")
                 UNITS[r["id"]] = (k.unit if (k := seen.get((r["id"], float(r["value"])))) else "-")

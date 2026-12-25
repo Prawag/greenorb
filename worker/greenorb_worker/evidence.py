@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from .denominators import read_turnover
-from .columns import REACH, Place, by_change, join_percent, place, years_in
+from .columns import REACH, Place, by_change, join_percent, latest_by_changes, place, years_in
 from .labels import _COMMON_WORDS, contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
@@ -578,6 +578,8 @@ def told_after(lines: list[str], i: int, raw: str, label: str, metric: str) -> s
         return "the starting point of a change (\"from ... to ...\")"
     if metric == "ghg_scope3" and (m := _CATEGORY.match(rest)):
         return f"one category of Scope 3 ({m.group(1).lower()})"
+    if metric == "ghg_scope3" and (m := next((m for x in lines[i + 1: i + 4] if (m := re.fullmatch(r"\W*category\s+(\d{1,2})\W*", x, re.I))), None)):
+        return f"one category of Scope 3 (category {m.group(1)})"          # "Scope 3 Emissions 132 | arising from the end use of sold products | (Category 11)"
     return None
 
 
@@ -1699,6 +1701,14 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     spot = _stand(lines, out.line, raw, table, parts, line_row, year) if total is None else None
     if total is None and len(spots) == 1 and not (spot and spot.kind in ("exact", "share") and spot.year == year):
         spot = by_change(lines, out.line, cells, spots[0], year, doc_year) or spot
+    printed_row, places = _row_cells(lines, out.line, raw, False, parts, line_row) if line_row else (cells, spots)          # the reader may have kept one cell of it
+    if spot and spot.kind in ("exact", "agrees") and spot.year == year and spot.line is not None and len(places) == 1 and (latest := latest_by_changes(lines, out.line, printed_row)) is not None:
+        heads = {y for u in range(max(0, spot.line - 2), min(out.line, spot.line + 3)) if u == spot.line or len(lines[u].split()) <= 12 for y in years_in(lines[u]) if doc_year is None or y <= doc_year}
+        if heads and (year == max(heads)) != (places[0] == latest):
+            # "2021 | 2022 | 2022 after recalculation | 2023": 16,169 12,824 20,463 18,545 44.61% -9.38% (Eurobank).
+            out.year, out.seen = CONFLICT, "change"
+            out.why["year"] = f"the changes printed in its row say that {printed_row[latest]} is the latest year's figure"
+            return
     row_year = _ROW_YEAR.match(lines[out.line])
     others = {m.group(1) for x in lines[max(0, out.line - 3): out.line + 4] if (m := _ROW_YEAR.match(x)) and x is not lines[out.line] and _figures(x)} if row_year else set()
     next_year = _YEAR_OF_THE_NEXT.match(lines[out.line].partition(raw)[2]) if not table and raw in lines[out.line] else None

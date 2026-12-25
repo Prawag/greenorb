@@ -326,6 +326,11 @@ def by_change(lines: list[str], i: int, cells: list[str], at: int, stored: int, 
     if len(fits) != 1:
         return None
     (latest, shift), years = fits[0], seen[fits[0]]
+    later = {y for u in range(max(0, top - 2), min(i, top + 3)) if len(lines[u].split()) <= 12 for y in years_in(lines[u]) if latest < y <= (report_year or latest) and y not in years}      # not the targets
+    if later:
+        # "Unit 2021 2022" with "2023 (%) 2022R*" on the next line (National Bank of Greece): the pair is 2023 and 2022.
+        last = max(later)
+        return Place("exact", last if me == n else last - 1, top) if me in (n, o) and last - latest == 1 and last == report_year else None
     if me in (n, o):
         return Place("exact", latest if me == n else latest - 1, top)
     year = years[me + shift] if 0 <= me + shift < len(years) else None
@@ -335,6 +340,33 @@ def by_change(lines: list[str], i: int, cells: list[str], at: int, stored: int, 
         based = stored < latest - 1 and re.search(rf"(?<!\d){stored}(?!\d)", " ".join(lines[max(0, top - 4): top + 2]))      # a base year, printed on a line of its own
         return None if based else Place("agrees", None, top, f"it stands under {year}, a year to come: a target")
     return Place("agrees", year, top)
+
+
+def latest_by_changes(lines: list[str], i: int, cells: list[str]) -> int | None:
+    """The cell that holds the latest figure of a row, when the changes it prints say so: in "16,169 12,824 20,463 18,545
+    44.61% -9.38%" 18,545 is 44.61% more than 12,824 and 9.38% less than 20,463. None when they do not agree."""
+    cells = join_percent(cells)
+    values = [(k, v) for k, c in enumerate(cells) if not c.endswith("%") and _change_of(c) is None and (v := _value(c)) and v > 0]
+    changes = [c for cell in cells if cell.endswith(("%", "%)")) and (c := _change_of(cell))]
+    if len(values) < 2 or not changes:
+        return None
+    signs = bool(_FALLS.search("\n".join(lines[max(0, i - REACH): i + 25]).translate(_DASHES)))
+    newer: set[int] = set()
+    older: set[int] = set()
+    for c, step, signed in changes:
+        pairs = set()
+        for x, a in values:
+            for y, b in values:
+                slack = step + 100 * (_printed_step(cells[x]) / b + a * _printed_step(cells[y]) / b ** 2) + 1e-6
+                if x != y and any(abs((a / b - 1) * 100 - r) <= slack for r in ({c} if signed or signs else {c, -c})):
+                    pairs.add((x, y))
+        if len(pairs) != 1 or abs(c) < 1:
+            return None
+        x, y = pairs.pop()
+        newer.add(x)
+        older.add(y)
+    left = newer - older
+    return left.pop() if len(left) == 1 else None
 
 
 _HEADS = re.compile(r"\b(?:units?|kpis?|metrics?|indicators?|restate\w*|parameters?|particulars|description|disclosures?)\b", re.I)
@@ -347,6 +379,15 @@ def _in_order(heading: list[int | None]) -> bool:
     """The years run one way. "FY2021 FY2022 FY2023 FY2020" was read out of order from two lines of heading."""
     years = [y for y in heading if y is not None]
     return years == sorted(years) or years == sorted(years, reverse=True)
+
+
+def _out_of_order(heading: list[int | None]) -> bool:
+    """"FY 2022-23 | FY 2021-22 | FY 2023-24": the text of the heading was not taken in the order of its columns. A base
+    year in front ("2019 | 2024 2023"), or a year given twice, is in order."""
+    years = [y for y in heading if y is not None]
+    if len(set(years)) != len(years) or len(years) < 3 or _in_order(years):
+        return False
+    return not (_in_order(years[1:]) and years[0] < min(years[1:]))
 
 
 def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int = REACH, elsewhere: int | None = None) -> Place:
@@ -442,6 +483,8 @@ def _place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach
                                 # ("DESCRIPTION UNIT FY21 FY22 FY23", then "... CY20 CY21 CY22"); with other words it may be the
                                 # heading of the table next door, and then nobody can tell.
                                 return first if _same_heading(lines[first.line], lines[u]) else Place("names", None, first.line, f"two headings stand above it, and they put it under {first.year} and {y}")
+                            if _out_of_order(heading):
+                                return Place("names", None, u, "the years of its heading stand in no order, so its column is not certain")
                             return Place("exact" if strong and plain and near and _in_order(heading) else "agrees", y, u)
                         elif strong and plain and counted is None and parts is None and u == above[0][0] and _in_order(heading) and not any(year in r for r in found if r is not run):
                             counted = Place("exact", y, u)
