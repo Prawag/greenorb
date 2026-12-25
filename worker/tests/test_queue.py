@@ -571,7 +571,7 @@ def test_the_directory_is_put_right_once_and_a_merge_keeps_everything(conn, monk
     _metric(conn, dup, r2, "waste_generated", 2024, 700, primary=False)
     conn.execute("INSERT INTO esg.products (company_id, report_id, ord, name) VALUES (%s, %s, 0, 'Pumps')", (dup, r2))
     monkeypatch.setattr(directory, "facts", lambda: [
-        {"company": "Alpha Works", "country": "Finland", "also_known_as": ["AWX"], "same_as": ""},
+        {"company": "Alpha Works", "country": "Finland", "sector": "Capital goods", "also_known_as": ["AWX"], "same_as": ""},
         {"company": "Alpha Works Holdings Oy", "country": "Finland", "also_known_as": [], "same_as": "Alpha Works"},
         {"company": "Nobody Here", "country": "Peru", "also_known_as": [], "same_as": ""}])
     todo = directory.tidy(conn, apply=False)
@@ -579,7 +579,7 @@ def test_the_directory_is_put_right_once_and_a_merge_keeps_everything(conn, monk
     directory.tidy(conn, apply=True)
     assert _row(conn, "companies", dup) is None
     k = _row(conn, "companies", keep)
-    assert k["country"] == "Finland" and {"AWX", "Alpha Works Holdings Oy"} <= set(k["aliases"]) and k["audit_version"] == 0
+    assert (k["country"], k["sector"]) == ("Finland", "Capital goods") and {"AWX", "Alpha Works Holdings Oy"} <= set(k["aliases"]) and k["audit_version"] == 0
     for table in ("reports", "metrics", "products"):
         assert conn.execute(f"SELECT count(*) AS n FROM esg.{table} WHERE company_id = %s AND ({'id' if table == 'reports' else 'report_id'}) = %s", (keep, r2)).fetchone()["n"] == 1, table
     assert directory.tidy(conn, apply=True) is None                                    # nothing new: one small row is read
@@ -615,3 +615,18 @@ def test_filed_figures_become_the_companys_primary_figures(conn):
     assert conn.execute("SELECT count(*) AS n FROM esg.metrics WHERE report_id = %s", (res["report_id"],)).fetchone()["n"] == 17
     public = conn.execute("SELECT value FROM esg.public_metrics WHERE company_id = %s AND metric = 'energy_total' AND fiscal_year = 2026", (c,)).fetchone()
     assert round(public["value"], 3) == 6101.389
+
+
+def test_the_list_of_companies_is_sound(conn):
+    from greenorb_worker.directory import facts
+    rows = facts()
+    names = [r["company"].lower() for r in rows]
+    assert len(names) == len(set(names))
+    by = {r["company"].lower(): r for r in rows}
+    for r in rows:
+        assert not (r["same_as"] and by.get(r["same_as"].lower(), {}).get("same_as")), f"{r['company']} leads to an entry that leads on"
+        assert r["same_as"].lower() != r["company"].lower()
+        if r["sector"]:                       # a name the database itself would give
+            assert conn.execute("SELECT esg.sector_name(%s) AS s", (r["sector"],)).fetchone()["s"] == r["sector"], r["company"]
+    used = [a for r in rows for a in {a.lower() for a in r["also_known_as"]}]
+    assert len(used) == len(set(used)), "one name for two companies"
