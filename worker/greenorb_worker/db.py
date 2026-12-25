@@ -842,62 +842,93 @@ def page_texts(conn: psycopg.Connection, pages: set[tuple[int, int]]) -> dict[tu
     return out
 
 
-def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[dict]:
-    """Every figure the cross-check looks at: what is public now plus what is already held."""
+def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -> list[dict]:
+    """Every figure the cross-check looks at: what is public now plus what is already held, reports of others included."""
     if not has_column(conn, "metrics", "held_reason"):
         return []
+    whose_ = "r.owner, r.status AS report_status" if has_column(conn, "reports", "owner") else "NULL::jsonb AS owner, r.status AS report_status"
     return conn.execute(
-        """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
+        f"""SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
-                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page
-             FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id
-            WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
+                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page,
+                  r.file_name, r.fiscal_year AS report_year, r.page_count, {whose_}
+             FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id LEFT JOIN esg.reports r ON r.id = m.report_id
+            WHERE (m.held_reason IS NOT NULL OR r.status = 'misfiled' OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
-              AND (%s::bigint IS NULL OR m.company_id = %s)
+              AND (%s::bigint[] IS NULL OR m.company_id = ANY(%s))
             ORDER BY m.company_id, m.metric, m.fiscal_year, m.id""",
-        (company_id, company_id),
+        (company_ids, company_ids),
     ).fetchall()
 
 
-def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, apply: bool = True) -> dict:
-    """Check figures against the same company's other figures: correct the ones whose printed scale was not
-    applied, and hold the ones that fail a check (audit.py).
+def misfiled_reports(rows: list[dict]) -> dict[int, "Owner"]:
+    """{report id: verdict} for the reports among `rows` that are not the company's own (owner.py): settled by the
+    reviewed list, by a reviewer, or by the count made when the report was read."""
+    from .owner import Owner, reviewed
+    out: dict[int, Owner] = {}
+    for r in rows:
+        rid = r["report_id"]
+        if rid is None or rid in out:
+            continue
+        stored = Owner.stored(r.get("owner"))
+        verdict = stored if stored and stored.by == "reviewer" else reviewed(rid, r.get("file_name")) or stored
+        if verdict and not verdict.theirs:
+            out[rid] = verdict
+    return out
 
+
+def stale_companies(conn: psycopg.Connection) -> list[int]:
+    """Companies whose figures have not been through today's checks yet."""
+    from .audit import VERSION
+    return [r["id"] for r in conn.execute(
+        """SELECT c.id FROM esg.companies c WHERE c.audit_version <> %s
+              AND EXISTS (SELECT 1 FROM esg.metrics m WHERE m.company_id = c.id AND m.method <> 'legacy') ORDER BY c.id""", (VERSION,)).fetchall()]
+
+
+def audit_company(conn: psycopg.Connection, company_id: int | list[int] | None = None, *, apply: bool = True, batch: int = 60) -> dict:
+    """Check figures against their own page and the same company's other figures: correct the ones whose printed scale
+    was not applied, and hold the ones that fail a check or that nothing proves (audit.py).
+
+    `company_id`: one company, a list of them, or None for all.
     Returns {"checked", "held", "new", "released", "companies", "by_rule": {rule: count},
-    "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)]}.
+    "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)], "misfiled": {report id: whose}}.
     A no-op until the API has applied migration 018."""
-    from .audit import company_checks, doubtful_for_office, value_fix
-    rows = audit_rows(conn, company_id)
-    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {}, "newly": {}}
+    out = {"checked": 0, "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {},
+           "newly": {}, "misfiled": {}}
+    if not has_column(conn, "metrics", "held_reason"):
+        return out
+    if company_id is None:
+        ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
+    else:
+        ids = company_id if isinstance(company_id, list) else [company_id]
+    for i in range(0, len(ids), batch):
+        _audit_batch(conn, ids[i:i + batch], out, apply)
+    return out
+
+
+def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: bool) -> None:
+    from .audit import VERSION, settle
+    from .evidence import look
+    rows = audit_rows(conn, ids)
+    texts = page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
+    misfiled = misfiled_reports(rows)
+    out["checked"] += len(rows)
+    out["misfiled"].update({rid: (o.other or o.verdict) for rid, o in misfiled.items()})
     by_company: dict[int, list[dict]] = {}
-    notes: dict[int, str] = {}
     for r in rows:
         by_company.setdefault(r["company_id"], []).append(r)
+    changes, fixed = [], []
     for cid, rs in by_company.items():
-        fixes = {r["id"]: fix for r in rs if r["value"] is not None and (fix := value_fix(r))}
-        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-        checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), country=rs[0].get("country"))
-        # A correction is kept only when the corrected figure passes every check. Otherwise the stored value
-        # stays as it is and the figure is held: the scale is in doubt either way.
-        fixes = {i: f for i, f in fixes.items() if checks.get(i, ("",))[0] != "company"}     # another company's figure: held, not corrected
-        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-        unfit = {i: ("scale", f"The unit beside it names a scale the stored value lacks, but with it applied: {checks[i][1]}") for i in fixes if i in checks}
-        for r in fixed:
-            if r["id"] in fixes and r["id"] not in unfit and (why := doubtful_for_office(r["metric"], r["value"], rs[0].get("sector"))):
-                unfit[r["id"]] = ("scale", why)
-        # One doubtful unit puts the report's other figures counted the same way in doubt too.
-        shaky = {r["report_id"] for r in rs if r["id"] in unfit and "in doubt" in unfit[r["id"]][1]}
-        unfit.update({r["id"]: ("scale", "The unit printed in this report is in doubt: another of its figures would be out of proportion with it.")
-                      for r in rs if r["id"] in fixes and r["id"] not in unfit and r["report_id"] in shaky})
-        if unfit:
-            fixes = {i: f for i, f in fixes.items() if i not in unfit}
-            fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-            checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), pre=unfit, country=rs[0].get("country"))
+        def look_at(r: dict, name: str = rs[0]["name"]):
+            return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, doc_year=r.get("report_year"))
+        checks, fixes = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
+                               misfiled={rid: o.reason() for rid, o in misfiled.items()})
         for r in rs:
             if r["id"] in fixes:
-                out["fixes"].append((cid, r["id"], float(r["value"]), fixes[r["id"]][0]))
+                new, note = fixes[r["id"]]
+                fixed.append((new, note, r["id"]))
+                out["fixes"].append((cid, r["id"], float(r["value"]), new))
                 out["fixed"][r["id"]] = f"{r['metric']} {r['fiscal_year']} \"{r.get('raw_value')} {r.get('raw_unit')}\""
-                notes[r["id"]] = fixes[r["id"]][1]
         out["held"] += len(checks)
         out["companies"] += bool(checks)
         for rid, (rule, _) in checks.items():
@@ -912,17 +943,22 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
                 out["newly"][r["id"]] = f"{r['metric']} {r['fiscal_year']} \"{str(r.get('raw_value'))[:16]}\" | {(r.get('quote') or '')[:110]}"
             elif not want:
                 out["released"] += 1
+            changes.append((want, r["id"]))
             out["changes"].append((cid, r["id"], want))
-    if apply and (out["changes"] or out["fixes"]):
-        with conn.transaction():
-            # Sent as batches: one round trip per figure took eight minutes for 1,700 changes on 22 Dec.
-            with conn.cursor() as cur:
-                if out["fixes"]:
-                    cur.executemany("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'",
-                                    [(new, notes[mid], mid) for _, mid, _old, new in out["fixes"]])
-                if out["changes"]:
-                    cur.executemany("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", [(reason, mid) for _, mid, reason in out["changes"]])
-    return out
+    if not apply:
+        return
+    with conn.transaction():
+        # Sent as batches: one round trip per figure took eight minutes for 1,700 changes on 22 Dec.
+        with conn.cursor() as cur:
+            if fixed:
+                cur.executemany("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'", fixed)
+            if changes:
+                cur.executemany("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", changes)
+        if has_column(conn, "reports", "owner"):
+            for rid, o in misfiled.items():
+                conn.execute("UPDATE esg.reports SET owner = %s, status = CASE WHEN %s AND status = 'processed' THEN 'misfiled' ELSE status END WHERE id = %s",
+                             (Jsonb(o.record()), o.verdict in ("other", "part"), rid))
+            conn.execute("UPDATE esg.companies SET audit_version = %s WHERE id = ANY(%s) AND audit_version <> %s", (VERSION, ids, VERSION))
 
 
 def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:
@@ -1043,7 +1079,7 @@ def register_local_report(conn: psycopg.Connection, *, company: dict, path: str,
     existing = conn.execute(
         "SELECT id, status FROM esg.reports WHERE company_id = %s AND file_sha256 = %s", (company["id"], sha256)
     ).fetchone()
-    if existing and existing["status"] in ("processed", "queued", "processing"):
+    if existing and existing["status"] in ("processed", "queued", "processing", "misfiled"):
         return existing["id"], None, False
     with conn.transaction():
         if existing:

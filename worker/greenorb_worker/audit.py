@@ -44,6 +44,7 @@ The checks, all on public figures only (company_checks runs them in this order):
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from statistics import median
 
@@ -52,6 +53,7 @@ from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric, not_a_figure, rea
 from .numbers import parse_number
 from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
 
+VERSION = 1                  # raise when a check changes: every company is then checked again by the next scheduled run
 FACTOR = 8.0                 # figures of one company and metric within this factor of each other agree
 PAIR_FACTOR, PAIR_FLOOR = 50.0, 10_000.0    # two lone years this far apart, at this size, cannot both be right
 SERIES_FLOOR = 1_000.0       # below this, a company's small totals do swing several-fold from year to year
@@ -325,6 +327,17 @@ def value_fix(row: dict) -> tuple[float, str] | None:
                              f"'{str(row.get('raw_unit'))[:40]}', and that scale had not been applied.")
 
 
+def look_fix(row: dict, look: "Look | None") -> tuple[float, str] | None:
+    """(corrected value, note) where the unit printed in the row, or in the heading block right above it, is not the one
+    the stored value was worked out with: "36,000" under "Emissions in thousand metric tons CO2e" stored as 36,000 t."""
+    if look is None or look.value is None or not look.near or row.get("verified") or not row["value"] or row["metric"] not in METRICS:
+        return None
+    lo, hi = BOUNDS.get(METRICS[row["metric"]].unit, (0.0, float("inf")))
+    if not (lo <= look.value <= hi and plausible_for(row["metric"], look.value)):
+        return None
+    return round(look.value, 4), f"Corrected from {float(row['value']):,.6g}: {look.why.get('unit', 'the unit printed beside it is another one')}, and that had not been applied."
+
+
 def scale_hold(row: dict) -> str | None:
     """Why a model-read figure is held for its scale: the unit names one, the stored value may lack it, and the
     printed number does not say which reading is right."""
@@ -478,7 +491,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
       the energy        Scope 1 + 2 per MWh of the energy used is what fuel and grids emit, so no scale was lost
     """
     out: dict[int, set[str]] = {r["id"]: set() for r in rows}
-    good = {r["id"] for r in rows if r["id"] in looks and looks[r["id"]].proven}
+    good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and looks[r["id"]].proven)}      # filed data is its own proof
     for _ in range(2):
         proven: dict[tuple[str, int], list[dict]] = {}
         for r in rows:
@@ -545,7 +558,7 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
     out: dict[int, tuple[str, str]] = {}
     for r in rows:
         look = looks.get(r["id"])
-        if look is None or r.get("verified") or _family(r["metric"]) not in ("ghg", "energy", "water", "waste") or METRICS[r["metric"]].kind != "absolute":
+        if look is None or r.get("verified") or r.get("method") == "xbrl" or _family(r["metric"]) not in ("ghg", "energy", "water", "waste") or METRICS[r["metric"]].kind != "absolute":
             continue
         left = open_questions(look, settled[r["id"]])
         if not left:
@@ -726,6 +739,46 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if len(found) == before:
             break
     return found
+
+
+# A correction that fails one of these is not a correction: the corrected figure is out of proportion with the others.
+# The other rules say nothing about its scale (a doubtful label, another company's report), so it stands and is held.
+_SCALE_RULES = ("scale", "series", "scale_step", "ceiling", "floor", "sector", "energy", "total_vs_parts", "number")
+
+
+def settle(rows: list[dict], *, sector: str | None = None, name: str | None = None, country: str | None = None,
+           look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None
+           ) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[float, str]]]:
+    """({figure id: (rule, reason)}, {figure id: (corrected value, note)}) for one company's figures.
+
+    `look_at` takes the second look at a row (evidence.look on its page's text); it is asked again for a corrected
+    value. Without it only the older checks run."""
+    rows = [r for r in rows if r["value"] is not None]
+    looks = {r["id"]: look_at(r) for r in rows} if look_at else {}
+    fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
+
+    def checked(pre: dict[int, tuple[str, str]] | None = None) -> tuple[list[dict], dict[int, tuple[str, str]]]:
+        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else dict(r) for r in rows]
+        seen = {**looks, **{r["id"]: look_at(r) for r in fixed if r["id"] in fixes}} if look_at else None
+        return fixed, company_checks([dict(r) for r in fixed], sector, name, pre=pre, country=country, looks=seen, misfiled=misfiled)
+
+    fixed, checks = checked()
+    # Another company's figure is held, not corrected. A correction is kept only when the corrected figure passes every
+    # check of its size. Otherwise the stored value stays as it is and the figure is held: its scale is in doubt.
+    fixes = {i: f for i, f in fixes.items() if checks.get(i, ("",))[0] not in ("company", "owner")}
+    unfit = {i: ("scale", f"The unit beside it names a scale the stored value lacks, but with it applied: {checks[i][1]}")
+             for i in fixes if checks.get(i, ("",))[0] in _SCALE_RULES}
+    for r in fixed:
+        if r["id"] in fixes and r["id"] not in unfit and (why := doubtful_for_office(r["metric"], r["value"], sector)):
+            unfit[r["id"]] = ("scale", why)
+    # One doubtful unit puts the report's other figures counted the same way in doubt too.
+    shaky = {r["report_id"] for r in rows if r["id"] in unfit and "in doubt" in unfit[r["id"]][1]}
+    unfit.update({r["id"]: ("scale", "The unit printed in this report is in doubt: another of its figures would be out of proportion with it.")
+                  for r in rows if r["id"] in fixes and r["id"] not in unfit and r.get("report_id") in shaky})
+    if unfit:
+        fixes = {i: f for i, f in fixes.items() if i not in unfit}
+        _, checks = checked(unfit)
+    return checks, fixes
 
 
 def company_holds(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, str]:
