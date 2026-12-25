@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from .denominators import read_turnover
-from .columns import REACH, Place, join_percent, place, years_in
+from .columns import REACH, Place, by_change, join_percent, place, years_in
 from .labels import contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
@@ -205,6 +205,12 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
     return found
 
 
+_PER_UNIT = re.compile(r"\bper\b|/\s*[a-z$€£₹]|\bintensit|\bnormali[sz]ed|\bratio\b|%", re.I)
+_ONE_GAS = re.compile(r"\bmethane\b|\bch4\b|\bnitrous\b|\bn2o\b|\bhfcs?\b|\bpfcs?\b|\bsf6\b|\bnf3\b|\bbiogenic\b|\bcarbon\s+dioxide\b(?!\s*\(?(?:co2\)?\s*)?-?\s*eq)", re.I)
+_CO2_ONLY = re.compile(r"\bcarbon\s+dioxide\b|\bco\s?2\b(?!\s*-?\s*e)", re.I)
+_ALL_GASES = re.compile(r"\bghgs?\b|\bgreenhouse|\bco\s?2\s*-?\s*e|\bequivalent|\beq\b", re.I)
+
+
 @lru_cache(maxsize=32)
 def _named_rows(page_text: str) -> tuple[tuple[int, str, str, tuple[float, ...]], ...]:
     """(line, label, metric, figures) of every row of a page that names a metric."""
@@ -223,15 +229,27 @@ def _named_rows(page_text: str) -> tuple[tuple[int, str, str, tuple[float, ...]]
 
 def rows_like(page_text: str, i: int, metric: str, raw: str) -> list[str]:
     """Labels of the page's other rows for the same metric with other numbers: "Busan Bank Indirect emissions (Scope 2)",
-    "Kyongnam Bank Indirect emissions (Scope 2)". Three or more are a table with a row for each part of the group."""
+    "Kyongnam Bank Indirect emissions (Scope 2)". Three or more are a table with a row for each part of the group. The
+    largest of them can be the group's own, and rows of another quantity (an intensity, one gas) are no rivals."""
     rows = [r for r in _named_rows(page_text) if r[2] == metric]
     mine = next((r for r in rows if r[0] == i), None)
-    own = set(mine[3]) if mine else {parse_number(raw, "us")}
+    n = parse_number(raw, page_style(page_text) or "us")
+    own = set(mine[3]) if mine else {n}
     seen: dict[tuple[float, ...], str] = {}
     for j, label, _, figures in rows:
-        if j != i and not own & set(figures):
+        if j != i and not own & set(figures) and contradiction(label, metric) is None and not _PER_UNIT.search(label) and not _ONE_GAS.search(label):
             seen.setdefault(figures, label)
-    return list(seen.values())
+    return list(seen.values()) if n is not None and any(max(f) > n for f in seen) else []
+
+
+def only_carbon_dioxide(page_text: str, i: int, metric: str, said: str, raw: str) -> bool:
+    """The row is about CO2 alone where the page also prints all greenhouse gases: "Scope 1 carbon dioxide (CO2) | 1,283,269"
+    under "Total Scope 1 greenhouse gas (GHG) emissions | 1,302,962"."""
+    n = parse_number(raw, page_style(page_text) or "us")
+    if not n or not _CO2_ONLY.search(said) or _ALL_GASES.search(said):
+        return False
+    return any(j != i and m == metric and _ALL_GASES.search(label) and not _PER_UNIT.search(label) and any(n < f <= 1.5 * n for f in figures)
+               for j, label, m, figures in _named_rows(page_text))
 
 
 _QUESTION = re.compile(r"^\s*(?:q\.?\s*)?\(?\d{1,2}\s*[.)]\s+[A-Z]")
@@ -626,7 +644,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             spot = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"]))
             part = title_of_part(lines, spot.line) if spot and spot.line is not None else None
             like = rows_like(page_text, out.line, metric, raw) if not n else []
-            if len(like) >= 3 and not (_WHOLE_COMPANY.search(beside) and not any(_WHOLE_COMPANY.search(x) for x in like)):
+            if len(like) >= 3 and not (_WHOLE_COMPANY.search(beside) and not all(_WHOLE_COMPANY.search(x) for x in like)):
                 n = len(like)
             why = (f"{n + 1} rows of the page carry this label with different numbers" if n else spot.why if spot and spot.kind == "parts" else
                    f"the table is headed \"{part}\"" if part else None)
@@ -634,6 +652,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.whole = False
                 out.why["whole"] = why
 
+        if out.label == "total" and family == "ghg" and out.line is not None and only_carbon_dioxide(page_text, out.line, metric, said, raw):
+            out.label, out.why["label"] = "part", "carbon dioxide only: the page also prints all greenhouse gases"
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
         if head and _INTENSITY_TITLE.search(head.title):
             out.label, out.why["label"] = "part", f"an intensity: the table is headed \"{' '.join(head.title.split()[-6:])}\""
@@ -721,6 +741,8 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
     cells, spots = _row_cells(lines, out.line, raw, table, parts, line_row)
     total = adds_up(cells)
     spot = _stand(lines, out.line, raw, table, parts, line_row, year) if total is None else None
+    if total is None and len(spots) == 1 and not (spot and spot.kind in ("exact", "share") and spot.year == year):
+        spot = by_change(lines, out.line, cells, spots[0], year, doc_year) or spot
     if total is not None and total not in spots:
         out.year = CONFLICT
         out.why["year"] = "the row adds up to its own total, so its columns are parts and not years"
@@ -733,7 +755,7 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         else:
             out.year, out.fiscal_year = CONFLICT, spot.year
             out.counted = spot.kind == "exact"
-            out.why["year"] = f"the heading over this number says {spot.year}" if spot.year else "it stands under a change or target column"
+            out.why["year"] = f"the heading over this number says {spot.year}" if spot.year else spot.why or "it stands under a change or target column"
     elif relative:
         out.year = RELATIVE
     elif table and not guessed and not named_by_label:

@@ -143,7 +143,7 @@ def read_page(client: LLMClient, name: str, page: str, rows: list[dict]) -> tupl
     if any(m.startswith("ghg_scope2") for m in wanted):
         wanted |= {"ghg_scope2", "ghg_scope2_location", "ghg_scope2_market"}
     measures = "\n".join(f"- {k}: {v}" for k, v in MEASURES.items() if k in wanted)
-    answer, provider = client.chat_json(SYSTEM, PROMPT.format(name=name, measures=measures, page=crop(page, [str(r.get("raw_value") or "") for r in rows])), max_tokens=3000)
+    answer, provider = client.chat_json(SYSTEM, PROMPT.format(name=name, measures=measures, page=crop(page, [str(r.get("raw_value") or "") for r in rows])), max_tokens=1600)
     figures = []
     for f in (answer or {}).get("figures") or []:
         if not isinstance(f, dict) or f.get("measure") not in MEASURES or f.get("value") in (None, ""):
@@ -168,10 +168,11 @@ def second_reading(client: LLMClient, name: str, page: str, rows: list[dict]) ->
 
 
 def settles(record: dict | None, row: dict, style: str | None = None) -> set[str]:
-    """Which open questions of a figure a second reading answers."""
+    """Which open questions of a figure a second reading answers. Not whether it is the whole company's: a table titled
+    "U.S. rental facilities" looks like a total to both readers."""
     if not record or record.get("says") != "yes":
         return set()
-    done = {"label", "year", "whole"}
+    done = {"label", "year"}
     factor = unit_factor(record.get("unit"), row["metric"])
     n = parse_number(str(row.get("raw_value")), style or "us")
     if factor and n and abs(float(row["value"]) - n * factor) <= 0.011 * abs(n * factor):

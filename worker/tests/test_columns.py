@@ -107,3 +107,49 @@ def test_the_words_in_front_of_the_years():
 
 def test_a_blank_pair_of_columns():
     assert at("2022 2021*", "- - 374.17 1,153.55", "374.17", 2021).kind == "parts"
+
+
+# ── a row that prints its own change ───────────────────────────────────────────────────────────
+from greenorb_worker.columns import by_change, pair_of_change  # noqa: E402
+
+
+def test_which_of_two_figures_is_the_later():
+    assert pair_of_change("475,415 323,154 306,884 -5.03% 303,034 47,542".split(), True)[:2] == (2, 1)
+    assert pair_of_change("24,421 35,855 -32%".split(), True)[:2] == (0, 1)
+    assert pair_of_change("20,844 21,779 (4%) 21,856".split(), True)[:2] == (0, 1)
+    assert pair_of_change("2.49 2.65 -0.16 -5.8% ~2.47".split(), True)[:2] == (0, 1)          # the difference stands between
+    assert pair_of_change("3,128,177 3,013,837 4%".split(), True)[:2] == (0, 1)
+    assert pair_of_change("3,128,177 3,013,837 4%".split(), False) is None                     # the sign may be lost: either order would do
+    assert pair_of_change("100 200 50%".split(), False)[:2] == (0, 1)                          # half of it, either way
+    assert pair_of_change("5,000 5,000 0%".split(), True) is None
+    assert pair_of_change("1,200 3,400 -7%".split(), True) is None                             # not the change of these two
+
+
+def _by_change(page, row, raw, stored, report_year=2024):
+    lines = [*page.split("\n"), row]
+    cells = row.split(" | ")[-1].split()
+    return by_change(lines, len(lines) - 1, cells, cells.index(raw), stored, report_year)
+
+
+def test_a_climate_table_with_targets():
+    heading = "Retrospective Milestones and target years\nAnnual\nBase year 2024 vs. % target\n2023 2024 2025 2030*** 2050\n2020 2023 / Base\nyear"
+    row = "Gross scope 1 GHG emissions (tCO2eq) | 475,415 323,154 306,884 -5.03% 303,034 47,542"
+    assert _by_change(heading, row, "306,884", 2023).year == 2024
+    assert _by_change(heading, row, "323,154", 2023).year == 2023
+    assert (p := _by_change(heading, row, "303,034", 2024)).year is None and "target" in p.why
+    heading = "Retrospective Targets\nT CO2 e (equivalent) 2024 2023 variationAnnual(%) 2022 (baseyear) 2025 2030 Progreso(%)"
+    row = "Gross Scope 1 GHG emissions (t CO2 eq) | 106,289 106,459 -0.2% 95,242"
+    assert _by_change(heading, row, "95,242", 2025, 2025).year == 2022
+    heading = "2023 target /\n2024 (base year) % 2025 2030 2050 Base year"
+    row = "Scope 1 GHG emissions (t CO2e) | 185,546 194,390 -4.5% 182,805 127,501"
+    assert _by_change(heading, row, "194,390", 2023).year == 2023
+    assert _by_change(heading, row, "182,805", 2025).year is None
+
+
+def test_a_base_year_printed_apart_is_left_open():
+    heading = "2022 Change vs. target /\n(target target baseline\n2024 2023 Change baseline) baseline 2025 2030 2050 year"
+    assert _by_change(heading, "Scope 1 emissions | 20,844 21,779 (4%) 21,856", "21,856", 2022) is None
+
+
+def test_two_years_and_their_change():
+    assert _by_change("2019 2023 Change", "Scope 1 | 200 150 -25%", "150", 2019, 2023).year == 2023

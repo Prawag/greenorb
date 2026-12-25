@@ -207,6 +207,105 @@ class Place:
     title: str = ""              # the words in front of the years
 
 
+# ── the change a row prints ────────────────────────────────────────────────────────────────────
+_PERCENT = re.compile(r"^[(\[]?([+-]|[▲▼△↑↓])?\(?(\d{1,4}(?:[.,]\d{1,2})?)\)?%[)\]]?$")
+_FALLS = re.compile(r"(?<![\w.,%])-\s?\d{1,3}(?:[.,]\d{1,2})?\s?%|\(\d{1,3}(?:[.,]\d{1,2})?\s?%?\)\s?%?|[▼▽△↓]\s?\d")
+_MILESTONES = re.compile(r"\b(?:milestones?|targets?|goals?|ambitions?|objectives?)\b", re.I)
+
+
+def _change_of(cell: str) -> tuple[float, float, bool] | None:
+    """(change in percent, half of its last digit, whether a sign was printed) of "-5.03%", "(4%)", "+2%", "8%"."""
+    t = cell.translate(_DASHES).replace("％", "%")
+    if not (m := _PERCENT.match(t)):
+        return None
+    number = m.group(2).replace(",", ".")
+    step = 0.5 * 10 ** -(len(number.split(".")[1]) if "." in number else 0)
+    down = m.group(1) in ("-", "▼", "△", "↓") or "(" in t
+    return (-1 if down else 1) * float(number), step, down or m.group(1) is not None
+
+
+def _printed_step(cell: str) -> float:
+    """Half of the last printed digit: 2.49 is anything from 2.485 to 2.495."""
+    m = re.search(r"\.(\d+)\D*$", cell)
+    return 0.5 * 10 ** -len(m.group(1)) if m and len(m.group(1)) != 3 else 0.5
+
+
+def pair_of_change(cells: list[str], signs: bool) -> tuple[int, int, int] | None:
+    """(newer, older, the change's cell) of the two figures whose change the row itself prints: in "475,415 323,154
+    306,884 -5.03%" 306,884 is 5.03% less than 323,154, so it is the later of the two. `signs`: the page prints its
+    falls with a sign, so a change without one is a rise. None when no pair fits, or when either order would."""
+    for p, cell in enumerate(cells):
+        change = _change_of(cell)
+        if change is None or p < 2:
+            continue
+        c, step, signed = change
+        for x, y in ((p - 2, p - 1), (p - 3, p - 2)):
+            if x < 0 or cells[x].endswith("%") or cells[y].endswith("%"):
+                continue
+            a, b = _value(cells[x]), _value(cells[y])
+            if not a or not b or a <= 0 or b <= 0:
+                continue
+            if y == p - 2:                               # "2.49 2.65 -0.16 -5.8%": the difference stands between
+                d = _value(cells[p - 1].translate(_DASHES).lstrip("(+-").rstrip(")"))
+                if d is None or abs(abs(a - b) - d) > 0.011 * max(a, b):
+                    continue
+            slack = step + 100 * (_printed_step(cells[x]) / b + a * _printed_step(cells[y]) / b ** 2) + 1e-6
+            readings = {c} if signed or signs else {c, -c}
+            orders = {(x, y) for r in readings if abs((a / b - 1) * 100 - r) <= slack} | {(y, x) for r in readings if abs((b / a - 1) * 100 - r) <= slack}
+            if len(orders) == 1:
+                return (*orders.pop(), p)
+    return None
+
+
+def by_change(lines: list[str], i: int, cells: list[str], at: int, stored: int, report_year: int | None, reach: int = REACH) -> Place | None:
+    """The year over cells[at] when the columns cannot be counted but the row prints a change that tells which of its
+    figures is the latest: those two are this year and the year before, and the others follow the heading from there.
+    `stored` is the year the figure was given; None when nothing certain can be said."""
+    cells = join_percent(cells)
+    page = "\n".join(lines[max(0, i - reach): i + 25]).translate(_DASHES)
+    found = pair_of_change(cells, bool(_FALLS.search(page)))
+    if found is None or at >= len(cells):
+        return None
+    newer, older, p = found
+    plain = [k for k, c in enumerate(cells) if not c.endswith("%") and _change_of(c) is None and not (p - k == 1 and max(newer, older) == p - 2)]
+    if at not in plain:
+        return None
+    n, o, me = plain.index(newer), plain.index(older), plain.index(at)
+    top = next((u for u in range(i - 1, max(-1, i - 1 - reach), -1) if len(set(years_in(lines[u]))) >= 2), None)
+    if top is None:
+        return None
+    seen: dict[tuple[int, int], list[int]] = {}
+    for u in range(top, max(-1, top - 4), -1):
+        years = years_in(lines[u])
+        for h in range(len(years) - 1):
+            a, b = (years[h], years[h + 1]) if n < o else (years[h + 1], years[h])
+            if a - b == 1:
+                seen.setdefault((a, (h if n < o else h + 1) - n), years)
+    if not seen:
+        years = years_in(lines[top])
+        near = {int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", " ".join(lines[max(0, top - 3): top + 2]))}
+        both = sorted(set(years))
+        if len(both) == 2 and me in (n, o):
+            return Place("exact", both[1] if me == n else both[0], top)
+        if n < len(years) and years[n] - 1 in near and years[n] - 1 not in years:       # "2023 | 2024 (base year) % 2025 2030": the year before stands on a line of its own
+            seen[(years[n], 0)] = [*years[:o], years[n] - 1, *years[o:]]
+        else:
+            return None
+    fits = [k for k in seen if k[0] == report_year] or [k for k in seen if k[1] == 0] if len(seen) > 1 else list(seen)
+    if len(fits) != 1:
+        return None
+    (latest, shift), years = fits[0], seen[fits[0]]
+    if me in (n, o):
+        return Place("exact", latest if me == n else latest - 1, top)
+    year = years[me + shift] if 0 <= me + shift < len(years) else None
+    if year is None:
+        return Place("agrees", None, top, "it stands under a column whose year is not printed there")
+    if year > latest:
+        based = stored < latest - 1 and re.search(rf"(?<!\d){stored}(?!\d)", " ".join(lines[max(0, top - 4): top + 2]))      # a base year, printed on a line of its own
+        return None if based else Place("agrees", None, top, f"it stands under {year}, a year to come: a target")
+    return Place("agrees", year, top)
+
+
 def _in_order(heading: list[int | None]) -> bool:
     """The years run one way. "FY2021 FY2022 FY2023 FY2020" was read out of order from two lines of heading."""
     years = [y for y in heading if y is not None]
