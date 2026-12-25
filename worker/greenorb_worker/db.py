@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 
 import psycopg
@@ -16,8 +17,25 @@ LEGACY_METRICS = {"ghg_scope1", "ghg_scope2_location", "ghg_scope2_market", "ghg
                   "energy_total", "energy_renewable_pct", "water_withdrawal", "water_consumption", "waste_generated"}
 
 
+_LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1", "db", "postgres"}
+
+
+def tls(url: str) -> dict:
+    """Connection settings that make libpq check the database server's certificate and name.
+
+    "sslmode=require", which hosted databases put in their address, encrypts but accepts any certificate: whoever
+    sits on the network in between could take the password and feed in figures of their own. A database on this
+    machine is left as it is; DATABASE_SSL=no-verify switches the check off for a server with a self-made certificate."""
+    info = psycopg.conninfo.conninfo_to_dict(url)
+    host, mode = str(info.get("host") or ""), info.get("sslmode")
+    if host in _LOCAL_HOSTS or host.startswith("/") or host.endswith(".local") or mode in ("disable", "verify-full") or os.environ.get("DATABASE_SSL") == "no-verify":
+        return {}
+    import certifi
+    return {"sslmode": "verify-full", "sslrootcert": info.get("sslrootcert") or certifi.where()}
+
+
 def connect(url: str) -> psycopg.Connection:
-    return psycopg.connect(url, autocommit=True, row_factory=dict_row, connect_timeout=15)
+    return psycopg.connect(url, autocommit=True, row_factory=dict_row, connect_timeout=15, **tls(url))
 
 
 def schema_ready(conn: psycopg.Connection) -> bool:

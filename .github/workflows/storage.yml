@@ -16,26 +16,33 @@ concurrency:
   group: greenorb-worker
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   storage:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: worker/requirements.txt
+          cache-dependency-path: worker/requirements.lock
       - working-directory: worker
-        run: pip install -r requirements.txt
+        run: pip install --require-hashes -r requirements.lock
       - name: Dry run
         if: ${{ !inputs.apply }}
         working-directory: worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m greenorb_worker storage
       - name: Trim and compact
         if: ${{ inputs.apply }}
         working-directory: worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m greenorb_worker storage --apply
