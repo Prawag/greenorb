@@ -732,3 +732,19 @@ def test_a_page_of_another_year():
     page = ["Financials 2024 Natural gas 491,937", "a", "b", "c", "d", "e", "f", "Share of renewable sources in total energy consumption, % 6 Energy intensity"]                          # Fortum, kept under 2018
     row = dict(id=1, metric="energy_renewable_pct", fiscal_year=2018, value=6.0, raw_value="6", raw_unit="%", quote="Share of renewable sources in total energy consumption, % | 6", method="table", period_label="FY2018 (inferred)", report_id=1, page=1)
     assert look(row, "\n".join(page), company="Fortum", doc_year=2018).year == "claimed"
+
+
+def test_the_scopes_of_a_reduction():
+    page = ["Category 2022 2023 2024 Scope 3 emissions (tCO2e) 119,377", "TOTAL GROSS EMISSIONS 151,058 122,785 119,377", "Reduction of emissions as a direct result of",
+            "Transportation and distribution (outsourced fleet - upstream) 10,410 8,561 8,360 initiatives", "Waste generated in operations 580 46 43 GRI 305-5",
+            "Scope reduction (tCO2e)Business travel 1,884 2,693 3,677", "Scope 1 122", "Employee commuting (home-work) 11,106 12,526 12,299", "Scope 3 71,227",
+            "EMISSOES BIOGENICAS TOTAIS 23,980 23,826 24,380 TOTAL REDUCTION 71,349"]                                                          # Bradesco
+    for quote, raw, metric in (("Scope 3 | 71,227", "71,227", "ghg_scope3"), ("Scope 1 | 122", "122", "ghg_scope1")):
+        k = see(page, quote, raw, 2024, metric, company="Banco Bradesco", doc=2024)
+        assert k.label == "part" and "fell" in k.why["label"], quote
+
+
+def test_a_reduction_beside_the_emissions_themselves():
+    page = ["GHG emissions (tCO2e) 2022 2023 2024", "Emission reductions (tCO2e) 1,200 1,300 1,400", "Scope 1 10,000 11,000 12,000", "Scope 2 5,000 5,100 5,200", "Total 15,000 16,100 17,200", "Total reduction 1,400"]
+    assert see(page, "Scope 1 | 10,000 11,000 12,000", "12,000", 2024, doc=2024).label == "total"
+    assert see(page, "Scope 2 | 5,000 5,100 5,200", "5,200", 2024, "ghg_scope2", doc=2024).label == "total"

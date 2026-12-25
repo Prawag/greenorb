@@ -1149,6 +1149,27 @@ _PART_OF = re.compile(r"\b\d{1,3}(?:\.\d+)?\s?%\s+of\s+(?:[\w'’-]+\s+){0,4}?(?
 _AVOIDED = re.compile(r"\b(?:emissions?|co2e?|carbon|ghg\))\s+(?:savings?|reductions?)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was|equal\w*|estimated)\b|\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
 
 
+_REDUCTION_TITLE = re.compile(r"\b(?:reductions?|savings?|avoided(?:\s+emissions)?)\b[^.;:\d]{0,25}\(\s*(?:in\s+)?(?:[kM]?t|mt|metric|tonnes?|tons?|thousands?|kilo\w*)\b[^)]*\)(?!\s*[-–—|]?\s*[\d(])", re.I)
+_REDUCTION_SUM = re.compile(r"\btotal\s+(?:(?:ghg|co2e?|carbon|emissions?|of)\s+){0,3}(?:reductions?|savings?|avoided)\b[^\d%]{0,25}(\d[\d.,]*)(?!\s*%)", re.I)
+
+
+def of_reductions(lines: list[str], i: int, raw: str) -> str | None:
+    """The row says by how much, not how much: "Scope reduction (tCO2e) | Scope 1 122 | Scope 3 71,227 | TOTAL REDUCTION 71,349"
+    (Bradesco), printed beside the table of the emissions themselves."""
+    mine = parse_number(raw, "us")
+    for d in range(i + 1, min(len(lines), i + 5)):
+        if (m := _REDUCTION_SUM.search(lines[d])) and mine and (total := parse_number(m.group(1), "us")):
+            others = [n for u in range(max(0, i - 6), d) for t in re.findall(r"\d[\d.,]*", lines[u]) if (n := parse_number(t.strip(".,"), "us"))]
+            if any(abs(mine + n - total) <= 0.001 * total for n in [0.0, *others]):
+                return " ".join(m.group(0).split())
+    for u in range(i - 1, max(-1, i - 7), -1):
+        if (m := _REDUCTION_TITLE.search(lines[u])):
+            return " ".join(m.group(0).split())
+        if len(_YEARISH.findall(lines[u])) >= 2 or (not _figures(lines[u]) and _MEASURE.search(lines[u]) and len(lines[u].split()) <= 12):
+            return None                    # another table, or a title of its own
+    return None
+
+
 def two_methods(lines: list[str], i: int, cells: list[str]) -> bool:
     """"market-based location-based | 2023 Scope 2 8 296": two columns, one for each way to count purchased power."""
     if len(_numbers(cells)) != 2 or not _ROW_YEAR.match(lines[i]):
@@ -1493,6 +1514,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                    (f"a part: its block is titled \"{hit}\"" if (hit := block_title(lines, out.line, f"{own} {label}", family)) else None) or \
                    (f"one country: the table's total is \"{hit}\"" if (hit := total_of_a_place(lines, out.line)) else None) or \
                    (f"the head office: the table is titled \"{hit}\"" if (hit := page_of_an_office(lines, out.line)) else None)
+        if not says and wants and out.line is not None and not re.search(r"\breduc", label, re.I) and (hit := of_reductions(lines, out.line, raw)):
+            says = f"by how much it fell, not how much it was: \"{hit}\""
         if not says and out.line is not None and (hit := leaves_out(lines, out.line)):
             says = f"a part: the label goes on with \"{hit}\""
         if not says and out.line is not None and page_number(lines, out.line, raw, family):
