@@ -249,14 +249,20 @@ _WATER_ROW = re.compile(r"\btotal\s+volume\s+of\s+water\s+(?:withdrawal|consumpt
 _EMISSIONS_ROW = re.compile(r"break-?\s*(?:up|down)\s+of\s+the|\btotal\s+scope\s*1\s+and\s+scope\s*2\s+emissions?\s+(?:intensity\s+)?per\s+rupee", re.I)
 
 
+_WASTE_ROW = re.compile(r"\(\s*A\s*\+\s*B\s*\+\s*C\s*\+\s*D\s*\+\s*E\s*\+\s*F\s*\+\s*G", re.I)
+
+
 def second_water_table(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
     """India's form asks for water twice in the same words: for the whole company before emissions and waste, and for the
     sites in water-stressed areas after them. The heading of the second table is often on the page before, or lost between
     two columns (DLF, Dalmia Bharat, Persistent, Exide), but it always comes after the emissions."""
     emissions: dict[int, set[int]] = {}
     for r in rows:
-        if r["metric"] in ("ghg_scope1", "ghg_scope2", "intensity_ghg_revenue") and r.get("page") and _EMISSIONS_ROW.search(r.get("quote") or ""):
+        if r.get("page") and ((r["metric"] in ("ghg_scope1", "ghg_scope2", "intensity_ghg_revenue") and _EMISSIONS_ROW.search(r.get("quote") or ""))
+                              or (r["metric"] == "waste_generated" and _WASTE_ROW.search(r.get("quote") or ""))):
             emissions.setdefault(r["report_id"], set()).add(r["page"])
+    # Only the first table adds its sources up: "(i + ii + iii + iv + v)". A chapter on water can print it again anywhere.
+    adds_up = {(r["report_id"], r["page"]) for r in rows if r["metric"] == "water_withdrawal" and r.get("page") and re.search(r"\(\s*i\s*\+\s*ii", r.get("quote") or "", re.I)}
     first: dict[tuple, list[dict]] = {}
     out: dict[int, str] = {}
     late = []
@@ -265,7 +271,7 @@ def second_water_table(rows: list[dict], found: dict[int, tuple[str, str]]) -> d
             continue
         pages = emissions.get(r["report_id"], ())
         # An assurance statement in front of the form lists the emissions too: the form's own still follow then.
-        if any(p < r["page"] <= p + 10 for p in pages) and not any(r["page"] <= p <= r["page"] + 10 for p in pages):
+        if (r["report_id"], r["page"]) not in adds_up and any(p < r["page"] <= p + 10 for p in pages) and not any(r["page"] <= p <= r["page"] + 10 for p in pages):
             late.append(r)
         else:
             first.setdefault((r["report_id"], r["metric"], r["fiscal_year"]), []).append(r)

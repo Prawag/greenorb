@@ -822,7 +822,8 @@ def test_energy_that_cannot_belong_to_the_emissions():
     r = lambda m, v, y=2024: {"id": next(n), "metric": m, "fiscal_year": y, "value": float(v)}  # noqa: E731
     # Sunflag: 24,457 TJ of fuel, added up as 951.
     rows = [r("ghg_scope1", 1594669), r("ghg_scope2", 184010), r("energy_total", 678075)]
-    assert list(energy_beside_its_emissions(rows, "Iron & Steel", "Sunflag Iron and Steel Co. Ltd.")) == [rows[2]["id"]]
+    assert list(energy_beside_its_emissions(rows, "Metals & Mining", "Sunflag Iron and Steel Company Ltd")) == [rows[2]["id"]]
+    assert energy_beside_its_emissions(rows, "Construction", "Holcim") == {} == energy_beside_its_emissions(rows, "Metals & Mining", "Anglo American Coal Mines")
     # A kiln gives off as much again from the stone.
     rows = [r("ghg_scope1", 71237900), r("ghg_scope2", 1884390), r("energy_total", 88875200)]
     assert energy_beside_its_emissions(rows, "Cement & Cement Products", "UltraTech Cement") == {}

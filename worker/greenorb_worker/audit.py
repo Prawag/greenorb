@@ -297,8 +297,11 @@ def energy_too_small(rows: list[dict]) -> dict[int, str]:
     return out
 
 
-# Kilns, wells, mines, pipes and landfills give off more than what they burn.
-_NOT_ONLY_FUEL = re.compile(r"cement|building\s+(?:materials?|products?)|construction\s+materials?|\blime\b|\boil\b|\bgas(?:es)?\b|petrol|\bcoal\b|\bmin(?:ing|es|erals?)\b|\bwaste\b|agricult|\bagri|livestock|\bdairy|alumin", re.I)
+# Kilns, wells, mines, pipes and landfills give off more than what they burn. "Metals & Mining" is the stock exchange's name
+# for steel as well, and "Construction" its name for Holcim and CRH.
+_NOT_ONLY_FUEL = re.compile(r"cement|building\s+(?:materials?|products?)|construction\s+materials?|\blime\b|\boil\b|\bgas(?:es)?\b|petrol|\bcoal\b|\bmin(?:ing|es|erals?)\b|\bwaste\b|agricult|\bagri|livestock|\bdairy|alumin"
+                            r"|\bholcim\b|\bcrh\b|heidelberg|\bcemex\b|\bvicat\b|\bbuzzi\b|lafarge|\bacc\b|saint[\s-]gobain", re.I)
+_METALS = re.compile(r"\bmetals?\s*(?:&|and)\s*mining\b", re.I)
 
 
 _BURNS_WHAT_GREW = re.compile(r"sugar|\bchini\b|paper|\bpulp|\bwood|timber|forest|biomass|bio-?(?:fuel|energy)|ethanol|distill|renewable|hydro|\bsolar|\bwind\b|\bpalm\b|\bagro", re.I)
@@ -314,7 +317,7 @@ def energy_beside_its_emissions(rows: list[dict], sector: str | None, name: str 
 
     Or larger than they leave room for, even if all of it were gas and the grid nearly clean: CCL's form gives 14,142 TJ of
     "non-renewable" energy beside 54,301 t. Only sugar mills, paper mills and others that burn what grew are like that."""
-    who = f"{sector or ''} {name or ''}"
+    who = f"{_METALS.sub(' ', sector or '')} {name or ''}"
     out: dict[int, str] = {}
     by: dict[tuple[str, int], list[float]] = {}
     for r in rows:

@@ -92,6 +92,14 @@ def test_the_second_water_table_of_the_form():
             row("water_withdrawal", 2023, 100, 200, quote="Total volume of water withdrawal"), row("water_consumption", 2023, 4478485, 45, quote="Total water consumed at all sites")]
     out = second_water_table(rows, {})
     assert set(out) == {rows[2]["id"], rows[3]["id"]} and "water-stressed" in out[rows[2]["id"]]
+    # A form whose emissions were not read: the waste comes before the second table as well.
+    rows = [row("waste_generated", 2024, 244362, 41, quote="Total (A+B+C+D+E+F+G+H) | 2,44,361.87"), row("water_consumption", 2024, 5202292, 45, quote="Total volume of water consumption17 (in KL) | 52,02,292.26"),
+            row("water_consumption", 2024, 7241284, 38, quote="Total volume of water consumption17 (in KL) | 72,41,284.07")]
+    assert set(second_water_table(rows, {})) == {rows[1]["id"]}
+    # Godrej Industries: the chapter on water prints the first table again, three pages after the emissions.
+    rows = [row("ghg_scope1", 2024, 28540, 45, quote=up), row("water_withdrawal", 2024, 833149, 48, quote="Total volume of water withdrawal (in kiloliters) (i + ii + iii + iv + v)"),
+            row("water_consumption", 2024, 700000, 48, quote="Total volume of water consumption (in kiloliters)")]
+    assert second_water_table(rows, {}) == {}
     # The assurance statement before the form lists the emissions as well.
     rows = [row("ghg_scope1", 2024, 28540, 30, quote=up), row("water_consumption", 2024, 5202292, 38, quote="Total volume of water consumption (in KL)"), row("ghg_scope1", 2024, 28540, 40, quote=up)]
     assert second_water_table(rows, {}) == {}
