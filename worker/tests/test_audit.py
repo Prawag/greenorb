@@ -580,3 +580,39 @@ def test_scope2_far_above_the_location_based_one():
     assert set(above_the_location_based(rows[2:4])) == {rows[2]["id"], rows[3]["id"]}               # one against one: neither
     rows = [r("ghg_scope2", 1_390_000, 1), r("ghg_scope2_location", 513_078, 2)]
     assert not above_the_location_based(rows)                                                      # the market-based one can be larger
+
+
+def test_energy_that_cannot_have_caused_the_emissions():
+    """Asia Cement, 2020: "Total Energy | TJ | 150" of one plant on two pages, and 13,643 TJ in another table."""
+    from greenorb_worker.audit import energy_too_small
+    r = lambda metric, value, page: fig(metric, 2020, value, report_id=1, page=page, quote="q")  # noqa: E731
+    rows = [r("ghg_scope1", 2_480_000, 10), r("energy_total", 35_555.6, 22), r("energy_total", 41_666.7, 23), r("energy_total", 3_789_817, 116)]
+    assert set(energy_too_small(rows)) == {rows[1]["id"], rows[2]["id"]}
+    assert set(energy_too_small(rows[:2])) == {rows[1]["id"]}
+    assert not energy_too_small([r("ghg_scope1", 2_000_000, 10), r("energy_total", 150_000, 22)])        # landfill gas
+
+
+def test_two_series_on_one_page():
+    """Emirates NBD prints its group and, below, its business in the Emirates; the years only one of them has were shown."""
+    from greenorb_worker.audit import two_series_on_a_page
+    r = lambda quote, year, value: fig("ghg_scope1", year, value, report_id=1, page=23, quote=quote)  # noqa: E731
+    group = [r("Scope 1 | 881 1,083 1,055", y, v) for y, v in ((2020, 881), (2021, 1_083), (2022, 1_055))]
+    emirates = [r("Scope 1 | 672 769 737", y, v) for y, v in ((2021, 672), (2022, 769), (2023, 737))]
+    rows = group + emirates
+    found = {x["id"]: ("rivals", "") for x in rows if x["fiscal_year"] in (2021, 2022)}
+    assert set(two_series_on_a_page(rows, found)) == {group[0]["id"], emirates[2]["id"]}
+    found = {x["id"]: ("rivals", "") for x in emirates[:2]}                                    # the group's row won: only the other is doubted
+    assert set(two_series_on_a_page(rows, found)) == {emirates[2]["id"]}
+    again = fig("ghg_scope1", 2023, 737, report_id=2, page=9, quote="q")                        # another report says it too
+    assert not two_series_on_a_page([*rows, again], found)
+    found = {group[1]["id"]: ("rivals", ""), emirates[0]["id"]: ("rivals", "")}                 # one year may be a slip
+    assert not two_series_on_a_page(rows, found)
+
+
+def test_water_that_cannot_be_the_companys():
+    from greenorb_worker.audit import water_out_of_scale
+    cams = [fig("water_withdrawal", 2023, 93_802_080)]
+    assert water_out_of_scale(cams, "Financial Services") and not water_out_of_scale(cams, "Metals & Mining")
+    coal = [fig("water_consumption", 2023, 5_841), fig("ghg_scope1", 2023, 24_000_000)]
+    assert set(water_out_of_scale(coal, "Energy")) == {coal[0]["id"]}
+    assert not water_out_of_scale([fig("water_consumption", 2022, 278_000), fig("ghg_scope1", 2022, 15_200_000)], "Industrials")      # a shipping line

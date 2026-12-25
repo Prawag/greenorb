@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       check_only:
-        description: "Only list what the figure checks would correct and hold. Changes nothing, reads nothing new."
+        description: "Only count what the figure checks would correct and hold. Changes nothing, reads nothing new."
         type: boolean
         default: false
 
@@ -50,7 +50,7 @@ jobs:
         run: sudo apt-get install -y tesseract-ocr >/dev/null && pip install --require-hashes -r requirements.lock
       - if: steps.cfg.outputs.skip != 'true' && inputs.check_only
         working-directory: worker
-        # A dry run of the checks on every stored figure: what would be corrected and held, and why. It reads about
+        # A dry run of the checks on every stored figure: how many would be corrected and held, and by which check. It reads about
         # 20 MB from the database, so it is started by hand and not on the schedule.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

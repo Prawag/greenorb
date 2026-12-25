@@ -537,3 +537,29 @@ def test_a_scale_that_is_cut_up_or_abbreviated():
     assert see(page, "Scope 1 | 537 517", "537", 2020, company="Acme").unit == "none"
     page = ["2020 2019", "Scope 1 537,412 517,008", "GHG emissions in t CO2e"]
     assert see(page, "Scope 1 | 537,412 517,008", "537,412", 2020, company="Acme").unit == "page"
+
+
+def test_a_total_of_the_cars_only():
+    page = ["Consumed Energy (GJ) - mobile sources", "Origin 2022 2023 2024", "TOTAL NON-RENEWABLE 24,810 23,281 23,688", "TOTAL ENERGY CONSUMED 26,096 25,117 28,983"]
+    k = see(page, "TOTAL ENERGY CONSUMED | 26,096 25,117 28,983", "25,117", 2023, "energy_total", company="Banco Bradesco")
+    assert k.label == "part"
+
+
+def test_mistakes_found_by_reading_company_by_company():
+    """Each of these was shown a thousand, ten thousand or a million times too small, or stood for a part."""
+    page = ["WASTE", "in t 2016 2017 2018 2019 2020 in kg", "Total waste 762,924 785,209 789,817 780,911 775,459"]                   # BMW: the next table is in kilograms
+    k = see(page, "Total waste | 762,924 785,209 789,817 780,911 775,459", "762,924", 2016, "waste_generated", factor=0.001, company="BMW")
+    assert k.unit == "conflict" and k.value == 762_924
+    page = ["Indicator Unit 2024 2023 2022", "Ten Thousand Tons of carbon dioxide", "Scope 1 14,639.19 13,939.26 15,256.97", "equivalent (tCO2e)",
+            "Scope 2 Tons of carbon dioxide equivalent (tCO2e) 54,813 50,774 44,986"]                                                 # China Resources Power
+    k = see(page, "Scope 1 equivalent (tCO2e) | 14,639.19 13,939.26 15,256.97", "14,639.19", 2024, company="China Resources Power")
+    assert k.unit == "conflict" and round(k.value) == 146_391_900
+    assert see(page, "Scope 2 | Tons of carbon dioxide equivalent (tCO2e) | 54,813 50,774 44,986", "54,813", 2024, "ghg_scope2", company="China Resources Power").unit == "row"
+    page = ["Metric Unit FY19 FY20 FY21 FY22", "Absolute Scope 3 mtCO2e 41.5 39.8 35.9 41.2"]                                         # DCC sells oil: million tonnes
+    assert see(page, "Absolute Scope 3 | mtCO2e | 41.5 39.8 35.9 41.2", "41.5", 2019, "ghg_scope3", company="DCC").unit == "none"
+    page = ["Tonnes CO2e 2023 2022", "Scope 3 GHG emissions (from fuel and energy) 1,203,551 1,190,220", "Scope 3 GHG emissions (from all other sources) 64,274 69,896"]
+    assert see(page, "Scope 3 GHG emissions (from all other sources) | 64,274 69,896", "64,274", 2023, "ghg_scope3", company="CN").label == "part"
+    page = ["Statistics of greenhouse gas emissions from office building in the past 3 years", "2019 2020 2021", "Direct GHG emissions", "16.32 14.58 12.42", "(ton CO2e)"]
+    assert see(page, "Direct GHG emissions | 16.32 14.58 12.42", "16.32", 2019, company="Evergreen Marine").label == "part"
+    page = ["10 Total gross Scope 1 GHG emissions t CO2e 18,106", "11 Total gross Scope 2 GHG emissions (Market and t CO2e 33654", "Location based) 35 Percentage of all sites assessed 100"]
+    assert see(page, "Total gross Scope 2 GHG emissions (Market and | t CO2e | 33654", "33654", 2024, "ghg_scope2", company="Cohance").metric is None      # both methods

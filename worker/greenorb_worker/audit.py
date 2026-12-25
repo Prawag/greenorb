@@ -91,6 +91,7 @@ SCOPE2 = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 
 # Sectors that run offices and data centres, not furnaces, and the most their own operations emit (tCO2e).
 OFFICE_SECTORS = re.compile(r"bank|financ|insur|asset\s+manag|capital\s+markets|software|it\s+services|information\s+technology", re.I)
+OFFICE_WATER = 15e6             # m3: Bank of America, with 213,000 people, uses 6 million
 OFFICE_CEILING = {"ghg_scope1": 1_000_000, "ghg_scope2": 3_000_000, "ghg_scope2_location": 3_000_000,
                   "ghg_scope2_market": 3_000_000, "ghg_scope12_total": 4_000_000}
 
@@ -266,6 +267,24 @@ def far_from_the_other_method(rows: list[dict]) -> dict[int, str]:
         said = [o["value"] for o in rows if o["metric"] in ("ghg_scope2_location", "ghg_scope2_market") and o["fiscal_year"] == r["fiscal_year"] and o["value"]]
         if said and (min(said) >= 1_000 and r["value"] < min(said) / 100 or r["value"] > 100 * max(said) and r["value"] >= 100_000 and len(said) > 1):
             out[r["id"]] = f"The company's Scope 2 by {'either' if len(said) > 1 else 'the stated'} method is {said[0]:,.0f} t for this year: a scale was lost, or this is a part."
+    return out
+
+
+def energy_too_small(rows: list[dict]) -> dict[int, str]:
+    """An energy total that cannot have caused the year's Scope 1: "Total Energy | TJ | 150" of one plant, on two pages, beside
+    2.5 million tonnes from the kilns and the 13,643 TJ that another table prints. Fuel emits 0.2 to 0.4 t per MWh; with the
+    gases of processes, landfills and mines it can be some tonnes, not dozens."""
+    out: dict[int, str] = {}
+    for year in {r["fiscal_year"] for r in rows if r["metric"] == "energy_total"}:
+        direct = [r["value"] for r in rows if r["metric"] == "ghg_scope1" and r["fiscal_year"] == year and r["value"] and r["value"] > 1_000]
+        energy = [r for r in rows if r["metric"] == "energy_total" and r["fiscal_year"] == year and r["value"] and r["value"] > 0]
+        if not direct or not energy:
+            continue
+        rate = {r["id"]: min(direct) / r["value"] for r in energy}
+        fits = any(x <= SCOPE1_PER_MWH_MAX for x in rate.values())
+        for r in energy:
+            if rate[r["id"]] > (8 if fits else 25) and not r.get("verified"):
+                out[r["id"]] = f"Too small for this year's emissions: Scope 1 alone would be {rate[r['id']]:,.0f} t per MWh" + ("; another reading for the year fits it." if fits else ".")
     return out
 
 
@@ -985,6 +1004,53 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
     return {i: why for i, why in out.items() if not next(r for r in rows if r["id"] == i).get("verified")}
 
 
+def two_series_on_a_page(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
+    """Two rows of one page for the same measure, with other numbers in two years or more: "Scope 1 881 1,083 1,055 970" for
+    the group and, under "UAE Emissions", "Scope 1 672 769 737". Where the years they share were held because nothing says
+    which is the company's, the years that only one of them prints are no better. Scope 2, and the total with it, come in
+    two methods; and a figure that another report repeats stands on its own."""
+    row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
+    pages: dict[tuple, dict[tuple, dict[int, dict]]] = {}
+    for r in rows:
+        if r.get("quote") and r.get("page") and r["value"] and METRICS[r["metric"]].kind == "absolute" and r["metric"] not in ("ghg_scope2", "ghg_scope12_total") \
+                and (r["id"] not in found or found[r["id"]][0] == "rivals"):
+            pages.setdefault((r["report_id"], r["page"], r["metric"]), {}).setdefault(row_of(r), {})[r["fiscal_year"]] = r
+    out: dict[int, str] = {}
+    for by_row in pages.values():
+        keys = list(by_row)
+        for i, a in enumerate(keys):
+            for b in keys[i + 1:]:
+                both = [y for y in by_row[a] if y in by_row[b] and not _near(by_row[a][y]["value"], by_row[b][y]["value"], 0.02)]
+                if len(both) < 2:
+                    continue
+                for mine, other in ((a, b), (b, a)):
+                    if sum(1 for y in both if by_row[mine][y]["id"] in found) < 2:
+                        continue               # it won the comparison
+                    for y, r in by_row[mine].items():
+                        if r["id"] in found or r.get("verified") or any(o["metric"] == r["metric"] and o["fiscal_year"] == y and o.get("report_id") != r.get("report_id")
+                                                                       and o["id"] not in found and _near(o["value"], r["value"]) for o in rows):
+                            continue
+                        out[r["id"]] = f"Another row of the page gives other numbers for {both[0]} and {both[1]}, and nothing says which of the two is the whole company's."
+    return out
+
+
+def water_out_of_scale(rows: list[dict], sector: str | None) -> dict[int, str]:
+    """Water that cannot be the company's: 93.8 million m3 for the offices of a registrar (it read litres as kilolitres), or
+    5,841 m3 for a miner that emits 30 million tonnes (it printed lakhs of kilolitres and did not say so)."""
+    out: dict[int, str] = {}
+    office = bool(sector and OFFICE_SECTORS.search(sector))
+    for r in rows:
+        if r["metric"] not in ("water_withdrawal", "water_consumption") or not r["value"] or r.get("verified"):
+            continue
+        if office and r["value"] > OFFICE_WATER:
+            out[r["id"]] = f"{r['value']:,.0f} m3 is more than any company in {sector} uses: the unit is in doubt."
+            continue
+        emitted = max((o["value"] for o in rows if o["metric"] in ("ghg_scope12_total", "ghg_scope1") and abs(o["fiscal_year"] - r["fiscal_year"]) <= 1), default=0)
+        if emitted >= 1_000_000 and r["value"] < 0.005 * emitted:
+            out[r["id"]] = f"{r['value']:,.0f} m3 for a company that emits {emitted:,.0f} t: its scale was lost."
+    return out
+
+
 def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | None:
     """A correction that makes a bank or software firm emit more than a third of its sector's ceiling is not made: the
     unit printed in the report is likelier wrong (Bank of Beijing: "177.6", counted in "10,000 tons", is 1.8 Mt)."""
@@ -1155,6 +1221,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         if looks:
             for pid, hit in unproven_holds(live(), looks).items():
                 hold(pid, *hit)
+            for pid, why in energy_too_small(live()).items():       # before the readings of a year are compared with each other
+                hold(pid, "energy", why)
             for pid, why in rival_holds(live(), confirmations(live(), looks), looks, apart).items():
                 hold(pid, "rivals", why)
             for pid, why in beside_a_loser(rows, found, apart).items():
@@ -1170,6 +1238,10 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                 hold(pid, rule, why)
         for pid, why in restated_since(rows, found).items():
             hold(pid, "total_vs_parts", why)
+        for pid, why in two_series_on_a_page(rows, found).items():
+            hold(pid, "rivals", why)
+        for pid, why in water_out_of_scale(live(), sector).items():
+            hold(pid, "scale", why)
         for metric in OFFICE_CEILING:
             for pid, why in sector_holds(points(metric), metric, sector).items():
                 hold(pid, "sector", why)
