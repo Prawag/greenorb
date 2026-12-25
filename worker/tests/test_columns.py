@@ -200,6 +200,12 @@ def test_a_heading_out_of_order_is_not_counted():
     assert place(lines, 1, "4,539 1,480 1,945".split(), 1, 2024).year == 2024
 
 
+def test_milestones_behind_the_years():
+    from greenorb_worker.columns import _out_of_order
+    assert not _out_of_order([2024, 2023, None, 2025, 2030, 2050]) and not _out_of_order([2023, 2022, 2019, 2030]) and not _out_of_order([2024, 2023, None, 2022, 2025, 2030])
+    assert _out_of_order([2023, 2022, 2024]) and _out_of_order([2023, 2022, 2021, 2020, 2024]) and not _out_of_order([2019, 2024, 2023])
+
+
 def test_two_years_and_their_change():
     assert _by_change("2019 2023 Change", "Scope 1 | 200 150 -25%", "150", 2019, 2023).year == 2023
 

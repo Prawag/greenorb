@@ -350,8 +350,8 @@ def latest_by_changes(lines: list[str], i: int, cells: list[str]) -> int | None:
     cells = join_percent(cells)
     values = [(k, v) for k, c in enumerate(cells) if not c.endswith("%") and _change_of(c) is None and (v := _value(c)) and v > 0]
     changes = [c for cell in cells if cell.endswith(("%", "%)")) and (c := _change_of(cell))]
-    if len(values) < 2 or not changes:
-        return None
+    if len(values) < 2 or not changes or any(_EMPTY.match(c) or _value(c) == 0 for c in cells):
+        return None                       # "2,817.3 2,696.3 2,505.9 0,0 8%": the first of two changes is not printed
     signs = bool(_FALLS.search("\n".join(lines[max(0, i - REACH): i + 25]).translate(_DASHES)))
     newer: set[int] = set()
     older: set[int] = set()
@@ -383,10 +383,17 @@ def _in_order(heading: list[int | None]) -> bool:
     return years == sorted(years) or years == sorted(years, reverse=True)
 
 
+_TO_COME = 2028          # no report has figures of these years yet
+
+
 def _out_of_order(heading: list[int | None]) -> bool:
     """"FY 2022-23 | FY 2021-22 | FY 2023-24": the text of the heading was not taken in the order of its columns. A base
     year in front ("2019 | 2024 2023"), or a year given twice, is in order."""
     years = [y for y in heading if y is not None]
+    if any(y >= _TO_COME for y in years):
+        # "2024 | 2023 | base year | 2025 2030 2050": what stands behind the years is a row of milestones.
+        run = next((k for k in range(len(years), 1, -1) if _in_order(years[:k]) and max(years[:k]) < _TO_COME), 1)
+        years = [y for k, y in enumerate(years) if y < _TO_COME and not (k >= run and y > max(years[:run]))]
     if len(set(years)) != len(years) or len(years) < 3 or _in_order(years):
         return False
     return not (_in_order(years[1:]) and years[0] < min(years[1:]))

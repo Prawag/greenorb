@@ -672,3 +672,18 @@ def test_the_scope_is_named_behind_the_number():
     assert scope_after(["Scope 1 98 tCO2e Scope 2 35 tCO2e"], 0, "98") is None
     assert scope_after(["we emitted 98 tonnes. Our Scope 2 emissions were 35 tonnes"], 0, "98") is None
     assert scope_after(["1,200 tonnes of CO2e from Scope 1 and 2"], 0, "1,200") is None
+
+
+def test_a_label_of_two_lines_above_its_figures():
+    """BASF: the method stands in the label above, not in the label of the next row."""
+    page = ["2024 2023", "Scope 2", "Location-based Scope 2", "emissions (production", "companies) 3.520 3.317", "Market-based Scope 2 emissions", "(production companies) 2.352 2.340", "Gross location-based Scope 2",
+            "emissions 3.564 3.317", "Gross market-based Scope 2", "emissions 2.396 2.340"]
+    assert method_below(page, 8) is None and method_below(page, 10) is None
+    page = ["2018 2019", "(metric tons)", "Absolute indirect GHG Emissions 808,169 808,272", "(Scope 2 – Market Based)", "Absolute indirect GHG Emissions 815,627 806,232", "(Scope 2 – Location Based)"]
+    assert method_below(page, 2) == "market" and method_below(page, 4) == "location"
+
+
+def test_changes_against_a_milestone_say_nothing_about_the_year():
+    page = ["Retrospective Milestones and target years", "2015 2024 2025 2030 2035", "Scope 1 + Scope 2 market-based GHG emissions ktCO2eq 1,080 524 509 -3%"]             # Airbus
+    k = see(page, "Scope 1 + Scope 2 market-based GHG emissions | ktCO2eq | 524", "524", 2024, "ghg_scope12_total", factor=1000, doc=2024, company="Airbus")
+    assert k.year != "conflict"

@@ -508,7 +508,9 @@ def method_below(lines: list[str], i: int) -> str | None:
     top = i
     while named(top - 1) and top >= 2 and _figures(lines[top - 2]):
         top -= 2                          # figures, method, figures, method: which of the two comes first?
-    return None if named(top - 1) else named(i + 1)
+    if named(top - 1) or top >= 2 and not _figures(lines[top - 1]) and named(top - 2):
+        return None                       # a label of two lines at the top: "Location-based Scope 2 | emissions (production | companies) 3.520"
+    return named(i + 1)
 
 
 def method_word(label: str) -> str | None:
@@ -578,7 +580,7 @@ def told_after(lines: list[str], i: int, raw: str, label: str, metric: str) -> s
         return "the starting point of a change (\"from ... to ...\")"
     if metric == "ghg_scope3" and (m := _CATEGORY.match(rest)):
         return f"one category of Scope 3 ({m.group(1).lower()})"
-    if metric == "ghg_scope3" and (m := next((m for x in lines[i + 1: i + 4] if (m := re.fullmatch(r"\W*category\s+(\d{1,2})\W*", x, re.I))), None)):
+    if metric == "ghg_scope3" and (m := next((m for x in lines[i + 1: i + 4] if (m := re.fullmatch(r"\s*\(\s*category\s+(\d{1,2})\s*\)\W*", x, re.I))), None)):
         return f"one category of Scope 3 (category {m.group(1)})"          # "Scope 3 Emissions 132 | arising from the end use of sold products | (Category 11)"
     return None
 
@@ -1711,6 +1713,9 @@ def under_relative_years(lines: list[str], i: int, reach: int = REACH) -> bool:
     return False
 
 
+_AIMED = re.compile(r"\btargets?\b|\bmilestones?\b|\bgoals?\b|\b20(?:2[89]|[345]\d)\b", re.I)
+
+
 def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: str, table: bool, parts: list[str], line_row, doc_year: int | None) -> None:
     """The year: the heading over this column, counted."""
     label_of_year = str(row.get("period_label") or "")
@@ -1728,8 +1733,10 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         spot = by_change(lines, out.line, cells, spots[0], year, doc_year) or spot
     printed_row, places = _row_cells(lines, out.line, raw, False, parts, line_row) if line_row else (cells, spots)          # the reader may have kept one cell of it
     if spot and spot.kind in ("exact", "agrees") and spot.year == year and spot.line is not None and len(places) == 1 and (latest := latest_by_changes(lines, out.line, printed_row)) is not None:
-        heads = {y for u in range(max(0, spot.line - 2), min(out.line, spot.line + 3)) if u == spot.line or len(lines[u].split()) <= 12 for y in years_in(lines[u]) if doc_year is None or y <= doc_year}
-        if heads and (year == max(heads)) != (places[0] == latest):
+        block = range(max(0, spot.line - 2), min(out.line, spot.line + 3))
+        heads = {y for u in block if u == spot.line or len(lines[u].split()) <= 12 for y in years_in(lines[u]) if doc_year is None or y <= doc_year}
+        aims = any(_AIMED.search(lines[u]) or any(y >= 2028 for y in years_in(lines[u])) for u in block)           # its changes may be those of a milestone
+        if heads and not aims and (year == max(heads)) != (places[0] == latest):
             # "2021 | 2022 | 2022 after recalculation | 2023": 16,169 12,824 20,463 18,545 44.61% -9.38% (Eurobank).
             out.year, out.seen = CONFLICT, "change"
             out.why["year"] = f"the changes printed in its row say that {printed_row[latest]} is the latest year's figure"
