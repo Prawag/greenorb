@@ -213,29 +213,6 @@ def left_over(label: str, metric: str, company: str | None = None, aliases: list
     return out
 
 
-_NAME_STARTS = re.compile(r"^\W*(?:total|gross|absolute|overall|combined|aggregated?|scopes?\d?|direct|indirect|ghg|greenhouse|carbon|co2e?|energy|water|waste)\b", re.I)
-_HANGS_ON = re.compile(r"\b(?:of|in|for|from|by|per|to|and|or|than|with|without|excluding|except|only|non|reduc\w*|cut|lower\w*|decreas\w*|increas\w*|avoid\w*|financed|suppliers?|customers?|share|intensity|targets?|"
-                       r"divisions?|segments?|business(?:es)?|subsidiar\w*|regions?|plants?|sites?|offices?|stores?|factory|factories|mines?|refiner\w+|fleet|buildings?|operations?)\W*$", re.I)
-
-
-def name_after_text(label: str, metric: str, company: str | None = None, aliases: list[str] | None = None) -> str | None:
-    """The complete name at the end of a label that picked up running text from the column beside it: "programmes to help
-    teams apply modern methods of construction | Total Scope 1 emissions". None when what stands before the name can
-    belong to it: one to three words ("Cement manufacturing Scope 1"), or text that leads into it ("a reduction in")."""
-    from .metrics import ONE_PLACE, match_metric
-    words = label.split()
-    for k in range(4, len(words)):
-        if not _NAME_STARTS.match(words[k]):
-            continue
-        tail, head = " ".join(words[k:]), " ".join(words[:k])
-        if match_metric(tail) != metric or left_over(tail, metric, company, aliases) or contradiction(tail, metric):
-            continue
-        if len(left_over(head, metric, company, aliases)) < 4 or _HANGS_ON.search(head) or ONE_PLACE.search(" ".join(words[max(0, k - 4):k])):
-            return None
-        return tail
-    return None
-
-
 def _one_class_of_waste(label: str) -> bool:
     """"Total non-hazardous waste" without the hazardous, or the other way round."""
     rest = re.sub(r"\bnon[\s-]*hazardous\b", " ", label, flags=re.I)
