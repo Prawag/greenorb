@@ -412,6 +412,11 @@ def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, e
         both = [(x, y) for x, y, p, q in zip(a, b, values[0::2], values[1::2]) if p is not None or q is not None]      # "- -": neither had any that year
         if both and all(min(x, y) >= 10 and 0.2 <= x / y <= 5 for x, y in both):
             return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)", pair=values[at + 1 if at % 2 == 0 else at - 1])
+    if alone and len(cells) == 3 * len(years) and len(distinct) == len(years) and None not in values:
+        threes = [values[k: k + 3] for k in range(0, len(values), 3)]
+        for whole in (2, 0):                             # "Company A | Company B | Together" under each year, or the sum in front
+            if all(t[whole] > 0 and abs(sum(t) - 2 * t[whole]) <= 0.005 * t[whole] for t in threes):
+                return Place("names" if at % 3 == whole else "parts", None, u, "three columns stand under each year, two parts and their sum", pair=None if at % 3 == whole else threes[at // 3][whole])
     count = min(len(figures), elsewhere) if elsewhere else len(figures)
     if len(years) > len(distinct) and count > len(distinct) and years.count(year) != 1:
         return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")

@@ -695,8 +695,9 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                     spot = replace(spot, kind="names")            # the same number for the parent and for the group: either way it is the company's
                 elif spot.pair < mine and spot.line is not None and any(_ALL_OF_IT.search(x) for x in lines[max(0, spot.line - 2): min(out.line, spot.line + 3)] if not _figures(x)):
                     spot = replace(spot, kind="names")            # "All operations | UK only", and this is the larger
-                elif spot.pair > 1.005 * mine and metric not in ("ghg_scope2", "ghg_scope2_location", "ghg_scope2_market", "ghg_scope12_total"):
-                    out.label, out.why["label"] = "part", f"beside it, under the same year, the page prints {spot.pair:,.6g}: this is the smaller of two columns, the parent company's or a part's"
+                elif spot.pair > 1.005 * mine and (spot.why.startswith("three") or metric not in ("ghg_scope2", "ghg_scope2_location", "ghg_scope2_market", "ghg_scope12_total")):
+                    out.label, out.why["label"] = "part", (f"beside it, under the same year, the page prints {spot.pair:,.10g}: this is " +
+                                                           ("one of the two parts that make it" if spot.why.startswith("three") else "the smaller of two columns, the parent company's or a part's"))
             why = (f"{n + 1} rows of the page carry this label with different numbers" if n else spot.why if spot and spot.kind == "parts" else
                    f"the table is headed \"{part}\"" if part else None)
             if why:

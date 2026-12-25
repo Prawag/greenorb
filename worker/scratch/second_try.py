@@ -11,22 +11,14 @@ from greenorb_worker.audit import settle
 from greenorb_worker.config import Settings
 from greenorb_worker.directory import aliases_of
 from greenorb_worker.evidence import look
-from greenorb_worker.llm import LLMClient, LLMUnavailable
-from greenorb_worker.second import MEASURES, second_reading
+from greenorb_worker.llm import LLMUnavailable
+from greenorb_worker.second import MEASURES, read_until_agreed, readers, verdict
 
 n_held, n_kept = (int(x) for x in (sys.argv[1] if len(sys.argv) > 1 else "30,15").split(","))
 s = Settings.from_env()
 conn = db.connect(s.database_url)
-client = LLMClient(s)
-first = sys.argv[3] if len(sys.argv) > 3 else ""
-if first == "gemini":
-    client.providers.sort(key=lambda p: p.name != "gemini")
-    g = client.providers[0]
-    if len(sys.argv) > 4:
-        g.fallbacks = [m for m in [g.model, *g.fallbacks] if m != sys.argv[4]]
-        g.model = sys.argv[4]
-    client.http.timeout = 45
-print("order", [(p.name, p.model) for p in client.providers])
+clients = readers(s)
+print("order", [(c.providers[0].name, c.providers[0].model) for c in clients])
 random.seed(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
 ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
 random.shuffle(ids)
@@ -60,14 +52,21 @@ count = collections.Counter()
 for (rid, page), items in picked:
     t0 = time.time()
     try:
-        said = second_reading(client, items[0][0]["name"], texts_ := db.page_texts(conn, {(rid, page)})[(rid, page)], [r for r, _, _ in items])
+        said = read_until_agreed(clients, items[0][0]["name"], texts_ := db.page_texts(conn, {(rid, page)})[(rid, page)], [r for r, _, _ in items])
     except LLMUnavailable as exc:
         print("UNAVAILABLE", str(exc)[:300])
         break
     for r, state, why in items:
-        a = said.get(r["id"], {"says": "none"})
+        rec = said.get(r["id"])
+        a = verdict({**r, "second_read": rec}) or {"says": "none"}
         count[(state, a["says"])] += 1
+        if rec and rec.get("against"):
+            count[(state, "yes, against the light model")] += 1
+            a = {**a, "says": "yes!"}
+        if rec and rec.get("seconded"):
+            count[(state, "objection, seconded")] += 1
+        if a["says"] in ("yes", "none", "absent"):
+            continue
         print(f"S {state} #{r['id']} {r['name'][:22]}|{r['metric'].replace('ghg_', '')}|{r['fiscal_year']}|{r['raw_value']}={float(r['value']):.6g}|r{rid}:{page}|{a['says']}|{a.get('unit') or a.get('part') or a.get('year') or a.get('value') or a.get('measure') or ''}|{why}")
-    print(f"T {time.time() - t0:.1f}s {len(texts_)} chars {next(iter(said.values()), {}).get('by')}")
 print("COUNT", dict(count))
 conn.close()

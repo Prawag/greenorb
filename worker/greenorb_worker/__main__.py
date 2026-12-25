@@ -308,15 +308,15 @@ def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
     the companies' figures go through the checks again."""
     from collections import Counter
 
-    from .llm import LLMClient, LLMUnavailable
-    from .second import VERSION, second_reading, verdict
+    from .llm import LLMUnavailable
+    from .second import VERSION, read_until_agreed, readers, verdict
 
     conn = _connect(settings)
-    llm = LLMClient(settings)
+    models = readers(settings)
     if not db.has_column(conn, "metrics", "second_read"):
         print("The API has not applied migration 022 yet; nothing to read again.")
         return 0
-    if not llm.configured:
+    if not models:
         print("No language model is configured; nothing to read again.")
         return 0
     said: Counter[str] = Counter()
@@ -330,7 +330,7 @@ def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
             records = {f["id"]: {"v": VERSION, "by": "no text stored", "listed": 0, "figures": []} for f in p["figures"]}
         else:
             try:
-                records = second_reading(llm, p["name"], text, p["figures"])
+                records = read_until_agreed(models, p["name"], text, p["figures"])
             except LLMUnavailable as exc:
                 log.info("Second readings stop here: %s", str(exc)[:160])
                 break

@@ -437,3 +437,30 @@ def test_a_row_for_every_company_of_the_group():
     page = ("Category Unit 2021 2022 2023 2024\nHolding Indirect emissions (Scope 2) 436 156 343 352\nBusan Bank Indirect emissions (Scope 2) 14,717 18,720 17,751 17,671\n"
             "Kyongnam Bank Indirect emissions (Scope 2) 8,367 5,748 5,568 5,571\nIndirect emissions (Scope 2) 22 26 38 35")
     assert not _see(page, "ghg_scope2", "38", 2023, "Indirect emissions (Scope 2) | 22 26 38 35").whole
+
+
+def test_an_objection_needs_two_readers(monkeypatch):
+    from greenorb_worker import second
+    rows = [{"id": 1, "metric": "ghg_scope1", "fiscal_year": 2023, "raw_value": "12,345", "value": 12345.0}, {"id": 2, "metric": "ghg_scope3", "fiscal_year": 2023, "raw_value": "999", "value": 999.0}]
+    f = lambda **k: {"measure": "ghg_scope1", "year": 2023, "value": "12,345", "covers": "company", **k}  # noqa: E731
+    asked = []
+
+    class Reader:
+        def __init__(self, name, figures):
+            self.name, self.figures, self.providers = name, figures, []
+
+        def chat_json(self, system, user, max_tokens=0):
+            asked.append(self.name)
+            if self.figures is None:
+                raise second.LLMUnavailable("spent")
+            return {"figures": self.figures}, self.name
+    third = f(measure="ghg_scope3", value="999")
+    says = lambda got: [second.verdict({**r, "second_read": got[r["id"]]})["says"] for r in rows]  # noqa: E731
+    got = second.read_until_agreed([Reader("light", [f(), third]), Reader("strong", [])], "X", "page", rows)
+    assert says(got) == ["yes", "yes"] and asked == ["light"]                        # no objection: nobody else is asked
+    got = second.read_until_agreed([Reader("light", [f(year=2022), third]), Reader("strong", [f(), third])], "X", "page", rows)
+    assert says(got) == ["yes", "yes"] and got[1]["against"].startswith("light")
+    got = second.read_until_agreed([Reader("light", [f(covers="part", part="UK"), third]), Reader("strong", [f(covers="part", part="UK"), third])], "X", "page", rows)
+    assert says(got) == ["part", "yes"] and got[1]["seconded"].startswith("strong")
+    got = second.read_until_agreed([Reader("light", None), Reader("strong", [f(), third])], "X", "page", rows)
+    assert says(got) == ["yes", "yes"]
