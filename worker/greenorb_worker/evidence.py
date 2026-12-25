@@ -191,7 +191,9 @@ _SAME_IN_ANOTHER_UNIT = (3.6, 277.7778, 0.2777778, 1000.0, 1e6, 0.293071, 3.4121
 
 
 def _said(label: str) -> list[str]:
-    """The words of a label without the units that stand before the first figure."""
+    """The words of a label without the units that stand before the first figure, and without the mark of a note:
+    "Direct Scope 1 GHG emissions(c)"."""
+    label = re.sub(r"\(\s*[a-z]\s*\)", " ", label)
     return [w for w in words_of(label) if w not in _UNIT_WORDS] or words_of(label)
 
 
@@ -494,6 +496,19 @@ def method_below(lines: list[str], i: int) -> str | None:
     return None if named(top - 1) else named(i + 1)
 
 
+def method_in_the_rest(lines: list[str], i: int, label: str) -> str | None:
+    """The method where a label's bracket goes on behind the figures or on the next line: "Scope 2 emissions (metric tons of CO2
+    equivalent, 197,717 179,818 | location based) Ultrasound (EU) landfill weight (kg) 938"."""
+    if label.count("(") <= label.count(")") or _METHOD.search(label):
+        return None
+    for text in (lines[i], *lines[i + 1: i + 3]):
+        head, closed, _ = text.partition(")") if text is not lines[i] else ("", "", "")
+        found = {m.group(1).lower() for m in _METHOD.finditer(head if closed else text)}
+        if found:
+            return found.pop() if len(found) == 1 else None
+    return None
+
+
 def method_above(lines: list[str], i: int) -> str | None:
     """"location" or "market" when the title of the row's block says so: "GHG EMISSIONS (tCO2e) (MARKET-BASED) | Group Scope 2:
     electricity indirect emissions 3,912 101 114". Only rows stand between the two."""
@@ -625,6 +640,9 @@ def _with_scale(text: str, u: UnitMatch) -> UnitMatch:
     return UnitMatch(u.factor * scale, u.canonical, f"{name} {u.label}" if name else u.label) if name else u
 
 
+_BEFORE_YEARS = re.compile(r"((?:[^\s\d]\S*\s+){1,6})(?:(?:FY\s?)?(?:19|20)\d\d[a-z*]?[\s,|]+){2,}", re.I)
+
+
 def stated_unit(line: str, family: str) -> UnitMatch | None:
     """The unit a heading or caption states: in brackets, after "Unit:", or a short line of its own. A unit inside a
     sentence ("we cut 1.2 million tonnes") says nothing about a table."""
@@ -632,6 +650,8 @@ def stated_unit(line: str, family: str) -> UnitMatch | None:
     spots += [m.group(1) for m in re.finditer(r"\bunits?\s*(?:of\s+measure\w*)?\s*[:：\-–]\s*([^|]{1,40})", line, re.I)]
     if len(line.split()) <= 12:
         spots.append(line)
+    elif (m := _BEFORE_YEARS.search(line)):
+        spots.append(m.group(1))           # two columns on one line: "... facilities, t CO2 equivalents in thou. 2020 2019 2018 2017 ..."
     for s in spots:
         if _RATIO.search(re.sub(r"\bt\s?/\s?a\b", "t", s)):
             continue
@@ -641,13 +661,30 @@ def stated_unit(line: str, family: str) -> UnitMatch | None:
     return None
 
 
-_OTHER_AIR = re.compile(r"\bair\s+(?:emissions?|pollut\w+)|\b[ns]ox\b|\bvocs?\b|\bsul(?:ph|f)ur\b|\bnitrogen\s+oxides?|\bparticulate|\bdust\b|\bozone", re.I)
+_OTHER_AIR = re.compile(r"\b(?:significant|other|non[\s-]?ghg)\s+air\s+emissions?|\bair\s+pollut\w+|\b[ns]ox\b|\bvocs?\b|\bsul(?:ph|f)ur\b|\bnitrogen\s+oxides?|\bparticulate|\bdust\b|\bozone", re.I)
 
 
 def _of_other_air(lines: list[str], j: int) -> bool:
     """"305-7 Significant air emissions | (tons)": nitrogen oxides, sulphur and dust, not greenhouse gases."""
     here = f"{lines[j - 1] if j and not _figures(lines[j - 1]) else ''} {lines[j]}"
     return bool(_OTHER_AIR.search(here)) and not re.search(r"\bt?co\s?2|\bghg|\bgreenhouse|\bcarbon|\bscope", here, re.I)
+
+
+# "(THOUSAND | Scope 2 13 * 59.5 62.4 61.6 | METRIC TONS CO2 EQUIVALENT)": a table's side heading, cut up by its rows.
+_OPEN_SCALE = re.compile(r"\(\s*(?:in\s+)?(millions?|mn|thousands?|thou|'?000s?)\b(?![^()]*\))", re.I)
+_CUT_SCALE = re.compile(r"\(\s*(?:in\s+)?(millions?|mn|thousands?|thou|'?000s?)\b\.?(\s+metric)?\s*$", re.I)
+
+
+def _named_scale(word: str) -> tuple[float, str]:
+    return (1e6, "million tonnes") if word.lower().startswith("m") else (1e3, "thousand tonnes")
+
+
+def _with_open_scale(lines: list[str], u: int, unit: UnitMatch, family: str) -> UnitMatch:
+    """Plain tonnes on line u, with the scale in a bracket that opened up to three lines before."""
+    if family not in ("ghg", "waste") or unit.factor != 1.0:
+        return unit
+    m = next((m for v in range(u, max(-1, u - 4), -1) if (m := _OPEN_SCALE.search(lines[v]))), None)
+    return unit if m is None else UnitMatch(_named_scale(m.group(1))[0], unit.canonical, _named_scale(m.group(1))[1])
 
 
 def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[str, UnitMatch, int] | None:
@@ -657,6 +694,7 @@ def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[
         unit = stated_unit(lines[u], family)
         if unit is None or (family == "ghg" and _of_other_air(lines, u)):
             continue
+        unit = _with_open_scale(lines, u, unit, family)
         if _figures(lines[u]) < 2:
             if sibling is not None and sibling[1].factor != unit.factor:
                 return sibling            # a row of the same table, nearer, prints another unit: the caption is not this table's
@@ -701,6 +739,7 @@ def unit_of_page(lines: list[str], family: str) -> UnitMatch | None:
             continue
         if family == "ghg" and _of_other_air(lines, j):
             continue
+        u = _with_open_scale(lines, j, u, family)
         found[u.factor] = u
     return next(iter(found.values())) if len(found) == 1 else None
 
@@ -1370,7 +1409,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = f"one of the parts: the page prints it as {hit}"
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
-        if not says and wants and _FROM_SOURCE.match(line_row[0] if line_row else label):
+        if not says and wants and _FROM_SOURCE.match(label):
             says = "one source: its label begins with \"from\""
         if says or is_part(label, metric):
             out.label = "part"
@@ -1452,7 +1491,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
         if below:
             out.metric = f"ghg_scope2_{below}" if metric != f"ghg_scope2_{below}" else None
-        elif metric == "ghg_scope2" and out.line is not None and (above := method_above(lines, out.line)):
+        elif metric == "ghg_scope2" and out.line is not None and (above := method_in_the_rest(lines, out.line, label) or method_above(lines, out.line)):
             out.metric = f"ghg_scope2_{above}"
         elif metric in ("ghg_scope2_location", "ghg_scope2_market") and out.line is not None:
             near = " ".join([said, *lines[max(0, out.line - 5): out.line + 2], *(lines[max(0, head.line - 1): head.line + 2] if head and head.line is not None else [])]).lower()
@@ -1471,12 +1510,18 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             break
     if family in ("ghg", "waste") and out.line is not None and (own is None or own.factor == 1.0) and (split := scale_over_two_lines(lines, out.line)):
         own = UnitMatch(split[0], METRICS[metric].unit, split[1])
+    if own is None and family in ("ghg", "waste") and (cut := _CUT_SCALE.search(label)) and (cut.group(2) or out.line is not None and any(re.match(r"\W*(?:t\b|tons?\b|tonnes?\b|tco)", x, re.I) for x in lines[out.line + 1: out.line + 4])):
+        own = UnitMatch(_named_scale(cut.group(1))[0], METRICS[metric].unit, _named_scale(cut.group(1))[1])       # "emissions (million metric | tons of CO2e)"
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
     if own is None and out.line is not None:
         if (above := unit_above(lines, out.line, family)):
             where, unit, at = above
         elif (u := unit_of_page(lines, family)):
             where, unit = PAGE, u
+    if where == PAGE and family == "ghg" and unit.factor == 1.0 and numbers and max(numbers) < 10_000:
+        # Tonnes are named somewhere else on the page. A total this short is as likely in thousands (Fresenius: "Scope 1 537").
+        where, unit = NONE, None
+        out.why["unit"] = "the page names tonnes only elsewhere, and a number this short may be in thousands"
     if unit is not None and numbers:
         fits = lambda f: any(abs(value - n * f) <= 0.011 * n * f for n in numbers)  # noqa: E731
         # "Mt" is megatonnes in some reports and metric tonnes in others; either reading of it is accepted here.
