@@ -262,6 +262,7 @@ def test_intensities_that_are_something_else():
     from greenorb_worker.audit import label_hold, series_holds, Point
     row = lambda label, metric="intensity_water_revenue": dict(metric=metric, method="table", quote=f"{label} | KL | 19,643 20,880", raw_value="19,643", raw_unit="KL")  # noqa: E731
     assert "Two rows" in label_hold(row("Total volume of water consumption (in kilolitres) 1 Water intensity per rupee of turnover"))
+    assert label_hold(row("Total energy consumption Intensity - GJ/Revenue", "intensity_energy_revenue")) is None
     assert "Another intensity" in label_hold(row("Energy intensity per rupee of turnover adjus", "intensity_energy_revenue"))
     assert label_hold(row("Water intensity per rupee of turnover (Total water consumption / Revenue from operations)")) is None
     assert set(series_holds([Point(1, 2023, 4000.0), Point(2, 2025, 3.437)], "both", 8.0, 0.0)) == {1, 2}
@@ -292,6 +293,8 @@ def test_what_the_new_rules_must_leave_alone():
     assert see(page, row, "28,13,723.00", 2024).year == "heading" and see(page, row, "24,14,265.98", 2025).year == "heading"
     page = ["In FY20, the total emissions combining Scope 1 and In its median attempt for", "Scope 2 stood at 2,72,853 tCO2e, reduced by 2% compared emission"]
     assert see(page, "…total emissions combining Scope 1 and Scope 2 stood at 2,72,853 tCO2e", "2,72,853", 2020, "ghg_scope12_total", method="llm", doc=2020).label != "part"
+    page = ["Corbin Russwin manufacturing facility in Berlin, Connecticut", "Scope 3 category 2019 2020 2021 2022 2023", "Total Scope 3 17,217,451 15,013,135 18,296,622 19,508,458 16,629,181 100%"]
+    assert see(page, "Total Scope 3 | 17,217,451 15,013,135 18,296,622 19,508,458 16,629,181 100%", "16,629,181", 2023, "ghg_scope3", company="Assa Abloy").whole
     page = ["Total Scope 2 emissions 2020 2019", "1) Location-based and market-based", "Total emissions (Scope 2) 4,330 5,014 -14%"]
     assert see(page, "Total emissions (Scope 2) | 4,330 5,014 -14%", "4,330", 2020, "ghg_scope2").whole
 

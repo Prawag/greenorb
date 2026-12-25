@@ -617,6 +617,12 @@ _ONE_WASTE = re.compile(r"\bnon[\s-]?hazardous\b|\bhazardous\b", re.I)
 _VERB = re.compile(r"\b(?:is|are|was|were|has|have|had|been|being|which|we|installed|implemented|covered|covers)\b", re.I)
 
 
+def _some_part(line: str) -> re.Match | None:
+    """_SOME in a title. "Corbin Russwin manufacturing facility in Berlin, Connecticut" is a picture's caption."""
+    m = _SOME.search(line)
+    return None if m and m.group(0).lower().startswith("manufacturing") and not _MEASURE.search(line) and not re.search(r"\bonly\b", line, re.I) else m
+
+
 def _is_prose(line: str) -> bool:
     """A sentence, or a piece of one, that stands above the table by chance: "Also in our manufacturing plant we have"."""
     words = line.split()
@@ -632,7 +638,7 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
         if _figures(line) or len(line.split()) > 16 or not _MEASURE.search(line) or _is_prose(line):
             continue
         for title in (line, lines[u - 1] if u and not _figures(lines[u - 1]) and len(lines[u - 1].split()) <= 16 else ""):
-            if (m := _SOME.search(title)) and not _SOME.search(own) and not _is_prose(title):
+            if (m := _some_part(title)) and not _SOME.search(own) and not _is_prose(title):
                 return " ".join(title[max(0, m.start() - 30): m.end()].split())
         if family == "ghg" and _ENERGY_BLOCK.search(line) and scopes_in(own) and not re.search(r"\bemissions?\b|\bghg\b|\bco\s?2", f"{line} {own}", re.I):
             return " ".join(line.split())[:60]        # "Energy use (terajoules) | Scope 1 | Scope 2 1,469 1,464"
@@ -715,7 +721,7 @@ def title_of_part(lines: list[str], u: int, known: frozenset[str] = frozenset())
     """The part of the company that a table's title or heading (line u) names: "(PFRL Division)", "of Subsidiary HQ
     Buildings", "U.S. rental facilities and fleet". None when it names none."""
     for line in lines[max(0, u - 3): u + 1]:
-        if (m := _BUILDINGS.search(line)) or (len(line.split()) <= 24 and (m := _SOME.search(line)) and not _figures(line) and not _is_prose(line)):
+        if (m := _BUILDINGS.search(line)) or (len(line.split()) <= 24 and (m := _some_part(line)) and not _figures(line) and not _is_prose(line)):
             return " ".join(m.group(0).split())
         # "TOTAL GHG EMISSIONS BY ORIGIN - BIOTEST*": a subsidiary's table, titled in capitals like the group's.
         if (m := _TITLE_OF.search(line.strip())) and m.group(1) == m.group(1).upper() and line.strip().upper() == line.strip():
