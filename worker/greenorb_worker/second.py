@@ -106,8 +106,8 @@ def unit_factor(unit: str | None, metric: str) -> float | None:
     return u.factor if u.label in SCALED_LABELS else u.factor * scale_label(unit)[0]
 
 
-def compare(row: dict, figures: list[dict], style: str | None) -> dict:
-    """What the second reading says about one stored figure."""
+def compare(row: dict, figures: list[dict], style: str | None, times: int = 1) -> dict:
+    """What the second reading says about one stored figure. `times` is how often the page prints its number."""
     metric, year, raw = row["metric"], int(row["fiscal_year"]), row.get("raw_value")
     mine = [f for f in figures if _same_number(f.get("value"), raw, style)]
     here = [f for f in mine if _kind(str(f.get("measure"))) == _kind(metric)]
@@ -122,7 +122,7 @@ def compare(row: dict, figures: list[dict], style: str | None) -> dict:
         return {"says": "measure", "measure": exact[0]["measure"]}
     if here:
         return {"says": "year", "year": here[0].get("year"), "printed": here[0].get("printed", True)}
-    if mine:
+    if mine and times < 2:                          # all water withdrawn was consumed: one number, printed for both
         return {"says": "measure", "measure": str(mine[0].get("measure"))[:40]}
     others = [f for f in figures if f.get("measure") == metric and f.get("year") == year and f.get("covers") == "company"]
     if others:
@@ -176,7 +176,8 @@ def second_reading(client: LLMClient, name: str, page: str, rows: list[dict]) ->
     for r in rows:
         about = [f for f in figures if _same_number(f.get("value"), r.get("raw_value"), style)
                  or (_kind(str(f["measure"])) == _kind(r["metric"]) and f.get("year") == int(r["fiscal_year"]))]
-        out[r["id"]] = {"v": VERSION, "by": by, "style": style, "listed": len(figures),
+        raw = str(r.get("raw_value") or "").strip()
+        out[r["id"]] = {"v": VERSION, "by": by, "style": style, "listed": len(figures), "times": page.count(raw) if raw else 0,
                         "figures": [{k: (str(f[k])[:80] if isinstance(f[k], str) else f[k]) for k in ("measure", "year", "printed", "value", "unit", "covers", "part") if f.get(k) is not None}
                                     for f in about[:8]]}
     return out
@@ -237,7 +238,7 @@ def verdict(row: dict) -> dict | None:
     record = row.get("second_read")
     if not record or record.get("v") != VERSION:
         return None
-    return compare(row, record.get("figures") or [], record.get("style"))
+    return compare(row, record.get("figures") or [], record.get("style"), int(record.get("times") or 1))
 
 
 def settles(row: dict) -> set[str]:
@@ -255,9 +256,15 @@ def settles(row: dict) -> set[str]:
 
 
 def objection(row: dict, look: Look | None = None) -> str | None:
-    """Why the second reading keeps a figure from being shown."""
+    """Why the second reading keeps a figure from being shown.
+
+    Which column a number stands in is counted better than it is read: in the trials every objection about the year of a
+    figure whose column had been counted was mistaken (a heading printed "2024 | 2020 2021 2022 2023", a year given
+    twice, before and after a restatement), and every right one was about a figure whose column had not been."""
     said = verdict(row)
     if not said or (said["says"] == "year" and not said.get("printed", True)):
+        return None
+    if look is not None and look.firm and look.whole and look.label == "total" and said["says"] in ("year", "other"):
         return None
     label = METRICS[row["metric"]].label.lower()
     return {

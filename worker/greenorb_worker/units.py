@@ -302,7 +302,7 @@ def plausible(value: float, canonical: str) -> bool:
 
 # Totals smaller than these are a dropped scale, a footnote number or a unit printed wrongly ("Joule" for
 # gigajoule), never a company's year: one household uses about 5 MWh.
-TOTAL_MIN = {"energy_total": 100.0, "water_withdrawal": 10.0, "water_consumption": 10.0}
+TOTAL_MIN = {"energy_total": 100.0, "water_withdrawal": 50.0, "water_consumption": 50.0}
 
 
 def credible_total(metric: str, value: float | None) -> bool:

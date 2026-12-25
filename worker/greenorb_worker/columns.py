@@ -19,7 +19,7 @@ from .numbers import find_periods, parse_number
 REACH = 45                       # lines above a row in which its heading can stand
 
 _DASHES = str.maketrans("‐‑‒–—−", "------")
-_PREFIX = r"\b(?:[FCPR]\.?Y\.?|fiscal|financial\s+year)\s*[-']?\s*"
+_PREFIX = r"\b(?:[FCPR]\.?Y\.?|fiscal|financial\s+year)\s*[-'’]?\s*"
 _RANGE = re.compile(rf"(?:{_PREFIX})?(?<![\d.,])(?:(?:19|20)\d{{2}}|\d{{2}})\s*[-/]\s*'?(?:(?:19|20)\d{{2}}|\d{{2}}(?:\d{{1,2}})?)(?![\d.,]\d|\d)", re.I)      # "FY 2021-2225": 2021-22, note 25
 _NAMED = re.compile(rf"{_PREFIX}((?:19|20)\d{{2}}|\d{{2}})(\d)?(?![\d,.]*\d)", re.I)
 _SHORT = re.compile(r"\bF\s?'?(\d{2})(?!\d)")                                                    # "F21 F22 F23"
@@ -32,9 +32,9 @@ _CHANGE = re.compile(
     r"|\btargets?\b|\bgoals?\b|\bstatus\b|[Δ∆]|\(\+/-\)|\+/-", re.I)
 _GAP_WORDS = (r"current|previous|prior|last|this|reporting|comparative|base(?:line)?|reference|restated|revised|updated|audited|unaudited|assured|financial|fiscal|calendar|"
               r"years?|yr|fy|cy|py|actuals?|total|metric|tonnes?|tons?|mt|kwh|mwh|gwh|gj|tj|kl|m3|ml|units?|k?t?co2-?(?:e|eq)?|mt?co2-?(?:e|eq)?|scopes?|data|value|amount|consumption|emissions?|"
-              r"ended|ending|as|at|on|the|"
+              r"in\s+(?:[gtpm]j|[gmkt]wh|kl|mt|tonnes?|t?co2e?|rs\.?|inr|lakhs?|crores?|millions?|thousands?|%)|mj|pj|ended|ending|as|at|on|the|"
               r"jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|\d{1,2}(?:st|nd|rd|th)?|note|notes|kpmg|[ivx]{1,5}|[a-z]")
-_GAP = re.compile(rf"^(?:[\s*†‡§#^|()\[\]{{}}·•,;:/.%'\"+-]|\b(?:{_GAP_WORDS})\b|\d\)?)*$", re.I)
+_GAP = re.compile(rf"^(?:[\s*†‡§#^|()\[\]{{}}·•,;:/.%'’\"+-]|\b(?:{_GAP_WORDS})\b|\d\)?)*$", re.I)
 
 
 @dataclass(frozen=True)
@@ -137,6 +137,9 @@ _BARE_YEAR = re.compile(r"^(?:19|20)\d\d$")
 _SMALL = re.compile(r"^\(?\d{1,2}(?:,\d{1,2})*\)?$")          # the number of a note, or of two: "1,2"
 
 
+_EMPTY = re.compile(r"^(?:[-–—/•]|n/?a|n\.a\.?|nil)$", re.I)
+
+
 def join_percent(cells: list[str]) -> list[str]:
     """"770 %" is one cell."""
     out: list[str] = []
@@ -186,6 +189,9 @@ def _variants(cells: list[str], at: int) -> list[tuple[list[str], int, bool]]:
             b -= 1
         return a, b
 
+    first = _MARKS.sub("", base[0][0])
+    if big < 100 and base[1] > 0 and re.fullmatch(r"\(?[1-9]\)?", first) and all(re.search(r"\d[.,]\d", c) for c in base[0][1:]):
+        base = without([k > 0 for k in range(len(base[0]))], base)                        # "Scope 2 | 1 14.21 15.00": note 1
     if big >= 100:
         a, b = ends(base[0], lambda x: bool(_SMALL.match(_MARKS.sub("", x))))
         for lo, hi in ((a, len(base[0])), (0, b), (a, b)):
@@ -346,6 +352,11 @@ def _in_order(heading: list[int | None]) -> bool:
 def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int = REACH, elsewhere: int | None = None) -> Place:
     """_place, with the title of the heading it settled on."""
     out = _place(lines, i, cells, at, year, reach, elsewhere)
+    if out.kind in ("names", "none") and at < len(cells) and any(_EMPTY.match(c) for c in cells) and not _EMPTY.match(cells[at]):
+        # "- 25,108 25,793" under two years: the dash is a note's or a unit's column.
+        full = [c for c in cells if not _EMPTY.match(c)]
+        less = _place(lines, i, full, at - sum(1 for c in cells[:at] if _EMPTY.match(c)), year, reach, elsewhere)
+        out = replace(less, kind="agrees") if less.kind in ("exact", "agrees") and less.year == year else out
     if out.line is None:
         return out
     titled = titled_runs(lines[out.line])
