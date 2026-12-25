@@ -202,12 +202,18 @@ class Place:
     why: str = ""
 
 
-def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int = REACH, elsewhere: int | None = None) -> Place:
-    """Where the figure cells[at] of the row on line i stands under the nearest heading above it.
+def _in_order(heading: list[int | None]) -> bool:
+    """The years run one way. "FY2021 FY2022 FY2023 FY2020" was read out of order from two lines of heading."""
+    years = [y for y in heading if y is not None]
+    return years == sorted(years) or years == sorted(years, reverse=True)
 
-    exact    the heading has as many columns as the row has figures: `year` is what it says over this one
-    agrees   they are as many once notes, changes or a baseline are set aside, and then it says the stored year
-    names    the heading names the stored year, but the columns cannot be counted
+
+def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach: int = REACH, elsewhere: int | None = None) -> Place:
+    """Where the figure cells[at] of the row on line i stands under the headings above it.
+
+    exact    the nearest heading has as many columns as the row has figures: `year` is what it says over this one
+    agrees   a heading has as many once notes, changes or a baseline are set aside, and it says the stored year
+    names    a heading names the stored year, but the columns cannot be counted
     parts    each year stands over several columns: segments, regions, the parent and the group
     share    each year stands over an amount and its percentage, and this is the percentage
     other    the headings above name other years, and not the stored one
@@ -216,67 +222,55 @@ def place(lines: list[str], i: int, cells: list[str], at: int, year: int, reach:
     cells = join_percent(cells)
     if at >= len(cells):
         return Place("none")
-    first: Place | None = None              # the nearest heading, counted, when it says another year than the stored one
-    nearest: Place | None = None            # the same, when it cannot be counted
-    named_in: int | None = None
-    for u in range(i - 1, max(-1, i - 1 - reach), -1):
-        found = runs(lines[u])
-        if not found:
-            continue
+    variants = _variants(cells, at)
+    above = [(u, found) for u in range(i - 1, max(-1, i - 1 - reach), -1) if (found := runs(lines[u]))]
+    if not above:
+        return Place("none")
+    counted: Place | None = None          # the nearest heading that can be counted, when it says another year than the stored one
+    parts: Place | None = None
+    for u, found in above:
+        if counted is not None and counted.line - u > 12:
+            break
         baseline = bool(re.search(r"\bbase(?:line|\s+year)?\b", lines[u], re.I))
         for run in found:
             for heading, plain in _readings(run):
-                for row, k, strong in _variants(cells, at):
+                for row, k, strong in variants:
                     if len(row) == len(heading):
                         y = heading[k]
                         if y is not None and heading.count(y) > 1:
-                            return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side") if first is None else first
-                        if y == year:
-                            return Place("exact" if strong and plain and first is None and nearest is None else "agrees", y, u)
-                        if strong and plain and nearest is None and first is None and not any(year in r for r in found if r is not run):
-                            first = Place("exact", y, u)          # unless a heading a little further up says the stored year just as well
+                            parts = parts or Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")
+                        elif y == year:
+                            near = counted is None and parts is None and u == above[0][0]
+                            return Place("exact" if strong and plain and near and _in_order(heading) else "agrees", y, u)
+                        elif strong and plain and counted is None and parts is None and u == above[0][0] and _in_order(heading) and not any(year in r for r in found if r is not run):
+                            counted = Place("exact", y, u)
                     if baseline and len(row) == len(heading) + 1 and k >= 1 and heading[k - 1] == year and heading.count(year) == 1:
                         return Place("agrees", year, u)
-        if first is not None:
-            if i - u > 12 or u < first.line - 12:
-                return first
-            continue
-        if nearest is None:
-            run = next((r for r in found if year in r), found[0])
-            years = [y for y in run if y is not None]
-            nearest = _uncounted(lines, u, years, cells, at, year, elsewhere)
-            if nearest.kind in ("share", "parts") or (nearest.kind == "exact"):
-                return nearest
-        if named_in is None and any(year in r for r in found):
-            named_in = u
-    if first is not None:
-        return first
-    if nearest is None:
-        return Place("none")
-    if nearest.kind == "other" and named_in is not None:
-        return Place("names", None, named_in)
+    if counted is not None or parts is not None:
+        return counted or parts
+    u, found = above[0]
+    run = next((r for r in found if year in r), found[0])
+    nearest = _uncounted(u, [y for y in run if y is not None], cells, at, year, elsewhere)
+    if nearest.kind == "other" and (named := next((v for v, rs in above if any(year in r for r in rs)), None)) is not None:
+        return Place("names", None, named)
     return nearest
 
 
-def _uncounted(lines: list[str], u: int, years: list[int], cells: list[str], at: int, year: int, elsewhere: int | None) -> Place:
-    """The heading and the row have different numbers of columns."""
+def _uncounted(u: int, years: list[int], cells: list[str], at: int, year: int, elsewhere: int | None) -> Place:
+    """The nearest heading and the row have different numbers of columns."""
     distinct = list(dict.fromkeys(years))
     values = [_value(c) for c in cells]
     figures = [v for c, v in zip(cells, values) if v is not None and not _BARE_YEAR.match(_MARKS.sub("", c))]
     if len(cells) == 2 * len(years) and len(distinct) == len(years):
-        pairs = [(cells[k], cells[k + 1], values[k], values[k + 1]) for k in range(0, len(cells), 2)]
-        share = [0 if a.endswith("%") and not b.endswith("%") else 1 if b.endswith("%") and not a.endswith("%") else None for a, b, _, _ in pairs]
-        if len(set(share)) == 1 and share[0] is None and all(v is not None and w is not None for _, _, v, w in pairs):
-            firsts, seconds = [abs(p[2]) for p in pairs], [abs(p[3]) for p in pairs]
-            marks = re.findall(r"%|\bt\s?co2\w*|\bmtco2\w*|\btonn?e?s?\b|\bton\b|\bmwh\b|\bgj\b|\bm3\b", " ".join(lines[u: u + 4]).lower())
-            if max(firsts) <= 100 < max(seconds) or (marks.count("%") >= len(years) and marks[0] == "%"):
-                share = [0]
-            elif max(seconds) <= 100 < max(firsts) or marks.count("%") >= len(years):
-                share = [1]
-            elif all(min(a, b) >= 10 and 0.2 <= a / b <= 5 for a, b in zip(firsts, seconds)):
-                return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)")
-        if len(set(share)) == 1 and share[0] is not None:
-            return Place("share", years[at // 2], u) if at % 2 == share[0] else Place("exact", years[at // 2], u)
+        firsts, seconds = cells[0::2], cells[1::2]
+        a, b = [abs(v or 0) for v in values[0::2]], [abs(v or 0) for v in values[1::2]]
+        small_first = all(c.endswith("%") for c in firsts) or max(a) <= 100 < max(b)
+        small_second = all(c.endswith("%") for c in seconds) or max(b) <= 100 < max(a)
+        if small_first != small_second:                                  # "% | tCO2 | % | tCO2", or an amount and its intensity
+            own = at % 2 == (1 if small_first else 0)
+            return Place("agrees" if years[at // 2] == year else "names", year if years[at // 2] == year else None, u) if own else Place("share", years[at // 2], u)
+        if all(min(x, y) >= 10 and 0.2 <= x / y <= 5 for x, y in zip(a, b)):
+            return Place("parts", None, u, "two columns stand under each year (the parent company and the group, or two methods)")
     count = min(len(figures), elsewhere) if elsewhere else len(figures)
     if len(years) > len(distinct) and count > len(distinct) and years.count(year) != 1:
         return Place("parts", None, u, "each year stands over several columns, for parts of the company side by side")

@@ -45,7 +45,7 @@ _VOCABULARY = {
 scope scopes one two three direct indirect other relevant ghg ghgs greenhouse gas gases emission emissions emitted carbon dioxide co co2 co2e
 equivalent equivalents equiv equivalence equivalente eq e t te tq teq tonne tonnes ton tons tco2 tco2e tco2eq tco2-e tco2-eq mt mts mtco2 mtco2e mtco2eq
 mtpa kg kgs kt kts ktco2 ktco2e ktco2eq kton ktons ktonnes ktonne kilotonne kilotonnes kiloton kilotons kilo gg mmt mmtco2 mmtco2e mm mn mio
-million millions thousand thousands hundred ten billion 000s 000t mtco tonco2 tonco2e tonco2eq co2equivalent equivalen ghg-dir-abs ghg-indir-abs plus
+million millions thousand thousands hundred ten billion 000s 000t 000tons 000tonnes ktonsco2e mtco tonco2 tonco2e tonco2eq co2equivalent equivalen ghg-dir-abs ghg-indir-abs plus
 location market location-based market-based locationbased marketbased location-basis market-basis lb mb based dual
 energy energy-related purchased purchase imported acquired bought electricity electric heat heating steam cooling chilled power consumption consumed
 use used usage generation generated
@@ -144,7 +144,7 @@ _BRSR_NOISE = re.compile(r"\(\s*break\s*-?\s*up.*$|\(\s*(?:in|unit|units)\s*[:\-
 
 def words_of(label: str) -> list[str]:
     """The label's words in plain lower case, with footnote marks, punctuation and digits glued to words removed."""
-    t = unicodedata.normalize("NFKC", re.sub(r"[‐‑‒–—−]", "-", _SUPERSCRIPT.sub(" ", label))).lower()
+    t = unicodedata.normalize("NFKC", re.sub(r"[‐‑‒–—−]", "-", _SUPERSCRIPT.sub(" ", re.sub(r"[\u200b-\u200f\u2060\ufeff\u00ad]", "", label)))).lower()
     t = re.sub(r"\bco\s*[₂2]\b", "co2", t).replace("co₂", "co2")
     t = re.sub(r"\bgreen\s+house\b", "greenhouse", t)
     t = re.sub(r"[\u2e80-\u9fff\uf900-\ufaff\uac00-\ud7af\u3000-\u30ff、。Δδ∆✔✓⚫◆■□▪]+", " ", t)      # the same words again in another script, and marks
@@ -176,7 +176,7 @@ def _lists_sources(text: str) -> bool:
     return len(found) >= 2 and len(set().union(*found)) >= 2
 
 
-_GLUED_MARK = re.compile(r"^(.{3,}?)(?:\d{1,2}|[a-e]|note|notes|la|ra|[ivx]{1,4})$")
+_GLUED_MARK = re.compile(r"^(.{3,}?)(?:\d{1,2}|[a-e]|note|notes|la|ra|[ivxlc]{1,7})$")
 
 
 def _known(w: str, known: frozenset[str]) -> bool:
@@ -211,6 +211,29 @@ def left_over(label: str, metric: str, company: str | None = None, aliases: list
             continue
         out.append(w)
     return out
+
+
+_NAME_STARTS = re.compile(r"^\W*(?:total|gross|absolute|overall|combined|aggregated?|scopes?\d?|direct|indirect|ghg|greenhouse|carbon|co2e?|energy|water|waste)\b", re.I)
+_HANGS_ON = re.compile(r"\b(?:of|in|for|from|by|per|to|and|or|than|with|without|excluding|except|only|non|reduc\w*|cut|lower\w*|decreas\w*|increas\w*|avoid\w*|financed|suppliers?|customers?|share|intensity|targets?|"
+                       r"divisions?|segments?|business(?:es)?|subsidiar\w*|regions?|plants?|sites?|offices?|stores?|factory|factories|mines?|refiner\w+|fleet|buildings?|operations?)\W*$", re.I)
+
+
+def name_after_text(label: str, metric: str, company: str | None = None, aliases: list[str] | None = None) -> str | None:
+    """The complete name at the end of a label that picked up running text from the column beside it: "programmes to help
+    teams apply modern methods of construction | Total Scope 1 emissions". None when what stands before the name can
+    belong to it: one to three words ("Cement manufacturing Scope 1"), or text that leads into it ("a reduction in")."""
+    from .metrics import ONE_PLACE, match_metric
+    words = label.split()
+    for k in range(4, len(words)):
+        if not _NAME_STARTS.match(words[k]):
+            continue
+        tail, head = " ".join(words[k:]), " ".join(words[:k])
+        if match_metric(tail) != metric or left_over(tail, metric, company, aliases) or contradiction(tail, metric):
+            continue
+        if len(left_over(head, metric, company, aliases)) < 4 or _HANGS_ON.search(head) or ONE_PLACE.search(" ".join(words[max(0, k - 4):k])):
+            return None
+        return tail
+    return None
 
 
 def _one_class_of_waste(label: str) -> bool:

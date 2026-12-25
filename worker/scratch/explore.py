@@ -63,6 +63,8 @@ for i in range(0, len(ids), 80):
                     bits = [f"L:{','.join(k.left[:6]) or k.why.get('label', '')[:50]}" if k.label != "total" else "", f"W:{k.why.get('whole', '')[:60]}" if not k.whole else "",
                             f"U:{k.unit} {k.why.get('unit', '')[:60]}" if k.unit not in ("row", "caption", "page") else "", f"Y:{k.year} {k.why.get('year', '')[:70]}" if k.year not in ("heading", "nearby", "relative") else ""]
                     lines.append(f"U {r['id']} " + " ; ".join(b for b in bits if b))
+            if now and (k := seen.get((r["id"], float(r["value"])))) and "text" in k.why:
+                lines.append(f"B {r['id']}|{rs[0]['name'][:20]}|{SH.get(r['metric'], r['metric'])}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][-150:]}")
             if now:
                 keep.append(r["id"])
                 n["company-metric-years after", ] += 0

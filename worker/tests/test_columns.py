@@ -67,6 +67,18 @@ def test_a_heading_further_up_that_fits_as_well():
     assert place(["Like-for-Like Goal:", "Progress From 2015 to 2025", "Total Portfolio", "Scope 1 64,731 69,093"], 3, ["64,731", "69,093"], 0, 2019).kind == "none"
 
 
+def test_the_heading_of_the_table_next_door():
+    lines = ["Other Fuels Metric 2019 2023 2024 2025 2030 Target", "a", "b", "Metric 2024 2025 Percentage of refrigerants 91.3% Private Delivery Fleet", "c",
+             "*Scope 1 and 2 market-based method Tonnes of CO2e 30,681 85,330 62,210 78,008"]
+    assert place(lines, 5, "30,681 85,330 62,210 78,008".split(), 1, 2023).year == 2023
+    lines = ["FY 2019 baseline FY 2020 FY 2021 FY 2022 FY 2023 FY 2024 Percentage of", "Scope 1 155,663 152,147 158,978 156,974 166,992 176,565 emissions baseline FY 2022 FY 2023 FY 2024 emissions",
+             "Scope 2 411,133 373,594 400,233 397,728 380,342 381,403 Category 1"]
+    assert place(lines, 2, "411,133 373,594 400,233 397,728 380,342 381,403".split(), 1, 2020).year == 2020
+    # Two lines of heading, read out of order: "Baseline FY2020 | FY2021 FY2022 FY2023".
+    assert at("FY2021 FY2022 FY2023 FY2020", "471,188 465,257 461,968 437,433", "465,257", 2021).kind != "exact"
+    assert at("Metric FY 2019 FY 202045, FY 202147", "355,367 278,844 275,686", "355,367", 2020).year == 2019
+
+
 def test_amounts_beside_their_percentages():
     heading, between = "2025 2024 2023", ("t % t % t %",)
     assert at(heading, "988.93 100% 1,113.02 100% 1,157.14 100.0%", "1,157.14", 2023, between=between).year == 2023

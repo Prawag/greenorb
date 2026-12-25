@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 
 from .columns import REACH, Place, join_percent, place, years_in
-from .labels import contradiction, left_over, words_of
+from .labels import contradiction, left_over, name_after_text, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
 from .share import KEYS as SHARES, row_verdict, sentence_verdict
@@ -506,8 +506,12 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         beside = scopes_in(line_row[0]) if line_row else set()
         if wants and beside and (beside - wants or not beside & wants):
             out.why["scopes"] = f"the line it stands on is about Scope {' and '.join(map(str, sorted(beside)))}"
+        own_name = name_after_text(label, metric, company, aliases) if out.left else None
+        if own_name:                      # running text of the next column stands before the row's name
+            said, out.left = f"{own_name} {unit_cell}" if table else own_name, []
+            out.why["text"] = "text of another column stands before the row's name"
         says = contradiction(said, metric) or changed_by(label) or out.why.pop("scopes", None) or (stands_under(lines, out.line, label, metric, page_text) if out.line is not None else None)
-        if says or is_part(label, metric):
+        if says or is_part(own_name or label, metric):
             out.label = "part"
             out.why["label"] = says or "one source, place or business"
         elif table and line_row and (other := beside_another(line_row[0], said)):
