@@ -30,7 +30,7 @@ METRICS: dict[str, MetricDef] = _load_catalogue()
 
 # Labels that describe ratios, targets, changes or sub-categories, never an absolute total.
 _NOT_ABSOLUTE = re.compile(
-    r"intensity|\bper\b|/\s*(?:employee|unit|revenue|turnover|tonne|ton|crore|million|mn|usd|inr|₹|m2|sq)|"
+    r"intensity|\bper\b|%\s*of\b|\bpart\s+of\b|/\s*(?:employee|unit|revenue|turnover|tonne|ton|crore|million|mn|usd|inr|₹|m2|sq)|"
     r"\breduction|\btarget|\bgoal|\bbaseline|\bavoided|\bsaved|\bsavings|\boffset|% ?change|\bchange\b|"
     r"\bbiogenic|\bremovals?\b|\bratio\b|\bshare of\b|\bpercentage\b|\bnet\b",
     re.I,
@@ -46,7 +46,7 @@ _SCOPE3_CATEGORY = re.compile(
 _S1 = re.compile(r"scope\s*[-–]?\s*(?:1|i|one)\b(?!\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?(?:2|ii|two)\b)|\bdirect\s+(?:ghg\s+)?emissions", re.I)
 _S2 = re.compile(r"scope\s*[-–]?\s*(?:2|ii|two)\b(?!\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?(?:3|iii|three)\b)|indirect\s+(?:ghg\s+)?emissions\s+from\s+(?:purchased\s+)?(?:energy|electricity)|emissions\s+from\s+purchased\s+electricity", re.I)
 _S3 = re.compile(r"scope\s*[-–]?\s*(?:3|iii|three)\b|other\s+indirect\s+\(?(?:scope\s*3\)?\s*)?ghg\s+emissions|value[- ]chain\s+emissions|emissions\s+from\s+indirect\s+sources", re.I)
-_S12 = re.compile(r"scope\s*[-–]?\s*(?:1|i)\d?\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?[-–]?\s*(?:2\d?|ii)\b", re.I)
+_S12 = re.compile(r"scopes?\s*[-–]?\s*(?:1|i)\d?\s*(?:and|plus|&|\+|,|/)\s*(?:(?:the\s+)?\(?(?:location|market)[\s-]*based\)?\s+|total\s+|direct\s+|indirect\s+)?(?:scopes?\s*)?[-–]?\s*(?:2\d?|ii)\b", re.I)
 # "Direct (Scope 1) and indirect emissions": the two scopes in one figure, whatever it is called.
 _DIRECT_AND_INDIRECT = re.compile(r"\bdirect\b[^|]{0,24}?(?:\band\b|&|\+)\s*(?:energy\s+)?indirect|scope\s*1\)?\s*(?:and|&|\+)\s*(?:energy\s+)?indirect", re.I)
 # One gas of the breakdown ("Hydrofluorocarbons (HFCs) (Scope 1)"), not the scope's total. CO2 is not listed:
@@ -56,7 +56,7 @@ _ONE_GAS = re.compile(r"^\W*(?:hydrofluoro|perfluoro|hfcs?\b|pfcs?\b|sf6\b|nf3\b
 _CATEGORY_ROW = re.compile(r"\bcategory\s*(?:[3-9]|1[0-5])\b|\bcat\.?\s*(?:[3-9]|1[0-5])\b|purchased\s+(?:goods|products)|business\s+travel|commuting|use\s+of\s+sold", re.I)
 # "Electricity usage (primary source of Scope 2 emissions)" is the electricity, in kWh.
 _ELECTRICITY_ROW = re.compile(r"^\W*(?:purchased\s+)?electricity\s+(?:usage|used?|consum\w+)\b", re.I)
-_S123 = re.compile(r"scope\s*(?:1|i)\s*(?:,|and|&|\+)\s*(?:scope\s*)?(?:2|ii)\s*(?:,|and|&|\+)\s*(?:scope\s*)?(?:3|iii)", re.I)
+_S123 = re.compile(r"scopes?\s*(?:1|i)\d?\s*(?:,|and|&|\+|/)\s*(?:scope\s*)?(?:2|ii)\d?\s*(?:,\s*and|,\s*&|,|and|&|\+|/)\s*(?:scope\s*)?(?:3|iii)|scopes?\s*1\s*(?:[-–—]|to)\s*(?:scope\s*)?3\b|scope\s*1\b.{1,40}scope\s*2\b.{0,30}(?:\+|\band\b|&)\s*scope\s*3\b", re.I)
 _LOCATION = re.compile(r"location[- ]?based", re.I)
 _MARKET = re.compile(r"market[- ]?based", re.I)
 _ENERGY_TOTAL = re.compile(
@@ -89,7 +89,7 @@ _BRSR_WASTE_TOTAL = re.compile(r"^\s*total\s*\(\s*a\s*\+\s*b\s*\+\s*c", re.I)
 
 # ── Rows that are part of the total, not the total ───────────────────────────────────────────────
 # One place or one business of the company. Case matters: "US" is a region, "us" is not.
-_ONE_PLACE = re.compile(r"\b(?:UK|USA|US|EMEA|APAC|Asia[- ]Pacific|North America|Latin America|South America|Europe)\b(?!\s+(?:gallons?|GAAP|EPA|dollars?|SEC))")
+ONE_PLACE = re.compile(r"\b(?:UK|USA|US|EMEA|APAC|Asia[- ]Pacific|North America|Latin America|South America|Europe)\b(?!\s+(?:gallons?|GAAP|EPA|dollars?|SEC))")
 _ONE_BUSINESS = re.compile(r"same[- ]store|\bhead\s+office|\boffice\s+(?:energy|vehicles?|buildings?)|\brefiner(?:y|ies)\b|\bby\s+(?:segment|division|region|country)\b|business\s+(?:unit|division)", re.I)
 _NOT_ALL = re.compile(
     r"^\W*proportion\s+of|\bnot\s+(?:included\s+in\s+)?\(?scope|"
@@ -108,7 +108,7 @@ def is_part(label: str, metric: str) -> bool:
         return False
     t = re.sub(r"\s+", " ", label)
     plain = re.sub(r"\([^()]*\)", " ", t)
-    if _NOT_ALL.search(t) or _ONE_BUSINESS.search(plain) or _ONE_PLACE.search(plain):
+    if _NOT_ALL.search(t) or _ONE_BUSINESS.search(plain) or ONE_PLACE.search(plain):
         return True
     if metric == "ghg_scope3":
         up, down = re.search(r"\bupstream(?![a-z])", t, re.I), re.search(r"\bdownstream(?![a-z])", t, re.I)
@@ -205,7 +205,8 @@ def _match(label: str, page_context: str = "") -> str | None:
     if _S3.search(t) and not _SCOPE3_CATEGORY.search(t) and not re.search(r"\+\s*scope\s*3", t, re.I):
         return "ghg_scope3"
     if _RENEWABLE_PCT.search(t):
-        return "energy_renewable_pct"
+        from .share import ENERGY, basis_of      # a share of electricity is not a share of all energy
+        return basis_of(t) or ENERGY
     plain = re.sub(r"\([^()]*\)", " ", t)   # what the brackets say is detail, not what the row is
     if _ENERGY_TOTAL.search(t) and not _ENERGY_EXCL.search(t) and not (_ENERGY_ONE_SOURCE if _ENERGY_USED.search(plain) else _ENERGY_NOT_USED).search(plain):
         return "energy_total"
@@ -223,7 +224,7 @@ def _match(label: str, page_context: str = "") -> str | None:
 # ── Intensities the report prints itself (BRSR Core: "... per rupee of turnover") ─────────────────
 _PER_REVENUE = re.compile(r"(?:per|/)\s*(?:₹|rs\.?|inr|rupees?)?\s*(?:\w+\s+){0,2}?(?:of\s+)?(?:turnover|revenue)|per\s+rupee|/\s*(?:₹|rs\.?|inr)|intensity", re.I)
 # Other bases are different metrics and are not read as revenue intensity.
-_OTHER_BASIS = re.compile(r"purchasing\s+power|\bppp\b|physical\s+output|per\s+(?:employee|fte|tonne|ton|unit|mt|kg|sq)|/\s*(?:employee|fte|tonne|mt|unit)|optional|scope\s*3", re.I)
+_OTHER_BASIS = re.compile(r"purchasing\s+power|\bppp\b|physical\s+output|per\s+(?:employee|fte|tonne|ton|unit|mt|kg|sq)|/\s*(?:employee|fte|tonne|mt|unit)|optional|scope\s*3|1\s*\+\s*2\s*\+\s*3|1\s*,\s*2\s*(?:,|and|&)\s*3|adjust(?:ed|ment)", re.I)
 _INTENSITY_OF = [
     ("intensity_ghg_revenue", re.compile(r"scope\s*[-–]?\s*1.{0,30}scope\s*[-–]?\s*2|scope\s*1\s*(?:and|&|\+)\s*2|\bghg\b|emissions?\s+intensity|emission\s+intensity", re.I)),
     ("intensity_energy_revenue", re.compile(r"\benergy\b", re.I)),

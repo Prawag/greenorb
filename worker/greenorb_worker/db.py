@@ -174,7 +174,7 @@ def job_failed(conn: psycopg.Connection, job: dict, error: str, *, retryable: bo
 # ── Reports ──────────────────────────────────────────────────────────────────
 def load_report(conn: psycopg.Connection, report_id: int) -> dict | None:
     return conn.execute(
-        """SELECT r.*, c.name AS company_name, c.slug AS company_slug, c.sector AS company_sector, c.country AS company_country
+        """SELECT r.*, c.name AS company_name, c.slug AS company_slug, c.sector AS company_sector, c.country AS company_country, c.aliases AS company_aliases
              FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id WHERE r.id = %s""",
         (report_id,),
     ).fetchone()
@@ -201,11 +201,10 @@ def history(conn: psycopg.Connection, company_id: int, exclude_report_id: int) -
 def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_file: bytes | None = None) -> dict:
     """Atomically replace this report's extracted metrics, open flags and chunks."""
     report_id, company_id = report["id"], report["company_id"]
+    # Read again without the language model (its free allowance spent, say), a report keeps what the model found before.
+    methods = ["table", "prose", "table+llm"] + ([] if (result.get("stats") or {}).get("llm_status") in ("unavailable", "not_configured") else ["llm"])
     with conn.transaction():
-        conn.execute(
-            "DELETE FROM esg.metrics WHERE report_id = %s AND method IN ('table','prose','llm','table+llm') AND status <> 'verified'",
-            (report_id,),
-        )
+        conn.execute("DELETE FROM esg.metrics WHERE report_id = %s AND method = ANY(%s) AND status <> 'verified'", (report_id, methods))
         reviewed = {
             (r["code"], r["metric"], r["fiscal_year"])
             for r in conn.execute(
@@ -276,6 +275,13 @@ def save_results(conn: psycopg.Connection, *, report: dict, result: dict, store_
                          ((result.get("stats") or {}).get("llm_status"), report_id))
         if has_column(conn, "reports", "zero_reason"):
             conn.execute("UPDATE esg.reports SET zero_reason = %s WHERE id = %s", ((result.get("stats") or {}).get("zero_reason"), report_id))
+        if checks_ready(conn):
+            # The database holds new figures until they are checked (migration 022); the company goes through the checks again.
+            conn.execute("UPDATE esg.companies SET audit_version = 0 WHERE id = %s", (company_id,))
+            owner = settled_owner(report_id, report.get("file_name"), report.get("owner"), result.get("owner"))
+            if owner:
+                conn.execute("UPDATE esg.reports SET owner = %s, status = CASE WHEN %s THEN 'misfiled' ELSE status END WHERE id = %s",
+                             (Jsonb(owner.record()), owner.hidden, report_id))
         if store_file is not None:
             conn.execute(
                 "INSERT INTO esg.report_files (report_id, content) VALUES (%s, %s) ON CONFLICT (report_id) DO NOTHING",
@@ -747,7 +753,9 @@ def suspect_metrics(conn: psycopg.Connection, bounds: dict[str, float]) -> list[
                       c.name AS company, r.source_type, r.file_name, r.status AS report_status,
                       (coalesce(r.source_url, '') ~* '^https?://' OR EXISTS (SELECT 1 FROM esg.report_files f WHERE f.report_id = r.id)) AS refetchable
                  FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
-                WHERE m.held_reason IS NOT NULL AND m.status = 'extracted'
+                WHERE m.held_reason IS NOT NULL AND m.status = 'extracted' AND r.status <> 'misfiled'
+                  -- What only lacks proof reads the same a second time: just the figures that contradict something are worth it.
+                  AND m.held_reason !~ '^(Not shown until it is confirmed|Waiting for its check|This report|None of the)'
                 ORDER BY c.name, m.fiscal_year DESC"""
         ).fetchall()
     seen: set[int] = set()
@@ -826,62 +834,179 @@ def replace_claim_flags(conn: psycopg.Connection, report: dict, flags: list) -> 
     return len(kept)
 
 
-def audit_rows(conn: psycopg.Connection, company_id: int | None = None) -> list[dict]:
-    """Every figure the cross-check looks at: what is public now plus what is already held."""
+def stitch(parts: list[str]) -> str:
+    """A page's passages overlap by up to 150 characters (chunks.py); join them back into the page as it was."""
+    out = ""
+    for raw in parts:
+        part = raw.strip()
+        if not out:
+            out = part
+            continue
+        for k in range(min(160, len(out), len(part)), 19, -1):
+            if out.endswith(part[:k]):
+                out += part[k:]
+                break
+        else:
+            at = out.rfind(part[:40])
+            out = out[:at] + part if at >= 0 and at > len(out) - 200 else f"{out}\n{part}"
+    return out
+
+
+def page_texts(conn: psycopg.Connection, pages: set[tuple[int, int]]) -> dict[tuple[int, int], str]:
+    """{(report, page): text} for the pages asked for, read a few hundred at a time."""
+    out: dict[tuple[int, int], str] = {}
+    todo = sorted(pages)
+    for i in range(0, len(todo), 400):
+        batch = todo[i: i + 400]
+        rows = conn.execute(
+            """SELECT c.report_id, c.page, array_agg(c.content ORDER BY c.ord) AS parts
+                 FROM esg.chunks c JOIN unnest(%s::bigint[], %s::int[]) AS w(report_id, page) ON w.report_id = c.report_id AND w.page = c.page
+                GROUP BY c.report_id, c.page""",
+            ([r for r, _ in batch], [p for _, p in batch])).fetchall()
+        for r in rows:
+            out[(r["report_id"], r["page"])] = stitch(r["parts"])
+    return out
+
+
+def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -> list[dict]:
+    """Every figure the cross-check looks at: what is public now plus what is already held, reports of others included."""
     if not has_column(conn, "metrics", "held_reason"):
         return []
+    whose_ = ("r.owner" if has_column(conn, "reports", "owner") else "NULL::jsonb AS owner") + (", m.second_read" if has_column(conn, "metrics", "second_read") else "")
     return conn.execute(
-        """SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
+        f"""SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   ARRAY[m.is_primary::int, (m.status = 'verified')::int, (m.confidence * 1000)::int] AS rank, c.sector,
-                  c.name, c.country, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id
-             FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id
-            WHERE (m.held_reason IS NOT NULL OR m.id IN (SELECT id FROM esg.public_metrics))
+                  c.name, c.country, c.aliases, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.confidence, m.report_id, m.page, m.boundary,
+                  r.file_name, r.fiscal_year AS report_year, r.page_count, r.status AS report_status, {whose_}
+             FROM esg.metrics m JOIN esg.companies c ON c.id = m.company_id LEFT JOIN esg.reports r ON r.id = m.report_id
+            WHERE (m.held_reason IS NOT NULL OR r.status = 'misfiled' OR m.id IN (SELECT id FROM esg.public_metrics))
               AND m.status <> 'rejected' AND m.method <> 'legacy' AND m.value IS NOT NULL
-              AND (%s::bigint IS NULL OR m.company_id = %s)
+              AND (%s::bigint[] IS NULL OR m.company_id = ANY(%s))
             ORDER BY m.company_id, m.metric, m.fiscal_year, m.id""",
-        (company_id, company_id),
+        (company_ids, company_ids),
     ).fetchall()
 
 
-def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, apply: bool = True) -> dict:
-    """Check figures against the same company's other figures: correct the ones whose printed scale was not
-    applied, and hold the ones that fail a check (audit.py).
+def directory_names(conn: psycopg.Connection) -> list[tuple[str, str]]:
+    """(name, its distinctive part) of every company, to recognise another company's report (owner.whose)."""
+    from .owner import core
+    return [(r["name"], core(r["name"])) for r in conn.execute("SELECT name FROM esg.companies ORDER BY id").fetchall()]
 
+
+def settled_owner(report_id: int | None, file_name: str | None, stored: dict | None, counted: "Owner | None" = None) -> "Owner | None":
+    """Whose report it is: what a reviewer said, else the reviewed list, else the count made on its pages."""
+    from .owner import Owner, reviewed
+    kept = Owner.stored(stored)
+    if kept and kept.by == "reviewer":
+        return kept
+    return reviewed(report_id, file_name) or counted or kept
+
+
+def misfiled_reports(rows: list[dict]) -> dict[int, "Owner"]:
+    """{report id: verdict} for the reports among `rows` that are not the company's own (owner.py): settled by the
+    reviewed list, by a reviewer, or by the count made when the report was read."""
+    out: dict[int, "Owner"] = {}
+    for r in rows:
+        rid = r["report_id"]
+        if rid is not None and rid not in out and (verdict := settled_owner(rid, r.get("file_name"), r.get("owner"))) and not verdict.theirs:
+            out[rid] = verdict
+    return out
+
+
+def checks_ready(conn: psycopg.Connection) -> bool:
+    """True once the API has applied migration 022, which these checks write to."""
+    return has_column(conn, "companies", "audit_version")
+
+
+def pages_to_read_again(conn: psycopg.Connection, limit: int) -> list[dict]:
+    """Pages for a second reading (second.py), a page's figures together: first those with figures the public sees, the
+    latest years first; then those with figures that only wait for proof."""
+    from .second import MEASURES, VERSION
+    return conn.execute(
+        """SELECT m.report_id, m.page, m.company_id, c.name,
+                  jsonb_agg(jsonb_build_object('id', m.id, 'metric', m.metric, 'fiscal_year', m.fiscal_year, 'raw_value', m.raw_value) ORDER BY m.id) AS figures
+             FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+            WHERE m.page IS NOT NULL AND m.status = 'extracted' AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND r.status = 'processed'
+              AND m.metric = ANY(%s) AND m.raw_value IS NOT NULL
+              AND (m.held_reason IS NULL OR m.held_reason LIKE 'Not shown until it is confirmed%%')
+            GROUP BY m.report_id, m.page, m.company_id, c.name
+           HAVING bool_or(m.second_read IS NULL OR (m.second_read->>'v')::int <> %s)
+            ORDER BY bool_or(m.held_reason IS NULL) DESC, max(m.fiscal_year) DESC, count(*) DESC, m.report_id, m.page
+            LIMIT %s""", (list(MEASURES), VERSION, limit)).fetchall()
+
+
+def save_second(conn: psycopg.Connection, records: dict[int, dict]) -> None:
+    if records:
+        with conn.cursor() as cur:
+            cur.executemany("UPDATE esg.metrics SET second_read = %s WHERE id = %s", [(Jsonb(rec), mid) for mid, rec in records.items()])
+
+
+def stale_companies(conn: psycopg.Connection) -> list[int]:
+    """Companies whose figures have not been through today's checks yet."""
+    from .audit import VERSION
+    return [r["id"] for r in conn.execute(
+        """SELECT c.id FROM esg.companies c WHERE c.audit_version <> %s
+              AND EXISTS (SELECT 1 FROM esg.metrics m WHERE m.company_id = c.id AND m.method <> 'legacy') ORDER BY c.id""", (VERSION,)).fetchall()]
+
+
+def audit_company(conn: psycopg.Connection, company_id: int | list[int] | None = None, *, apply: bool = True, batch: int = 60) -> dict:
+    """Check figures against their own page and the same company's other figures: correct the ones whose printed scale
+    was not applied, and hold the ones that fail a check or that nothing proves (audit.py).
+
+    `company_id`: one company, a list of them, or None for all.
     Returns {"checked", "held", "new", "released", "companies", "by_rule": {rule: count},
-    "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)]}.
-    A no-op until the API has applied migration 018."""
-    from .audit import company_checks, doubtful_for_office, value_fix
-    rows = audit_rows(conn, company_id)
-    out = {"checked": len(rows), "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {}, "newly": {}}
+    "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)], "misfiled": {report id: whose}}.
+    A no-op until the API has applied migration 022."""
+    out = {"checked": 0, "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {},
+           "newly": {}, "misfiled": {}, "renamed": 0, "moved": 0, "years": 0}
+    if not checks_ready(conn):
+        return out
+    if company_id is None:
+        ids = [r["id"] for r in conn.execute("SELECT DISTINCT company_id AS id FROM esg.metrics WHERE method <> 'legacy' ORDER BY 1").fetchall()]
+    else:
+        ids = company_id if isinstance(company_id, list) else [company_id]
+    for i in range(0, len(ids), batch):
+        _audit_batch(conn, ids[i:i + batch], out, apply)
+    return out
+
+
+def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: bool) -> None:
+    from .audit import VERSION, settle
+    from .directory import aliases_of
+    from .evidence import look
+    from .flags import RULES_VERSION
+    rows = audit_rows(conn, ids)
+    texts = page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
+    misfiled = misfiled_reports(rows)
+    out["checked"] += len(rows)
+    out["misfiled"].update({rid: (o.other or o.verdict) for rid, o in misfiled.items()})
     by_company: dict[int, list[dict]] = {}
-    notes: dict[int, str] = {}
     for r in rows:
         by_company.setdefault(r["company_id"], []).append(r)
+    changes, fixed, named, moved, dated = [], [], [], [], []
+    touched: set[int] = set()
     for cid, rs in by_company.items():
-        fixes = {r["id"]: fix for r in rs if r["value"] is not None and (fix := value_fix(r))}
-        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-        checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), country=rs[0].get("country"))
-        # A correction is kept only when the corrected figure passes every check. Otherwise the stored value
-        # stays as it is and the figure is held: the scale is in doubt either way.
-        fixes = {i: f for i, f in fixes.items() if checks.get(i, ("",))[0] != "company"}     # another company's figure: held, not corrected
-        fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-        unfit = {i: ("scale", f"The unit beside it names a scale the stored value lacks, but with it applied: {checks[i][1]}") for i in fixes if i in checks}
-        for r in fixed:
-            if r["id"] in fixes and r["id"] not in unfit and (why := doubtful_for_office(r["metric"], r["value"], rs[0].get("sector"))):
-                unfit[r["id"]] = ("scale", why)
-        # One doubtful unit puts the report's other figures counted the same way in doubt too.
-        shaky = {r["report_id"] for r in rs if r["id"] in unfit and "in doubt" in unfit[r["id"]][1]}
-        unfit.update({r["id"]: ("scale", "The unit printed in this report is in doubt: another of its figures would be out of proportion with it.")
-                      for r in rs if r["id"] in fixes and r["id"] not in unfit and r["report_id"] in shaky})
-        if unfit:
-            fixes = {i: f for i, f in fixes.items() if i not in unfit}
-            fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else r for r in rs]
-            checks = company_checks(fixed, rs[0].get("sector"), rs[0].get("name"), pre=unfit, country=rs[0].get("country"))
+        also = [*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])]
+
+        def look_at(r: dict, name: str = rs[0]["name"], also: list[str] = also):
+            return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, aliases=also, doc_year=r.get("report_year"))
+        done = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
+                      misfiled={rid: o.reason() for rid, o in misfiled.items()})
+        checks, fixes = done.holds, done.values
+        named.extend((metric, rid) for rid, metric in done.metrics.items())
+        moved.extend((year, f"FY{year} (its column's heading)", rid) for rid, year in done.years.items())
+        dated.extend((year, rid) for rid, year in done.reports.items())
+        out["renamed"] += len(done.metrics)
+        out["moved"] += len(done.years)
+        out["years"] += len(done.reports)
+        if done.metrics or done.years or done.values or done.reports or any(r["report_id"] in misfiled and r["report_status"] == "processed" for r in rs):
+            touched.add(cid)
         for r in rs:
             if r["id"] in fixes:
-                out["fixes"].append((cid, r["id"], float(r["value"]), fixes[r["id"]][0]))
+                new, note = fixes[r["id"]]
+                fixed.append((new, note, r["id"]))
+                out["fixes"].append((cid, r["id"], float(r["value"]), new))
                 out["fixed"][r["id"]] = f"{r['metric']} {r['fiscal_year']} \"{r.get('raw_value')} {r.get('raw_unit')}\""
-                notes[r["id"]] = fixes[r["id"]][1]
         out["held"] += len(checks)
         out["companies"] += bool(checks)
         for rid, (rule, _) in checks.items():
@@ -896,17 +1021,36 @@ def audit_company(conn: psycopg.Connection, company_id: int | None = None, *, ap
                 out["newly"][r["id"]] = f"{r['metric']} {r['fiscal_year']} \"{str(r.get('raw_value'))[:16]}\" | {(r.get('quote') or '')[:110]}"
             elif not want:
                 out["released"] += 1
+            changes.append((want, r["id"]))
+            touched.add(cid)
             out["changes"].append((cid, r["id"], want))
-    if apply and (out["changes"] or out["fixes"]):
-        with conn.transaction():
-            # Sent as batches: one round trip per figure took eight minutes for 1,700 changes on 22 Dec.
-            with conn.cursor() as cur:
-                if out["fixes"]:
-                    cur.executemany("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'",
-                                    [(new, notes[mid], mid) for _, mid, _old, new in out["fixes"]])
-                if out["changes"]:
-                    cur.executemany("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", [(reason, mid) for _, mid, reason in out["changes"]])
-    return out
+    if not apply:
+        return
+    with conn.transaction():
+        # Only a worker that knows these rules may lift a hold: migration 022 refuses it to an older copy.
+        conn.execute("SELECT set_config('esg.checks', %s, true)", (str(VERSION),))
+        # Sent as batches: one round trip per figure took eight minutes for 1,700 changes on 22 Dec.
+        with conn.cursor() as cur:
+            if named:
+                cur.executemany("UPDATE esg.metrics SET metric = %s, is_primary = false WHERE id = %s AND status <> 'verified'", named)
+            if moved:
+                cur.executemany("UPDATE esg.metrics SET fiscal_year = %s, period_label = %s, is_primary = false WHERE id = %s AND status <> 'verified'", moved)
+            if fixed:
+                cur.executemany("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'", fixed)
+            if changes:
+                cur.executemany("UPDATE esg.metrics SET held_reason = %s WHERE id = %s", changes)
+            if dated:
+                cur.executemany("UPDATE esg.reports SET fiscal_year = %s WHERE id = %s", dated)
+            if misfiled:
+                cur.executemany("""UPDATE esg.reports SET owner = %s, status = CASE WHEN %s AND status = 'processed' THEN 'misfiled' ELSE status END
+                                    WHERE id = %s AND (owner IS DISTINCT FROM %s OR (%s AND status = 'processed'))""",
+                                [(Jsonb(o.record()), o.hidden, rid, Jsonb(o.record()), o.hidden) for rid, o in misfiled.items()])
+        if touched:
+            conn.execute("SELECT esg.recompute_primary(id) FROM unnest(%s::bigint[]) AS t(id)", (sorted(touched),))
+            # A signal about a figure that was corrected, moved or held is judged again by the next reflag.
+            conn.execute("""UPDATE esg.flags SET rules_version = %s WHERE company_id = ANY(%s) AND status = 'open' AND rules_version >= %s
+                               AND code IN ('YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT')""", (RULES_VERSION - 1, sorted(touched), RULES_VERSION))
+        conn.execute("UPDATE esg.companies SET audit_version = %s WHERE id = ANY(%s) AND audit_version <> %s", (VERSION, ids, VERSION))
 
 
 def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:
@@ -1027,7 +1171,7 @@ def register_local_report(conn: psycopg.Connection, *, company: dict, path: str,
     existing = conn.execute(
         "SELECT id, status FROM esg.reports WHERE company_id = %s AND file_sha256 = %s", (company["id"], sha256)
     ).fetchone()
-    if existing and existing["status"] in ("processed", "queued", "processing"):
+    if existing and existing["status"] in ("processed", "queued", "processing", "misfiled"):
         return existing["id"], None, False
     with conn.transaction():
         if existing:

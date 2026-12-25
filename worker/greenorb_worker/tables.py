@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
+from datetime import date
 
 from .metrics import METRICS, match_intensity, match_metric, not_a_figure, reads_as_sentence
 from .numbers import find_periods, is_null_token, parse_number
@@ -54,7 +55,8 @@ _FY_LIKE = re.compile(
     re.I,
 )
 _RATIO = re.compile(r"/\s*$|/\s*\w|\bper\b|intensity|revenue|turnover|\bk?g\s+of\s+co2", re.I)
-_PLAIN_YEAR = re.compile(r"^\(?(?:FY|CY)?\s*((?:19|20)\d{2})\)?\*?$", re.I)
+_PLAIN_YEAR = re.compile(r"^\(?(?:FY|CY)?\s*((?:19|20)\d{2})\)?\s*(?:[*†‡^¹²³⁴⁵⁶⁷⁸⁹]+|\(?base(?:line)?(?:\s+year)?\)?)?$", re.I)
+_NOTED_YEAR = re.compile(r"^((?:19|20)\d{2})[1-9]$")            # "20242": 2024 with note 2, when the other cells are years
 
 
 def _is_value_cell(c: Cell) -> bool:
@@ -93,6 +95,7 @@ class HeaderCol:
 def _header_columns(row: Row, doc_year: int | None) -> list[HeaderCol]:
     cols: list[HeaderCol] = []
     plain: list[tuple[Cell, int]] = []
+    noted: list[tuple[Cell, int]] = []
     for c in row.cells:
         t = c.text
         if _FY_LIKE.search(t) or re.search(r"(?:19|20)\d{2}\s*[-–/]\s*\d{2}", t):
@@ -108,16 +111,33 @@ def _header_columns(row: Row, doc_year: int | None) -> list[HeaderCol]:
         if m:
             plain.append((c, int(m.group(1))))
             continue
+        if (m := _NOTED_YEAR.match(t.strip())):
+            noted.append((c, int(m.group(1))))
+            continue
         if doc_year and _CURRENT.search(t) and not _FY_LIKE.search(t):
             cols.append(HeaderCol(c.xc, doc_year, "Current year", False))
         elif doc_year and _PREVIOUS.search(t) and not _FY_LIKE.search(t):
             cols.append(HeaderCol(c.xc, doc_year - 1, "Previous year", False))
-    if len(plain) >= 2:
-        years = [y for _, y in plain]
-        diffs = {abs(a - b) for a, b in zip(years, years[1:])}
-        if diffs and diffs <= {1}:  # consecutive years read as a header, not values
-            cols.extend(HeaderCol(c.xc, y, str(y), True) for c, y in plain)
+    if noted and plain:
+        both = sorted([*plain, *noted], key=lambda cy: cy[0].x0)
+        if {abs(a[1] - b[1]) for a, b in zip(both, both[1:])} == {1}:
+            plain = both
+    if len(plain) >= 2 and _runs_as_a_heading([y for _, y in plain], doc_year):
+        cols.extend(HeaderCol(c.xc, y, str(y), True) for c, y in plain)
     return cols
+
+
+def _runs_as_a_heading(years: list[int], doc_year: int | None) -> bool:
+    """Years that read as a heading and not as figures: one after the other, or in order with a base year or a target
+    beside them ("2012 2022 2023 2024", "2024 2023 2019 2030"). Left out until 25 Dec 2026, a base year's column was
+    taken for the year next to it."""
+    if {abs(a - b) for a, b in zip(years, years[1:])} <= {1}:
+        return True
+    latest = max(doc_year or 0, date.today().year)
+    if not all(1985 <= y <= 2060 for y in years):
+        return False
+    past = [y for y in years if y <= latest]                      # a year to come is a target's column
+    return len(past) >= 2 and len(set(past)) == len(past) and past in (sorted(past), sorted(past, reverse=True)) and latest - max(past) <= 12
 
 
 def _stack(upper: Row, lower: Row) -> Row:
@@ -438,7 +458,7 @@ def extract_page(page: Page, *, locale: str = "us", doc_year: int | None = None,
                 break
             trailing.append(t)
         context = " ".join([" ".join(c.text for c in units), below, *trailing])
-        if not intensity and mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)) and metric != "energy_renewable_pct":
+        if not intensity and mdef.family != "pct" and (_RATIO.search(context) or _RATIO.search(own)):
             if not re.search(r"break-?up", own + label_text, re.I):
                 continue
 

@@ -355,3 +355,43 @@ def test_a_confirmed_climate_claim_is_not_filed_from_stored_pages():
     claim = {"code": "NET_ZERO_NO_INTERIM", "evidence": {}, "company": "X", "page_count": 100}
     assert judge({**claim, "rules_version": 4}, {}, {}) == (KEEP, {})
     assert judge({**claim, "rules_version": 2}, {}, {})[0] == READER
+
+
+# ── the second, blind reading ──────────────────────────────────────────────────────────────────
+def _read_twice(figures, **row):
+    from greenorb_worker import second
+    r = {"id": 1, "metric": "ghg_scope1", "fiscal_year": 2023, "raw_value": "12,345", "value": 12_345_000.0, **row}
+    r["second_read"] = {"v": second.VERSION, "by": "t", "style": "us", "listed": len(figures), "figures": figures}
+    return second.verdict(r)["says"], second.settles(r), second.objection(r)
+
+
+def test_what_a_second_reading_settles_and_what_it_objects_to():
+    f = lambda **k: {"measure": "ghg_scope1", "year": 2023, "value": "12,345", "unit": "thousand tonnes CO2e", "covers": "company", **k}  # noqa: E731
+    assert _read_twice([f()]) == ("yes", {"label", "year", "unit"}, None)
+    assert _read_twice([f(unit=None)]) == ("yes", {"label", "year"}, None)
+    assert _read_twice([f(unit="tonnes")])[1] == {"label", "year"}                    # it saw another scale: the unit stays open
+    says, settled, why = _read_twice([f(covers="part", part="UK")])
+    assert says == "part" and not settled and "UK" in why
+    assert _read_twice([f(year=2022)])[0] == "year"
+    assert _read_twice([f(year=2022)], fiscal_year=2022)[0] == "yes"                   # moved to that year since: now they agree
+    assert _read_twice([f(measure="energy_total")])[0] == "measure"
+    assert _read_twice([f(value="99")])[0] == "other"
+    assert _read_twice([]) == ("absent", set(), None)                                  # silence proves nothing either way
+    assert _read_twice([f(measure="ghg_scope2_market", value="500")], metric="ghg_scope2", raw_value="500", value=500.0)[0] == "yes"
+    assert _read_twice([f(measure="ghg_scope2_market", value="500")], metric="ghg_scope2_location", raw_value="500", value=500.0)[0] == "measure"
+
+
+def test_two_readers_have_to_agree():
+    from greenorb_worker import second
+    from greenorb_worker.audit import settle
+    from greenorb_worker.evidence import look
+    page = "Emissions 2023 2022\nHeadquarters team Scope 1 emissions (tonnes CO2e) 1,200 1,100"
+    row = lambda i, y, v: {"id": i, "metric": "ghg_scope1", "fiscal_year": y, "value": float(v.replace(",", "")), "raw_value": v, "raw_unit": "tonnes", "method": "table",  # noqa: E731
+                           "period_label": str(y), "quote": "Headquarters team Scope 1 emissions (tonnes CO2e) | 1,200 1,100", "report_id": 5, "page": 3, "report_year": 2023, "rank": [1, 0, 900]}
+    rows = [row(1, 2023, "1,200"), row(2, 2022, "1,100")]
+    see = lambda r: look(r, page)  # noqa: E731
+    assert set(settle(rows, look_at=see).holds) == {1, 2}                              # "headquarters team": a word nobody accounts for
+    said = lambda y, v, **k: {"v": second.VERSION, "by": "t", "style": "us", "listed": 2, "figures": [{"measure": "ghg_scope1", "year": y, "value": v, "covers": "company", **k}]}  # noqa: E731
+    rows[0]["second_read"], rows[1]["second_read"] = said(2023, "1,200"), said(2022, "1,100", covers="part", part="Headquarters")
+    holds = settle(rows, look_at=see).holds
+    assert set(holds) == {2} and holds[2][0] == "second"

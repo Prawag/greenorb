@@ -165,7 +165,8 @@ describe('ask planning and verification', () => {
     expect(planQuestion('What were Scope 1 and Scope 2 emissions in FY2023-24?')).toMatchObject({ years: [2024], intent: 'value' });
     expect(planQuestion('What were Scope 1 and Scope 2 emissions in FY2023-24?').metrics).toEqual(expect.arrayContaining(['ghg_scope1', 'ghg_scope2', 'ghg_scope12_total']));
     expect(planQuestion('How has water consumption changed since 2021?')).toMatchObject({ metrics: ['water_consumption', 'water_withdrawal'], years: [2021], intent: 'trend' });
-    expect(planQuestion('How much renewable energy is used?').metrics).toEqual(['energy_renewable_pct']);
+    expect(planQuestion('How much renewable energy is used?').metrics).toEqual(['energy_renewable_pct', 'electricity_renewable_pct']);
+    expect(planQuestion('What share of its electricity is renewable?').metrics[0]).toBe('electricity_renewable_pct');
     expect(planQuestion('What climate targets are set?').intent).toBe('narrative');
     expect(planQuestion('Who assured the emissions data?').intent).toBe('narrative');
     expect(planQuestion('Why did Scope 1 rise?').intent).toBe('narrative');

@@ -246,16 +246,30 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
     return 0
 
 
-def cmd_audit(settings: Settings, apply: bool) -> int:
-    """Cross-check every company's figures against its own other years and hold the ones that disagree
-    (see audit.py). A dry run by default; holds are lifted again when the figures agree."""
+def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
+    """Check every figure against its own page and the company's other figures (audit.py), correct what the page settles
+    and hold what nothing proves. A dry run by default, over all companies. With --apply only companies that have not been
+    through the current checks are read from the database; --all reads every company again."""
+    from .directory import tidy
     conn = _connect(settings)
-    if not db.has_column(conn, "metrics", "held_reason"):
-        print("The API has not applied migration 018 yet; nothing to cross-check.")
+    if not db.checks_ready(conn):
+        print("The API has not applied migration 022 yet; nothing to check.")
         return 0
-    res = db.audit_company(conn, None, apply=apply)
-    print(f"Cross-checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
-          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied.")
+    todo = tidy(conn, apply=apply, force=not apply)
+    if todo and any(todo[k] for k in ("country", "aliases", "merge")):
+        print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['aliases'])} other names, {len(todo['merge'])} double entries merged.")
+        for keep, name, _dup, other in todo["merge"][:100]:
+            print(f"  {other} is {name}")
+    ids = db.stale_companies(conn) if apply and not everything else None
+    if ids is not None and not ids:
+        print("Every company's figures have been through the current checks.")
+        conn.close()
+        return 0
+    res = db.audit_company(conn, ids, apply=apply)
+    print(f"Checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
+          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied, "
+          f"{res['moved']:,} moved to the year over their column, {res['renamed']:,} given the measure their label names, "
+          f"{res['years']:,} reports with a corrected year, {len(res['misfiled']):,} reports that are not the company's own.")
     if res["by_rule"]:
         print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}
@@ -284,6 +298,53 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
                 print(f"  RELEASED {names.get(cid, cid)!s:.38} #{mid}")
     if not apply:
         print("\nNothing was changed. Add --apply to correct and hold these figures.")
+    conn.close()
+    return 0
+
+
+def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
+    """Have a language model read pages again, blind, and compare what it lists with the stored figures (second.py). A few
+    pages per run, inside the free allowance that reading new reports needs too. With --apply the readings are stored and
+    the companies' figures go through the checks again."""
+    from collections import Counter
+
+    from .llm import LLMClient, LLMUnavailable
+    from .second import VERSION, second_reading, verdict
+
+    conn = _connect(settings)
+    llm = LLMClient(settings)
+    if not db.has_column(conn, "metrics", "second_read"):
+        print("The API has not applied migration 022 yet; nothing to read again.")
+        return 0
+    if not llm.configured:
+        print("No language model is configured; nothing to read again.")
+        return 0
+    said: Counter[str] = Counter()
+    companies: set[int] = set()
+    done = 0
+    for p in db.pages_to_read_again(conn, pages):
+        if _stop:
+            break
+        text = db.page_texts(conn, {(p["report_id"], p["page"])}).get((p["report_id"], p["page"]))
+        if not text:
+            records = {f["id"]: {"v": VERSION, "by": "no text stored", "listed": 0, "figures": []} for f in p["figures"]}
+        else:
+            try:
+                records = second_reading(llm, p["name"], text, p["figures"])
+            except LLMUnavailable as exc:
+                log.info("Second readings stop here: %s", str(exc)[:160])
+                break
+        done += 1
+        for f in p["figures"]:
+            v = verdict({**f, "second_read": records[f["id"]]})
+            said[v["says"]] += 1
+        if apply:
+            db.save_second(conn, records)
+            companies.add(p["company_id"])
+    print(f"Pages read a second time: {done}. " + ", ".join(f"{k} {n}" for k, n in said.most_common()))
+    if apply and companies:
+        res = db.audit_company(conn, sorted(companies))
+        print(f"Their companies' figures checked again: {res['released']:,} released, {res['new']:,} newly held.")
     conn.close()
     return 0
 
@@ -1028,8 +1089,12 @@ def main(argv: list[str] | None = None) -> int:
     rf = sub.add_parser("reflag", help="re-check stored signals against the current rules (dry run; no LLM)")
     rf.add_argument("folder", nargs="?", default=None, help="folder of PDFs: also recompute claim signals from each report's full text")
     rf.add_argument("--apply", action="store_true", help="save the decisions")
-    au = sub.add_parser("audit", help="hold figures that disagree with the same company's other years (dry run)")
-    au.add_argument("--apply", action="store_true", help="hold them back from public pages")
+    au = sub.add_parser("audit", help="check every figure against its page and the company's other figures (dry run)")
+    au.add_argument("--apply", action="store_true", help="correct and hold them; only companies not yet checked under the current rules")
+    au.add_argument("--all", action="store_true", help="with --apply: check every company again")
+    sr = sub.add_parser("second", help="have a language model read pages again, blind, and compare (dry run)")
+    sr.add_argument("--pages", type=int, default=12, help="pages per run (default 12)")
+    sr.add_argument("--apply", action="store_true", help="store the readings and check the figures again")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
@@ -1077,7 +1142,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reflag":
         return cmd_reflag(settings, args.folder, args.apply)
     if args.cmd == "audit":
-        return cmd_audit(settings, args.apply)
+        return cmd_audit(settings, args.apply, args.all)
+    if args.cmd == "second":
+        return cmd_second(settings, args.pages, args.apply)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":

@@ -206,6 +206,9 @@ class LLMClient:
             try:
                 r = self._post(f"{p.base_url}/chat/completions", body, {"authorization": f"Bearer {p.api_key}"})
             except httpx.HTTPError as exc:
+                # A model that takes over a minute to answer is overloaded: its lighter sibling usually is not.
+                if isinstance(exc, httpx.ReadTimeout) and patient and self._switch_model(p, "busy"):
+                    continue
                 return -1, f"unreachable ({type(exc).__name__})"
             code, full = r.status_code, r.text
             text = full[:300]

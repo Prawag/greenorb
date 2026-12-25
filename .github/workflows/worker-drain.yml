@@ -49,15 +49,16 @@ jobs:
         run: sudo apt-get install -y tesseract-ocr >/dev/null && pip install --require-hashes -r requirements.lock
       - if: steps.cfg.outputs.skip != 'true' && inputs.check_only
         working-directory: worker
-        # A dry run of the cross-checks on the stored figures: counts by check and a few examples of each.
+        # A dry run of the checks on every stored figure: what would be corrected and held, and why. It reads about
+        # 20 MB from the database, so it is started by hand and not on the schedule.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m greenorb_worker audit
       - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
         working-directory: worker
-        # Accuracy first, before anything new is read. Both are quick, change nothing when there is nothing to
-        # do, and use no LLM: correct and hold stored figures that fail the cross-checks (audit.py), then
-        # re-check stored signals against the current rules (a signal on a held figure is not a signal).
+        # Accuracy first, before anything new is read. Both are quick and use no language model: check the figures of
+        # companies that have not been through the current checks (audit.py), then re-judge the signals about figures
+        # that were corrected or held. When nothing is waiting, each reads one small answer from the database.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
@@ -76,3 +77,12 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m greenorb_worker provenance --urls --limit 15
+      - if: steps.cfg.outputs.skip != 'true' && !inputs.check_only
+        working-directory: worker
+        # With what is left of the free language-model allowance, have some pages read a second time, blind: a figure
+        # both readers agree on is shown, one they disagree on is held (second.py).
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 12 }} --apply
