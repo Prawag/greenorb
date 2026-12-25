@@ -75,7 +75,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 8 }} --apply
+        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 20 }} --apply
       - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
         working-directory: worker
         env:
