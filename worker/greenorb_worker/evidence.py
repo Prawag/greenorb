@@ -443,7 +443,7 @@ def _lost_scale(raw_unit: str | None, unit: UnitMatch, where: str, value: float,
     """The unit found is the one the value was worked out with, times a scale ("tonnes" read, "thousand tonnes" printed), or
     the row itself prints it and none was read. Another base unit in a caption (MWh above, GJ read) is a disagreement
     to settle, not a scale to apply; and a scale is never taken away: the first reading saw it somewhere."""
-    if abs(printed * unit.factor / value / 0.907185 - 1) < 0.002:
+    if value and abs(printed * unit.factor / value / 0.907185 - 1) < 0.002:
         return True                            # US tons read as tonnes: 9% less
     if printed * unit.factor <= value:
         return False
