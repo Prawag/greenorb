@@ -621,6 +621,24 @@ def test_a_report_is_not_moved_to_a_company_that_has_it(conn):
     assert _row(conn, "reports", r)["company_id"] == a
 
 
+def test_which_pages_a_second_reader_is_shown(conn):
+    from greenorb_worker import second
+    before = {(p["report_id"], p["page"]) for p in db.pages_to_read_again(conn, 1000)}
+    c, r = _report(conn, "Second Look Co", status="processed", fiscal_year=2024)
+    shown = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2023, 2024), (1_100, 1_200), page=11)
+    waits = _from_table(conn, c, r, "ghg_scope3", "Scope 3", (2024,), (9_000,), page=12)
+    other = _from_table(conn, c, r, "energy_total", "Total energy", (2024,), (5_000,), page=13)
+    with conn.transaction():
+        conn.execute("SELECT set_config('esg.checks', 'test', true)")
+        conn.execute("UPDATE esg.metrics SET held_reason = NULL WHERE id = ANY(%s)", (list(shown.values()),))
+        conn.execute("UPDATE esg.metrics SET held_reason = 'Not shown until it is confirmed: the year is not printed over it.' WHERE id = ANY(%s)", (list(waits.values()),))
+        conn.execute("UPDATE esg.metrics SET held_reason = 'Not shown until it is confirmed: 4 rows of the page carry this label, and nothing says this one is the whole company''s.' WHERE id = ANY(%s)", (list(other.values()),))
+    asked = lambda: {p["page"] for p in db.pages_to_read_again(conn, 1000) if p["report_id"] == r}  # noqa: E731
+    assert asked() == {11, 12} and (r, 11) not in before
+    db.save_second(conn, {i: {"v": second.VERSION, "by": "t", "figures": []} for i in shown.values()})
+    assert asked() == {12}                                                              # read once, not asked again
+
+
 def test_history_holds_only_earlier_reports(conn):
     c, early = _report(conn, "History Co", status="processed", fiscal_year=2024)
     late = conn.execute("""INSERT INTO esg.reports (company_id, source_type, source_url, status, fiscal_year)

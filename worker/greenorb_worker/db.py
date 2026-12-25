@@ -923,20 +923,24 @@ def checks_ready(conn: psycopg.Connection) -> bool:
 
 
 def pages_to_read_again(conn: psycopg.Connection, limit: int) -> list[dict]:
-    """Pages for a second reading (second.py), a page's figures together: first those with figures the public sees, the
-    latest years first; then those with figures that only wait for proof."""
+    """Pages for a second reading (second.py), a page's figures together: in turn one with figures the public sees and one
+    whose figures wait for just this, the latest years first. A figure that waits for something a second reading cannot
+    settle (whether it is the whole company's, a unit that does not fit) is not asked about."""
     from .second import MEASURES, VERSION
     return conn.execute(
-        """SELECT m.report_id, m.page, m.company_id, c.name,
-                  jsonb_agg(jsonb_build_object('id', m.id, 'metric', m.metric, 'fiscal_year', m.fiscal_year, 'raw_value', m.raw_value) ORDER BY m.id) AS figures
-             FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
-            WHERE m.page IS NOT NULL AND m.status = 'extracted' AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND r.status = 'processed'
-              AND m.metric = ANY(%s) AND m.raw_value IS NOT NULL
-              AND (m.held_reason IS NULL OR m.held_reason LIKE 'Not shown until it is confirmed%%')
-            GROUP BY m.report_id, m.page, m.company_id, c.name
-           HAVING bool_or(m.second_read IS NULL OR (m.second_read->>'v')::int <> %s)
-            ORDER BY bool_or(m.held_reason IS NULL) DESC, max(m.fiscal_year) DESC, count(*) DESC, m.report_id, m.page
-            LIMIT %s""", (list(MEASURES), VERSION, limit)).fetchall()
+        """WITH pages AS (
+             SELECT m.report_id, m.page, m.company_id, c.name, bool_or(m.held_reason IS NULL) AS shown, max(m.fiscal_year) AS latest, count(*) AS n,
+                    jsonb_agg(jsonb_build_object('id', m.id, 'metric', m.metric, 'fiscal_year', m.fiscal_year, 'raw_value', m.raw_value) ORDER BY m.id) AS figures
+               FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+              WHERE m.page IS NOT NULL AND m.status = 'extracted' AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND r.status = 'processed'
+                AND m.metric = ANY(%s) AND m.raw_value IS NOT NULL
+                AND (m.held_reason IS NULL OR (m.held_reason LIKE 'Not shown until it is confirmed%%'
+                     AND m.held_reason NOT LIKE '%%nothing says this one is the whole company%%' AND m.held_reason NOT LIKE '%%does not follow from it%%'))
+              GROUP BY m.report_id, m.page, m.company_id, c.name
+             HAVING bool_or(m.second_read IS NULL OR (m.second_read->>'v')::int <> %s)),
+           turns AS (SELECT *, row_number() OVER (PARTITION BY shown ORDER BY latest DESC, n DESC, report_id, page) AS turn FROM pages)
+           SELECT report_id, page, company_id, name, figures FROM turns ORDER BY turn, shown DESC LIMIT %s""",
+        (list(MEASURES), VERSION, limit)).fetchall()
 
 
 def save_second(conn: psycopg.Connection, records: dict[int, dict]) -> None:
