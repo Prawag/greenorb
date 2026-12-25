@@ -37,6 +37,10 @@ The checks, all on public figures only (company_checks runs them in this order):
   total_vs_parts A Scope 1 + 2 total smaller than that year's Scope 1, or far from the sum of Scope 1 and Scope 2
                  (1.5 times with one Scope 2 reading, 10% when both methods are known), is held; the sum of
                  the parts is shown in its place.
+  method         Scope 1 and 2 together, with the electricity counted by location in some years and by contract in others:
+                 the method with more years stays, so that a change of method never reads as a change of emissions.
+  two_series     One report prints two different series for a measure (the statutory form for the parent company, a
+                 table for the group; both railways of a merger): one of them stays, whole.
   sector         Own-operations emissions no bank, insurer or software firm has: the largest banks in the
                  world report well under 0.2 Mt of Scope 1. A figure above the ceiling is financed emissions,
                  kilograms, or another company's number.
@@ -47,7 +51,7 @@ import csv
 import math
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -312,6 +316,88 @@ def above_the_location_based(rows: list[dict]) -> dict[int, str]:
     return out
 
 
+_A_METHOD = re.compile(r"\b(?:location|market)\b|\b(?:LBM?|MBM?)\b", re.I)
+
+
+def _method_of(r: dict) -> str | None:
+    """"location" or "market" where the row's own label names one of the two ways to count bought electricity."""
+    label = str(r.get("quote") or "").split(" | ")[0]
+    said = {"location" if m.group(0)[0] in "lL" else "market" for m in _A_METHOD.finditer(label)} if not label.startswith("…") else set()
+    return said.pop() if len(said) == 1 else None
+
+
+def one_method_for_the_total(rows: list[dict]) -> dict[int, str]:
+    """Scope 1 and 2 together come in two totals, with the electricity counted by location or by contract. A company's
+    years have to be counted one way, or the change of method reads as a change of emissions: Danaher's 335,510 t
+    (location) of 2020 before 295,170 t (market) of 2021. The method with more years stays."""
+    totals = [r for r in rows if r["metric"] == "ghg_scope12_total" and r["value"] and not r.get("verified")]
+    row_of = lambda r: (r.get("report_id"), r.get("page"), r.get("quote"))  # noqa: E731
+    other = {"location": "market", "market": "location"}
+    told: dict[tuple, set[str]] = {}
+    for r in totals:
+        if (how := _method_of(r)):
+            told.setdefault(row_of(r), set()).add(how)
+    named = {k: next(iter(v)) for k, v in told.items() if len(v) == 1}
+    # A row that does not say is of the method whose numbers it repeats; beside another number of that year, of the other
+    # one; and otherwise of the one its own report's Scope 1 and Scope 2 add up to.
+    guessed: dict[tuple, set[str]] = {}
+    for r in totals:
+        if row_of(r) in named:
+            continue
+        beside = [(named[row_of(o)], o["value"]) for o in totals if row_of(o) in named and o["fiscal_year"] == r["fiscal_year"]]
+        same = {how for how, v in beside if _near(r["value"], v, 0.001)}
+        apart = {other[how] for how, v in beside if not _near(r["value"], v, 0.005)}
+        if not beside:
+            ones = [o["value"] for o in rows if o["metric"] == "ghg_scope1" and o["fiscal_year"] == r["fiscal_year"] and o.get("report_id") == r.get("report_id")]
+            for how in other:
+                if any(_near(a + o["value"], r["value"], 0.001) for a in ones for o in rows
+                       if o["metric"] == f"ghg_scope2_{how}" and o["fiscal_year"] == r["fiscal_year"] and o.get("report_id") == r.get("report_id")):
+                    same.add(how)
+        guessed.setdefault(row_of(r), set()).update(same or apart)
+    how_of = {**{k: next(iter(v)) for k, v in guessed.items() if len(v) == 1}, **named}
+    years = {how: {r["fiscal_year"] for r in totals if how_of.get(row_of(r)) == how} for how in other}
+    if not all(years.values()):
+        return {}
+    chosen = max(other, key=lambda how: (len(years[how]), max(years[how]), how == "market"))
+    return {r["id"]: f"This total counts the electricity {other[chosen]}-based. The company's Scope 1 and 2 are shown {chosen}-based, so that every year is counted the same way."
+            for r in totals if how_of.get(row_of(r)) == other[chosen]}
+
+
+def two_series_in_a_report(rows: list[dict]) -> dict[int, str]:
+    """One report, two series for one measure: NTPC's statutory form counts NTPC alone (313.8 Mt), its climate table the
+    group (352.5 Mt); Canadian Pacific Kansas City prints both railways. One year of the first and the next of the second
+    would read as a change. The series that adds up stays, then the one that more of the company's reports repeat, then the
+    one with more years, then the larger: a part is smaller than the whole."""
+    out: dict[int, str] = {}
+    series: dict[tuple, dict[tuple, dict[int, dict]]] = {}
+    for r in rows:
+        if r["metric"] in METRICS and METRICS[r["metric"]].kind == "absolute" and r["value"] and r.get("page") and r.get("quote") and r.get("report_id") is not None:
+            series.setdefault((r["report_id"], r["metric"]), {}).setdefault((r["page"], r["quote"]), {}).setdefault(r["fiscal_year"], r)
+    for (report, metric), by_row in series.items():
+        def strength(k: tuple, shared: list[int]) -> tuple:
+            mine = by_row[k]                                                                        # noqa: B023
+            adds = sum(1 for y in shared if metric == "ghg_scope12_total" and any(                   # noqa: B023
+                _near(a["value"] + b["value"], mine[y]["value"], 0.001) for a in rows for b in rows
+                if a["metric"] == "ghg_scope1" and _kind(b["metric"]) == "scope2" and a["fiscal_year"] == b["fiscal_year"] == y and a.get("report_id") == b.get("report_id") == report))   # noqa: B023
+            repeats = {o["report_id"] for o in rows if o.get("report_id") != report and _kind(o["metric"]) == _kind(metric) and o["fiscal_year"] in shared          # noqa: B023
+                       and _near(o["value"], mine[o["fiscal_year"]]["value"], 0.0005)}
+            return adds, len(repeats), len(mine), sum(mine[y]["value"] for y in shared)
+        keys = list(by_row)
+        for i, a in enumerate(keys):
+            for b in keys[i + 1:]:
+                shared = [y for y in by_row[a] if y in by_row[b]]
+                unlike = [y for y in shared if not _near(by_row[a][y]["value"], by_row[b][y]["value"], 0.005) and not _as_printed(by_row[a][y], by_row[b][y])]
+                if not unlike:
+                    continue
+                best, less = sorted((a, b), key=lambda k: strength(k, unlike), reverse=True)        # noqa: B023
+                y = max(unlike)
+                why = f"The same report prints {by_row[best][y]['value']:,.0f} for {y} on page {best[0]}, in the series that is shown: this one counts a part of the company, or counts another way."
+                for year, r in by_row[less].items():
+                    if not r.get("verified") and (year in unlike or len(unlike) == len(shared)):
+                        out.setdefault(r["id"], why)
+    return out
+
+
 def beside_a_larger_total(rows: list[dict]) -> dict[int, str]:
     """A Scope 2 that is a fiftieth of the year's Scope 1 + 2, with no Scope 1 that makes up the rest: the offices of a
     company whose buildings emit 148,573 t."""
@@ -360,6 +446,24 @@ def a_part_elsewhere(rows: list[dict], found: dict[int, tuple[str, str]]) -> dic
                 said = _SURELY_A_PART.search(found[o["id"]][1]).group(0)
                 out[r["id"]] = (f"Another page of its reports prints this number as a part of the company "
                                 f"({'its ' + said.lower() if 'office' in said.lower() else 'biogenic emissions' if 'biogen' in said.lower() else found[o['id']][1].removeprefix('Read on its page: ').rstrip('.')}).")
+                break
+    return out
+
+
+def one_of_the_parts(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, str]:
+    """A figure that the company's reports print under a total, as "of which": FinecoBank's page for its offices ends in
+    "Total direct emissions - Scope 1 313", the group's on the next page in "Total Scope 1 344, of which FinecoBank offices 313"."""
+    out: dict[int, str] = {}
+    under: dict[tuple[str, int], list[tuple[dict, frozenset[str]]]] = {}
+    for t in rows:
+        if (k := looks.get(t["id"])) and k.parts and k.label != "part":
+            under.setdefault((_kind(t["metric"]), t["fiscal_year"]), []).append((t, frozenset(k.parts)))
+    digits = lambda x: re.sub(r"[^\d.]", "", str(x)).strip(".")  # noqa: E731
+    for r in rows:
+        for t, parts in under.get((_kind(r["metric"]), r["fiscal_year"]), ()):
+            if t is not r and r["value"] < t["value"] and (t.get("report_id"), t.get("page"), t.get("quote")) != (r.get("report_id"), r.get("page"), r.get("quote")) \
+                    and len(digits(r.get("raw_value")).replace(".", "").strip("0")) >= 2 and digits(r.get("raw_value")) in {digits(p) for p in parts}:
+                out[r["id"]] = f"One of the parts: its reports print it as \"of which\" under a total of {t['value']:,.0f}."
                 break
     return out
 
@@ -548,6 +652,60 @@ def look_fix(row: dict, look: "Look | None") -> tuple[float, str] | None:
     if not (lo <= look.value <= hi and plausible_for(row["metric"], look.value)):
         return None
     return round(look.value, 4), f"Corrected from {float(row['value']):,.6g}: {look.why.get('unit', 'the unit printed beside it is another one')}, and that had not been applied."
+
+
+SHORT_TON = 0.90718474
+_FOOTNOTE_MARKS = re.compile(r"[*†‡#^§]+")
+_SAYS_TONS = re.compile(r"\bshort\s+tons?\b|(?<!metric )\btons\b", re.I)
+
+
+def tons_or_tonnes(rows: list[dict]) -> dict[int, tuple[float, str]]:
+    """{figure id: (its value in tonnes, why)} where the company's reports print one year's figure in both units. "Total
+    Waste Generation 62,174" and "Total Waste Produced (Tons) 68,535" (Church & Dwight) differ by exactly a short ton: the
+    first is in tonnes, whatever the caption above it says, and the second in short tons, with every other year of its
+    row. Where one number stands under "metric tons" in most reports and under "short tons" in one (Adobe), most are right."""
+    row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
+    printed: dict[int, float] = {}
+    for r in rows:
+        if r["metric"] in METRICS and METRICS[r["metric"]].unit in ("t", "tCO2e") and METRICS[r["metric"]].kind == "absolute" and r["value"] and r.get("page") \
+                and (n := parse_number(_FOOTNOTE_MARKS.sub("", str(r.get("raw_value") or "")))) and n >= 500 and any(_near(float(r["value"]), n * f, 0.001) for f in (1, SHORT_TON)):
+            printed[r["id"]] = n
+    years: dict[tuple[str, int], list[dict]] = {}
+    for r in rows:
+        if r["id"] in printed:
+            years.setdefault((_kind(r["metric"]), r["fiscal_year"]), []).append(r)
+    says: dict[tuple, dict[str, int]] = {}
+    pairs: dict[tuple, int] = {}
+    for same in years.values():
+        for a in same:
+            for b in same:
+                if row_of(a) != row_of(b) and printed[a["id"]] >= 2_000 and abs(printed[b["id"]] * SHORT_TON - printed[a["id"]]) <= 1.0:
+                    key = (row_of(a), row_of(b))
+                    pairs[key] = pairs.get(key, 0) + 1
+                    if pairs[key] == 2 or pairs[key] == 1 and _SAYS_TONS.search(f"{b.get('quote') or ''} {b.get('raw_unit') or ''}"):
+                        says.setdefault(row_of(a), {})["tonnes"] = 1
+                        says.setdefault(row_of(b), {})["short tons"] = 1
+    unit = {k: next(iter(v)) for k, v in says.items() if len(v) == 1}
+    # The same number under both units: what the rows decided above say, else what more reports say.
+    for same in years.values():
+        by_number: dict[float, list[dict]] = {}
+        for r in same:
+            by_number.setdefault(printed[r["id"]], []).append(r)
+        for n, rs in by_number.items():
+            now = {row_of(r): "tonnes" if _near(float(r["value"]), n, 0.001) else "short tons" for r in rs}
+            told = {unit[k] for k in now if k in unit}
+            if len(set(now.values())) < 2 and not told:
+                continue
+            if not told:
+                reports = {u: {k[0] for k, w in now.items() if w == u} for u in ("tonnes", "short tons")}
+                most = max(reports, key=lambda u: len(reports[u]))
+                told = {most} if len(reports[most]) >= 2 and len(reports[most]) > len(reports["tonnes" if most != "tonnes" else "short tons"]) else set()
+            if len(told) == 1:
+                for k in now:
+                    unit.setdefault(k, next(iter(told)))
+    return {r["id"]: (printed[r["id"]] * (1 if unit[row_of(r)] == "tonnes" else SHORT_TON),
+                      f"the company's reports print this figure in tonnes and in short tons, and this row is in {unit[row_of(r)]}")
+            for r in rows if r["id"] in printed and row_of(r) in unit and not r.get("verified")}
 
 
 def year_fix(row: dict, look: "Look | None") -> int | None:
@@ -822,7 +980,8 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
             if twin[r["id"]]:
                 # Where the page names two scales, another report with the same slip does not say which one is right.
                 k = looks.get(r["id"])
-                out[r["id"]].add("label")
+                if any(_as_printed(r, o) or _near(r["value"], o["value"], 0.0005) for o in twins[r["id"]]):
+                    out[r["id"]].add("label")          # not 352,909 of electricity beside 353,716 of all of Scope 2 (Adient)
                 if not (k and k.unit == "conflict" and "two ways" not in k.why.get("unit", "")):
                     out[r["id"]].add("unit")
                 if any(_as_printed(r, o) for o in twins[r["id"]]):
@@ -1265,6 +1424,9 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
             hold(pid, "label", why)
         for pid, why in a_part_elsewhere(rows, found).items():
             hold(pid, "label", why)
+        if looks:
+            for pid, why in one_of_the_parts(live(), looks).items():
+                hold(pid, "label", why)
         for pid, why in one_year_twice(live()).items():
             hold(pid, "year", why)
         for pid, why in all_three_scopes([r for r in rows if r["id"] in found or not r.get("verified")]).items():
@@ -1380,6 +1542,11 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         hold(pid, "ratio", why)
     for pid, why in lost_shares(live()).items():
         hold(pid, "floor", why)
+    # Last, because the two totals and the two series prove each other's parts until here.
+    for pid, why in one_method_for_the_total(live()).items():
+        hold(pid, "method", why)
+    for pid, why in two_series_in_a_report(live()).items():
+        hold(pid, "two_series", why)
     return found
 
 
@@ -1421,10 +1588,20 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
             if look_at:
                 looks[r["id"]] = look_at(r)
     fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
+    tons = tons_or_tonnes(rows)
+    for r in rows:
+        if r["id"] in tons:
+            right, why = tons[r["id"]]
+            if _near(float(r["value"]), right, 0.001):
+                fixes.pop(r["id"], None)
+            else:
+                fixes[r["id"]] = (round(right, 4), f"Corrected from {float(r['value']):,.6g}: {why}.")
 
     def checked(pre: dict[int, tuple[str, str]] | None = None) -> tuple[list[dict], dict[int, tuple[str, str]]]:
         fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else dict(r) for r in rows]
         seen = {**looks, **{r["id"]: look_at(r) for r in fixed if r["id"] in fixes}} if look_at else None
+        if seen:                              # its unit is settled by the other report, not by the caption
+            seen.update({i: replace(seen[i], unit="row", value=None, near=False, why={k: v for k, v in seen[i].why.items() if k != "unit"}) for i in tons if i in seen})
         return fixed, company_checks([dict(r) for r in fixed], sector, name, pre=pre, country=country, looks=seen, misfiled=misfiled)
 
     fixed, checks = checked()
