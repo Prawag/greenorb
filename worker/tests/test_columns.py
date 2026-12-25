@@ -167,3 +167,29 @@ def test_columns_of_the_same_year():
     group = at("2024 2023 2024 2023", "12,368 12,758 11,271 11,524", "12,758", 2023)
     assert (group.kind, group.pair) == ("parts", 11524)
     assert at("2022 2021", "5,626.12 9,576.29 5,762.63 9,257.38", "5,762.63", 2021).pair == 9257.38
+
+
+def test_headings_with_units_quotes_and_notes():
+    assert runs("Parameter FY 2025-26 (in GJ) FY 2024-25 (in GJ)") == ((2026, 2025),)
+    assert runs("Parameter 2023-24 (MJ) 2022-23 (MJ)") == ((2024, 2023),)
+    assert runs("Parameter FY’2024-2025 FY’2023-24") == ((2025, 2024),)
+    assert runs("FY19 (BASELINE SCOPE FY20 (tCO2e) FY21 (tCO2e) FY22 (tCO2e) YEAR) (tCO2e)") == ((2019, 2020, 2021, 2022),)
+    assert at("Indicators Unit 2023 2024 2025", "1,2 5,347.64 3,666.11 10,197.29", "5,347.64", 2023).year == 2023        # notes 1 and 2
+    assert at("Items 2024 2023", "1 14.21 15.00", "15.00", 2023).year == 2023                                           # note 1
+    assert at("Items 2021 2022", "- 25,108 25,793", "25,793", 2022).year == 2022
+    assert at("Item 2020 2021 2022", "N/A 1,913,245 1,828,060", "1,913,245", 2021).year == 2021                         # nothing for 2020
+
+
+def test_a_heading_with_one_year():
+    page = ["Environmental Performance 2023", "GHG emissions (MT CO2e)", "Scope 1 12,345", "Emissions intensity (Scope 1+2 per sq. ft.) 0.02819", "Total energy use (kWh) 1,871,618,198"]
+    assert place(page, 4, ["1,871,618,198"], 0, 2023).year == 2023
+    p = place(["Parameter 2023", "(i) Surface water 0", "Total volume of water withdrawal 7,404.58"], 2, ["7,404.58"], 0, 2021)
+    assert (p.kind, p.year) == ("exact", 2023)
+    assert place(["We cut our emissions in 2021", "Scope 1 12,345"], 1, ["12,345"], 0, 2023).kind == "none"                # a sentence is no heading
+
+
+def test_years_that_say_whose_column_it_is():
+    assert runs("Greenhouse Gas Emissions (ton CO2e) 2020 TR 2021 TR 2022 TR 2022 RO 2022 Total (TR+RO)") == ((2020, 2021, 2022, 2022, 2022),)
+    assert runs("In 2020 and 2021 the plants were closed, 2022 saw them open") == ()
+    assert runs("Emission Profile for FY 23 Emission Profile for FY 24") == ((2023, 2024),)
+    assert [c.year for c in columns("RY-2023 RY-2022 RY-2021 2022-2023")] == [2023, 2022, 2021, None]

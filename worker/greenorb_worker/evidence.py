@@ -62,6 +62,17 @@ _NUM = re.compile(r"(?<![\w.,])[-–(]?\d[\d.,]*\d\)?|(?<![\w.,])[-–(]?\d\)?(?
 _MARKS = re.compile(r"[*†‡#^§]+$")
 
 
+_UNSEEN = re.compile(r"[\u200b-\u200f\u2060\ufeff\u00ad]")
+_TWICE = re.compile(r"\b(FY\s?'?\d{2,4}|(?:19|20)\d\d)\1\b", re.I)                     # "FY20FY20": bold print that is laid down twice
+_ASSURED = re.compile(r"(?<=\d)\s?[Δ∆◊]+(?!\s*\d)")                                       # "18,883Δ/83%": assured
+
+
+def clean(text: str) -> str:
+    """A page's text, or a stored quote, without what is printed but says nothing: marks nobody sees, a mark for
+    assurance against a figure, headings printed twice."""
+    return _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text)))
+
+
 def _tokens(line: str) -> list[str]:
     return [_MARKS.sub("", t) for t in line.split()]
 
@@ -727,7 +738,8 @@ def _look_at_denominator(out: Look, row: dict, lines: list[str], page_text: str,
 def look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
     """Ask the three questions of one stored figure. `row` has metric, fiscal_year, value, raw_value, raw_unit, quote,
     method and period_label; `style` is how the report prints numbers ("us" or "eu") when that is known."""
-    metric, quote, raw = row["metric"], row.get("quote") or "", str(row.get("raw_value") or "").strip()
+    metric, quote, raw = row["metric"], clean(row.get("quote") or ""), clean(str(row.get("raw_value") or "")).strip()
+    page_text = clean(page_text)
     family = METRICS[metric].family if metric in METRICS else ""
     out = Look()
     kind = METRICS[metric].kind if metric in METRICS else ""
@@ -995,10 +1007,13 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
                 out.why["year"] = f"the text after it says {out.fiscal_year}"
         elif named == {year} and (doc_year is None or doc_year - 3 <= year <= doc_year):
             out.year = NEARBY
-            out.firm = year in years_in(plain(line))
+            # On its own line, or the only year near it and the report's own as well.
+            out.firm = year in years_in(plain(line)) or doc_year == year
         elif not named and alone and doc_year == year:
             # The only figure of its row, with no year near it: the report's year, if the page or the report's tables say so.
-            out.year = REPORT if year in {y for x in lines for y in years_in(x)} else COVER
+            printed = {y for x in lines for y in years_in(plain(x))}
+            out.year = NEARBY if printed == {year} else REPORT if year in printed else COVER
+            out.firm = out.year == NEARBY           # the page prints no other year at all
         elif named and year not in named and len(named) == 1:
             out.year, out.fiscal_year = CONFLICT, next(iter(named))
             out.why["year"] = f"the only year printed near it is {out.fiscal_year}"
