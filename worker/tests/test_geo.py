@@ -45,3 +45,18 @@ def test_section_a_address_is_read_with_its_page_and_corporate_is_preferred():
     only_registered = open_document(make_pdf([a[:6]]))
     assert extract_hq(only_registered)["place"].city == "Mumbai"
     assert extract_hq(open_document(make_pdf([[(40, 80, "No addresses on this page, only narrative text about the year.")]]))) is None
+
+
+def test_a_pin_code_tells_towns_of_one_name_apart():
+    from greenorb_worker.geo import locate
+    assert locate("GIDA, Sahjanwa, Gorakhpur 273209, India").state == "Uttar Pradesh"
+    assert locate("Plot 5, Mumbai Highway, Peenya, Bengaluru - 560058").city == "Bengaluru"
+
+
+def test_the_cities_in_the_list_are_known():
+    from greenorb_worker.directory import facts
+    from greenorb_worker.geo import locate
+    for f in facts():
+        if f["city"]:
+            place = locate(f"{f['city']}, {f['country']}")
+            assert place and place.city == f["city"].split(",")[0], f["company"]

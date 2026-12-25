@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { WhoseReport } from './Report.jsx';
+import { WhoseReport, place } from './Report.jsx';
 
 const draw = (report) => renderToStaticMarkup(<WhoseReport report={{ id: 1, company: { name: 'Bank of Somewhere' }, ...report }} onChange={() => {}} />);
 
@@ -17,5 +17,12 @@ describe('whose report is this', () => {
   });
   it('stays away while a report is being read', () => {
     expect(draw({ status: 'queued' })).toBe('');
+  });
+});
+
+describe('the order of a report’s figures', () => {
+  it('puts emissions first and ratios last', () => {
+    const order = ['intensity_waste_revenue', 'revenue', 'energy_total', 'ghg_scope3', 'ghg_scope1'].sort((a, b) => place(a) - place(b));
+    expect(order.slice(0, 3)).toEqual(['ghg_scope1', 'ghg_scope3', 'energy_total']);
   });
 });

@@ -274,7 +274,7 @@ function Movers({ stats, delay }) {
   return (
     <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
       <div className="panel-head">
-        <div><h2>Largest changes in Scope 1</h2><div className="hint">On the previous year, same boundary. Jumps of five times or more are left to review.</div></div>
+        <div><h2>Largest changes in Scope 1</h2><div className="hint">On the previous year, both years printed in one row. Jumps of three times or more are left to review.</div></div>
       </div>
       {!stats ? <div className="panel-body"><Skel h={120} /></div> : (
         <table className="table dense glance">

@@ -1048,6 +1048,10 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
                 cur.executemany("""UPDATE esg.reports SET owner = %s, status = CASE WHEN %s AND status = 'processed' THEN 'misfiled' ELSE status END
                                     WHERE id = %s AND (owner IS DISTINCT FROM %s OR (%s AND status = 'processed'))""",
                                 [(Jsonb(o.record()), o.hidden, rid, Jsonb(o.record()), o.hidden) for rid, o in misfiled.items()])
+        if (hidden := [rid for rid, o in misfiled.items() if o.hidden]) and has_column(conn, "companies", "hq_source"):
+            # The address in somebody else's report is somebody else's too ("BSE" was placed at POWERGRID's in Gurugram).
+            conn.execute("""UPDATE esg.companies SET hq_city = NULL, hq_state = NULL, hq_address = NULL, hq_source = NULL, lat = NULL, lng = NULL, location_precision = NULL
+                             WHERE (hq_source->>'report_id')::bigint = ANY(%s) AND location_precision IS DISTINCT FROM 'exact'""", (hidden,))
         if touched:
             conn.execute("SELECT esg.recompute_primary(id) FROM unnest(%s::bigint[]) AS t(id)", (sorted(touched),))
             # A signal about a figure that was corrected, moved or held is judged again by the next reflag.

@@ -256,8 +256,8 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
         print("The API has not applied migration 022 yet; nothing to check.")
         return 0
     todo = tidy(conn, apply=apply, force=not apply)
-    if todo and any(todo[k] for k in ("country", "sector", "aliases", "merge")):
-        print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['sector'])} sectors, {len(todo['aliases'])} other names, "
+    if todo and any(todo[k] for k in ("country", "city", "sector", "aliases", "merge")):
+        print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['city'])} cities, {len(todo['sector'])} sectors, {len(todo['aliases'])} other names, "
               f"{len(todo['merge'])} double entries merged.")
         for keep, name, _dup, other in todo["merge"][:100]:
             print(f"  {other} is {name}")

@@ -13,6 +13,8 @@ import { Assurance, Basis, Empty, ErrorNotice, Notice, Panel, Skel, Source, Stat
 import { fmtDate, fmtFull, fmtUnit, timeAgo } from '../format.js';
 
 const ORDER = ['ghg_scope1', 'ghg_scope2_location', 'ghg_scope2_market', 'ghg_scope2', 'ghg_scope3', 'ghg_scope12_total', 'energy_total', 'energy_renewable_pct', 'electricity_renewable_pct', 'water_withdrawal', 'water_consumption', 'waste_generated'];
+/** Emissions first, then energy, water and waste; ratios, revenue and headcount after them. */
+export const place = (metric) => { const i = ORDER.indexOf(metric); return i < 0 ? ORDER.length : i; };
 const STAGES = { starting: 'Starting', fetch: 'Downloading', parse: 'Reading pages', extract: 'Extracting figures', validate: 'Checking for issues', index: 'Indexing text', store: 'Saving', done: 'Finished' };
 
 export function JobProgress({ job }) {
@@ -175,7 +177,7 @@ export default function Report() {
   const rejected = metrics.filter((m) => m.status === 'rejected').length;
   const visible = metrics
     .filter((m) => showRejected || m.status !== 'rejected')
-    .sort((a, b) => ORDER.indexOf(a.metric) - ORDER.indexOf(b.metric) || b.fiscal_year - a.fiscal_year || (b.is_primary - a.is_primary));
+    .sort((a, b) => place(a.metric) - place(b.metric) || b.fiscal_year - a.fiscal_year || (b.is_primary - a.is_primary));
   // A reviewer also receives notes on our own reading; they are listed apart and never counted as flags.
   const signals = flags.filter((f) => !f.audience || f.audience === 'signal');
   const notes = flags.filter((f) => f.audience && f.audience !== 'signal');

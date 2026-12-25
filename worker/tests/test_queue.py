@@ -510,11 +510,13 @@ def test_a_report_of_somebody_else_is_not_shown_and_a_reviewer_can_bring_it_back
     ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1 emissions", (2023, 2024), (1_100, 1_200))
     db.audit_company(conn, c)
     assert _held(conn, *ids.values()) == [None, None]
+    conn.execute("UPDATE esg.companies SET hq_city = 'Gurugram', lat = 28, lng = 77, location_precision = 'city', hq_source = %s WHERE id = %s", (db.Jsonb({"report_id": r}), c))
     from greenorb_worker.owner import Owner
     said = lambda o: conn.execute("UPDATE esg.reports SET owner = %s WHERE id = %s", (db.Jsonb(o.record()), r))  # noqa: E731
     said(Owner("other", other="Bank of Elsewhere", other_pages=40, pages=60))
     db.audit_company(conn, c)
     assert _row(conn, "reports", r)["status"] == "misfiled"
+    assert _row(conn, "companies", c)["hq_city"] is None                               # the address was somebody else's too
     assert all("Bank of Elsewhere" in x for x in _held(conn, *ids.values()))
     assert conn.execute("SELECT count(*) AS n FROM esg.public_metrics WHERE company_id = %s", (c,)).fetchone()["n"] == 0
     assert conn.execute("SELECT report_count FROM esg.company_summary WHERE company_id = %s", (c,)).fetchone()["report_count"] == 0
@@ -571,7 +573,7 @@ def test_the_directory_is_put_right_once_and_a_merge_keeps_everything(conn, monk
     _metric(conn, dup, r2, "waste_generated", 2024, 700, primary=False)
     conn.execute("INSERT INTO esg.products (company_id, report_id, ord, name) VALUES (%s, %s, 0, 'Pumps')", (dup, r2))
     monkeypatch.setattr(directory, "facts", lambda: [
-        {"company": "Alpha Works", "country": "Finland", "sector": "Capital goods", "also_known_as": ["AWX"], "same_as": ""},
+        {"company": "Alpha Works", "country": "Finland", "city": "Helsinki", "sector": "Capital goods", "also_known_as": ["AWX"], "same_as": ""},
         {"company": "Alpha Works Holdings Oy", "country": "Finland", "also_known_as": [], "same_as": "Alpha Works"},
         {"company": "Nobody Here", "country": "Peru", "also_known_as": [], "same_as": ""}])
     todo = directory.tidy(conn, apply=False)
@@ -579,7 +581,7 @@ def test_the_directory_is_put_right_once_and_a_merge_keeps_everything(conn, monk
     directory.tidy(conn, apply=True)
     assert _row(conn, "companies", dup) is None
     k = _row(conn, "companies", keep)
-    assert (k["country"], k["sector"]) == ("Finland", "Capital goods") and {"AWX", "Alpha Works Holdings Oy"} <= set(k["aliases"]) and k["audit_version"] == 0
+    assert (k["country"], k["hq_city"], k["sector"]) == ("Finland", "Helsinki", "Capital goods") and {"AWX", "Alpha Works Holdings Oy"} <= set(k["aliases"]) and k["audit_version"] == 0
     for table in ("reports", "metrics", "products"):
         assert conn.execute(f"SELECT count(*) AS n FROM esg.{table} WHERE company_id = %s AND ({'id' if table == 'reports' else 'report_id'}) = %s", (keep, r2)).fetchone()["n"] == 1, table
     assert directory.tidy(conn, apply=True) is None                                    # nothing new: one small row is read
