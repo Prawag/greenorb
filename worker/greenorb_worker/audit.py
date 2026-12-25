@@ -803,7 +803,7 @@ def _clusters(rows: list[dict], factor: float) -> list[list[dict]]:
     return out
 
 
-def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, looks: dict[int, "Look"] | None = None) -> dict[int, str]:
+def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, looks: dict[int, "Look"] | None = None, apart: dict[int, float] | None = None) -> dict[int, str]:
     """{figure id: reason} where the company's reports give different numbers for one metric and year.
 
     Two rows of one report with the same name and different numbers are the company and one of its parts (a segment, a
@@ -811,7 +811,9 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
     or that stands on more pages, or whose label says "total" or "group" when the other's does not, is the company's;
     when nothing tells them apart neither is shown. Between reports the later one is the company's current statement,
     unless the two are more than three times apart. A thousand times apart is one number that lost its scale: the row
-    that prints the scale is right. The company alone and the company with its subsidiaries are not rivals."""
+    that prints the scale is right. The company alone and the company with its subsidiaries are not rivals.
+    `apart` is filled with the figures that are three times or more away from the one that is right (or, when nothing
+    tells which is, from the larger one), and by how much."""
     settled, looks = settled or {}, looks or {}
     out: dict[int, str] = {}
     groups: dict[tuple[str, int], list[dict]] = {}
@@ -838,6 +840,8 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
             lost = [low] if stated[1] and not stated[0] else [low, high]
             for c in lost:
                 for r in c:
+                    if apart is not None and len(lost) == 1:
+                        apart[r["id"]] = fold
                     out[r["id"]] = (f"Another row gives about {fold:,.0f} times this for {year}" + (" and prints its scale; this one lost it." if len(lost) == 1 else
                                     ": one of the two has the wrong scale, and both print a unit."))
             continue
@@ -860,9 +864,13 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
                 if c is not best:
                     for r in c:
                         out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
+                        if apart is not None and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
+                            apart[r["id"]] = by
         else:
             for r in rs:
                 out[r["id"]] = f"The company's reports give {shown} for {year}, and nothing on their pages says which is the whole company's."
+                if apart is not None and (by := values[-1] / r["value"]) >= 3:
+                    apart[r["id"]] = by
     return {i: why for i, why in out.items() if not next(r for r in rows if r["id"] == i).get("verified")}
 
 
@@ -873,6 +881,23 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
     if ceiling and sector and OFFICE_SECTORS.search(sector) and value > ceiling / 3:
         return f"With the printed unit applied it would be {value:,.0f} t, more than a company in {sector} is likely to emit; the unit is in doubt."
     return None
+
+
+def beside_a_loser(rows: list[dict], found: dict[int, tuple[str, str]], apart: dict[int, float]) -> dict[int, str]:
+    """The other years of a row that lost the comparison: "Consumed energy - mobile sources | Total energy consumed 26,096
+    25,117 28,983", where another report gives fifty times the first of them. The row measures something else in every
+    column. A year for which a row of another table gives the same number stands on its own."""
+    row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
+    lost = {row_of(r): (r, apart[r["id"]]) for r in rows if r["id"] in apart}
+    out: dict[int, str] = {}
+    for r in rows:
+        if r["id"] in found or r.get("verified") or r.get("method") == "xbrl" or row_of(r) not in lost or not r.get("quote"):
+            continue
+        if any(row_of(o) not in lost and o["id"] not in found and o["metric"] == r["metric"] and o["fiscal_year"] == r["fiscal_year"] and _near(o["value"], r["value"]) for o in rows):
+            continue
+        l, by = lost[row_of(r)]
+        out[r["id"]] = f"The same row's figure for {l['fiscal_year']} is {by:,.3g} times away from the company's: this row is about something else."
+    return out
 
 
 def same_table_holds(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
@@ -1004,12 +1029,15 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                     out[y] = r
         return out
 
+    apart: dict[int, float] = {}
     for _ in range(8):
         before = len(found)
         if looks:
             for pid, hit in unproven_holds(live(), looks).items():
                 hold(pid, *hit)
-            for pid, why in rival_holds(live(), confirmations(live(), looks), looks).items():
+            for pid, why in rival_holds(live(), confirmations(live(), looks), looks, apart).items():
+                hold(pid, "rivals", why)
+            for pid, why in beside_a_loser(rows, found, apart).items():
                 hold(pid, "rivals", why)
         for pid, why in same_table_holds(rows, found).items():
             hold(pid, "label", why)
