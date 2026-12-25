@@ -112,6 +112,7 @@ _CONTRADICTS = {
     "energy": [
         (r"直接能|間接能|间接能|非?可再生", "a part"),
         (r"\bfuel\s+consumption\b(?!.*\b(?:electricity|purchased|and\s+energy|total\s+energy)\b)", "fuel only"),
+        (r"\benergy\s+(?:consumption|consumed|use|usage)\W{0,3}(?:purchased|grid|bought)\s+(?:electricity|power)\W*$", "one source of it: bought electricity"),
         (r"\bfrom\s+non[\s-]*renewable", "the non-renewable part"),
         (r"\bsent\s+out\b|\bsold\b|\bdeliver(?:ed|y)\b|\bexport", "energy supplied, not used"),
         (r"\bdegree[\s-]day|\bnormali[sz]ed\b|\blike[\s-]for[\s-]like\b", "an adjusted figure"),

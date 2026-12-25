@@ -1114,8 +1114,9 @@ def _clusters(rows: list[dict], factor: float) -> list[list[dict]]:
 def _the_parents_form(c: list[dict], clusters: list[list[dict]]) -> bool:
     """The rows of `c` are the statutory form's, and a table of the company's own gives at least 1.3 times as much: Adani
     Enterprises' form for 2024 has 61,204 t of Scope 2 for 2023 (the parent alone), its report for 2023 had 167,163 t."""
-    law = lambda rs: all(_FORM_ROW.search(r.get("quote") or "") for r in rs)  # noqa: E731
-    return law(c) and any(o is not c and not law(o) and min(r["value"] for r in o) >= 1.3 * max(r["value"] for r in c) for o in clusters)
+    year = lambda rs: max(r.get("report_year") or 0 for r in rs)  # noqa: E731
+    return all(_FORM_ROW.search(r.get("quote") or "") for r in c) and any(
+        o is not c and not any(_FORM_LIKE.search(r.get("quote") or "") for r in o) and min(r["value"] for r in o) >= 1.3 * max(r["value"] for r in c) and 0 < year(o) < year(c) for o in clusters)
 
 
 def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, looks: dict[int, "Look"] | None = None, apart: dict[int, float] | None = None,
@@ -1222,8 +1223,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
                         out[r["id"]] = f"The company's reports give {shown} for {year}; the evidence is better for {best[len(best) // 2]['value']:,.0f}."
                         if overtaken is not None and restated(best):
                             overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], since)
-                        elif overtaken is not None and _FORM_ROW.search(r.get("quote") or "") and not any(_FORM_ROW.search(b.get("quote") or "") for b in best) \
-                                and best[0]["value"] >= 1.5 * r["value"]:
+                        elif overtaken is not None and _the_parents_form(c, clusters) and best[0]["value"] >= 1.5 * r["value"]:
                             overtaken[r["id"]] = (best[len(best) // 2]["value"] / r["value"], 0)       # the statutory form counts the parent company alone
                         if apart is not None and (r.get("report_year") or 0) <= since and (by := max(r["value"], best[0]["value"]) / min(r["value"], best[0]["value"])) >= 3:
                             apart[r["id"]] = by
@@ -1295,14 +1295,17 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
 
 
 # A row of India's BRSR form or of Europe's ESRS tables: its label is defined by law, and every year's filing states two years.
-_FORM_ROW = re.compile(r"\(\s*A\s*\+\s*B|\bbreak-?\s*up\s+of\s+the\s+GHG|\(\s*i\s*\+\s*ii|\btotal\s+volume\s+of\s+water\s+(?:withdrawal|consumption)|\btotal\s+energy\s+consum\w+\s*\(\s*A", re.I)
+_FORM_ROW = re.compile(r"\(\s*A\s*\+\s*B|\bbreak-?\s*up\s+of\s+the\s+GHG|\(\s*i\s*\+\s*ii|\btotal\s+volume\s+of\s+water\s+(?:withdrawal|consumption)|\btotal\s+energy\s+consum\w+\s*\(\s*A\s*(?:\+|\||$)", re.I)
+# The same rows where the label was cut short or printed without the bracket: "Total Scope 2 emissions Metric tonnes of CO2 equivalent".
+_FORM_LIKE = re.compile(_FORM_ROW.pattern + r"|\btotal\s+scope\s*[123]\s+emissions?\b[^|]*(?:\|\s*)?\s*metric\s+tonnes\s+of\s+co\s?2", re.I)
 
 
 def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], overtaken: dict[int, tuple[float, int]]) -> dict[int, str]:
     """The years that only the replaced series has. China Pacific Insurance's Scope 2 for 2020 (102,556 t) stands beside
     99,993 t for 2021, which the next report puts at 196,889 t: kept, the change of counting reads as twice the emissions
     in one year. The same for the other years of a statutory form that counts the parent company alone. Two replaced years
-    have to say so, half as much again or more, or one, three times. A number that the newer report still prints stays."""
+    have to say so, half as much again or more, or one, three times. A number that the newer report still prints stays, and
+    so does one that makes no jump beside the newer figure of the year next to it."""
     row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
     lost: dict[tuple, dict[int, tuple[float, int]]] = {}
     for r in rows:
@@ -1313,6 +1316,10 @@ def counted_the_old_way(rows: list[dict], found: dict[int, tuple[str, str]], ove
         years = lost.get(row_of(r), {})
         by = [b for b, _ in years.values()]
         if years and r["fiscal_year"] not in years and (min(by) > 1 or max(by) < 1) and max(median(by), 1 / median(by)) >= (1.5 if len(by) > 1 or not all(y for _, y in years.values()) else 3.0):
+            near = min(years, key=lambda y: abs(y - r["fiscal_year"]))                               # noqa: B023
+            next_ = next(o["value"] for o in rows if row_of(o) == row_of(r) and o["fiscal_year"] == near and o["id"] in overtaken) * years[near][0]
+            if max(r["value"], next_) < 1.4 * min(r["value"], next_):
+                continue                       # no jump: the older report had only that one year wrong
             old.setdefault((r["metric"], r["fiscal_year"]), []).append((r["value"], years, max(y for _, y in years.values())))
     out: dict[int, str] = {}
     for r in rows:
@@ -1358,9 +1365,9 @@ def same_table_holds(rows: list[dict], found: dict[int, tuple[str, str]]) -> dic
     """Water withdrawn and consumed stand in one table. When the withdrawal of a page turns out to be a part's (sites in
     water-stressed areas, one of two rival tables), so is the consumption beside it, and the other way round."""
     partial = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] in found
-               and (found[r["id"]][0] == "rivals" or "water-stressed" in found[r["id"]][1])}
+               and (found[r["id"]][0] in ("rivals", "series") or "water-stressed" in found[r["id"]][1])}
     shown = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] not in found}
-    return {r["id"]: "It stands in the same table as a water figure that is only a part of the company's." for r in rows
+    return {r["id"]: "It stands in the same table as a water figure that is only a part of the company's, or lost its scale." for r in rows
             if r["metric"].startswith("water") and r["id"] not in found and r.get("page") and (r.get("report_id"), r.get("page")) in partial & shown}
 
 
@@ -1484,7 +1491,7 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
                     out[y] = r
         return out
 
-    read = lambda: [r for r in rows if found.get(r["id"], ("",))[0] not in ("owner", "company", "second", "year")]  # noqa: E731
+    read = lambda: [r for r in rows if found.get(r["id"], ("rivals",))[0] == "rivals"]  # noqa: E731
     apart: dict[int, float] = {}
     overtaken: dict[int, tuple[float, int]] = {}
     for _ in range(8):

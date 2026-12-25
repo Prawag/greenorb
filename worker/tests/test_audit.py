@@ -807,3 +807,10 @@ def test_the_form_of_the_parent_company_beside_the_groups_table():
     # Two forms: the later one is the company's current statement, whichever is larger.
     older = y(_line(3, 12, 26, "ghg_scope2", "Total Scope 2 emissions (Break-up of the GHG into CO2, CH4) | 167,163 214,762", {2022: (214_762.0, "2,14,762"), 2023: (167_163.0, "1,67,163")}), 2023)
     assert set(rival_holds(older + form)) == {older[1]["id"]}
+
+
+def test_bought_electricity_is_not_all_energy():
+    from greenorb_worker.labels import contradiction
+    assert contradiction("Total Energy Consumption Purchased Electricity", "energy_total")                    # Altria: 1,504,491 of 3,873,000 MMBtu
+    assert not contradiction("Total energy consumption (purchased electricity and natural gas)", "energy_total")
+    assert not contradiction("Total energy consumption", "energy_total")
