@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { KeyRound, LogOut } from 'lucide-react';
 import { Logo } from './Logo.jsx';
 import { Notice } from './ui.jsx';
-import { api, getToken, setToken } from '../api.js';
+import { api, signIn, signOut, upgradeToken } from '../api.js';
 
 const ReviewerCtx = createContext({ isReviewer: false, enabled: false, open: () => {}, signOut: () => {} });
 
@@ -20,7 +20,7 @@ export function ReviewerProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    check();
+    upgradeToken().finally(check);
     const on = () => check();
     window.addEventListener('greenorb:token', on);
     return () => window.removeEventListener('greenorb:token', on);
@@ -29,7 +29,7 @@ export function ReviewerProvider({ children }) {
   const value = {
     ...state,
     open: () => setDialog(true),
-    signOut: () => setToken(''),
+    signOut,
   };
   return (
     <ReviewerCtx.Provider value={value}>
@@ -42,7 +42,7 @@ export function ReviewerProvider({ children }) {
 export const useReviewer = () => useContext(ReviewerCtx);
 
 function TokenDialog({ onClose, enabled }) {
-  const [token, setTok] = useState(getToken());
+  const [token, setTok] = useState('');
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
 
@@ -50,15 +50,14 @@ function TokenDialog({ onClose, enabled }) {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    setToken(token.trim());
     try {
-      const r = await api('/auth/check');
-      if (!r.reviewer) {
-        setToken('');
-        setError(r.enabled ? 'That token was not accepted. Check for extra spaces and try again.' : 'Reviewer sign-in is turned off on this server (ADMIN_TOKEN is not set).');
-      } else onClose();
+      await signIn(token);
+      onClose();
     } catch (err) {
-      setError(err.message);
+      setError(
+        err.status === 401 ? 'That token was not accepted. Check for extra spaces and try again.'
+          : err.status === 503 ? 'Reviewer sign-in is turned off on this server (ADMIN_TOKEN is not set).' : err.message,
+      );
     } finally {
       setBusy(false);
     }
@@ -72,7 +71,7 @@ function TokenDialog({ onClose, enabled }) {
           <h2 id="rv-title" style={{ marginTop: 6 }}>Sign in as reviewer</h2>
           <p className="small muted">
             Reviewers can add reports, confirm or dismiss flags, and correct figures. Paste the reviewer token your
-            administrator gave you. It stays in this browser only.
+            administrator gave you. You stay signed in on this browser for 12 hours; the token itself is not kept.
           </p>
           {!enabled && <Notice tone="warn">Reviewer sign-in is turned off on this server.</Notice>}
           <div className="field">

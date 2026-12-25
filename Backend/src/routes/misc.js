@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { HttpError, isAdmin, notFound, parse, requireAdmin } from '../http.js';
 import { answerQuestion } from '../services/ask.js';
 import { MAX_COMPANIES, compareCompanies } from '../services/askCompare.js';
 import { sectorKey } from '../services/benchmarks.js';
+import { issueSession, visitorKey } from '../security.js';
 import { findCompany } from './companies.js';
 
 export function statsRouter({ db }) {
@@ -130,15 +131,17 @@ export function pipelineRouter({ db, config }) {
 
 export function askRouter({ db, config, llm, features }) {
   const r = Router();
-  const limiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: config.ASK_RATE_LIMIT_PER_MIN,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    skip: (req) => isAdmin(req, config),
-    message: { error: 'Too many questions. Please wait a minute.' },
-  });
-  r.post('/', limiter, async (req, res) => {
+  const skip = (req) => isAdmin(req, config);
+  const limit = (windowMs, n, error, keyGenerator = visitorKey(config)) =>
+    rateLimit({ windowMs, limit: n, keyGenerator, standardHeaders: 'draft-7', legacyHeaders: false, skip, message: { error } });
+  const DAY = 24 * 60 * 60 * 1000;
+  // Each question uses the site's free AI allowance, which one visitor must not be able to spend for everyone.
+  const limiter = [
+    limit(60 * 1000, config.ASK_RATE_LIMIT_PER_MIN, 'Too many questions. Please wait a minute.'),
+    limit(DAY, config.ASK_DAILY_LIMIT, 'You have asked a lot of questions today. Please come back tomorrow.'),
+    limit(DAY, config.ASK_DAILY_TOTAL, 'GreenOrb has answered all the questions it can today. Please come back tomorrow.', () => 'site'),
+  ];
+  r.post('/', ...limiter, async (req, res) => {
     const b = parse(
       z.object({
         company: z.string().trim().min(1).max(120),
@@ -158,7 +161,7 @@ export function askRouter({ db, config, llm, features }) {
     }
   });
   // The same question put to several companies: named ones (2 to 8), or the companies of a sector with the most figures.
-  r.post('/compare', limiter, async (req, res) => {
+  r.post('/compare', ...limiter, async (req, res) => {
     const b = parse(
       z.object({
         question: z.string().trim().min(3).max(500),
@@ -192,7 +195,9 @@ export function askRouter({ db, config, llm, features }) {
 
 export function healthRouter({ db, config, llm, features }) {
   const r = Router();
-  r.get('/', async (_req, res) => {
+  r.get('/', async (req, res) => {
+    // Which AI services and how large the database is are details for a reviewer, not for everyone.
+    const reviewer = isAdmin(req, config);
     let dbOk = false;
     try {
       await db.one('SELECT 1 AS ok');
@@ -203,7 +208,7 @@ export function healthRouter({ db, config, llm, features }) {
     let worker = null;
     let dbSizeMb = null;
     if (dbOk) {
-      dbSizeMb = await db
+      if (reviewer) dbSizeMb = await db
         .one(`SELECT round(pg_database_size(current_database()) / 1048576.0)::int AS mb`)
         .then((x) => x.mb)
         .catch(() => null);
@@ -221,12 +226,11 @@ export function healthRouter({ db, config, llm, features }) {
     res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'ok' : 'degraded',
       database: dbOk,
-      database_size_mb: dbSizeMb,
+      ...(reviewer ? { database_size_mb: dbSizeMb } : {}),
       version: '4.0.0',
       features: {
-        llm: llm.providers,
-        embeddings: llm.embeddingsProvider,
-        vector_search: features.vector,
+        ai_answers: llm.providers.length > 0,
+        ...(reviewer ? { llm: llm.providers, embeddings: llm.embeddingsProvider, vector_search: features.vector } : {}),
         public_ingest: config.PUBLIC_INGEST,
         reviewer_enabled: Boolean(config.ADMIN_TOKEN),
         max_upload_mb: config.MAX_UPLOAD_MB,
@@ -247,18 +251,13 @@ export function healthRouter({ db, config, llm, features }) {
 
 export function authRouter({ config }) {
   const r = Router();
-  // Token guesses: a handful per IP every 15 minutes is plenty for someone pasting their own.
-  const guesses = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 20,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    skip: (req) => !req.get('authorization'),
-    message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' },
-  });
-  // Lets the UI check a pasted reviewer token without performing an action.
-  r.get('/check', guesses, (req, res) => {
+  // Wrong tokens are counted for every endpoint in security.js (10 per 15 minutes).
+  r.get('/check', (req, res) => {
     res.json({ reviewer: isAdmin(req, config), enabled: Boolean(config.ADMIN_TOKEN) });
+  });
+  // The browser swaps the reviewer token for a session that expires, and keeps only the session.
+  r.post('/session', requireAdmin(config), (_req, res) => {
+    res.json(issueSession(config));
   });
   return r;
 }

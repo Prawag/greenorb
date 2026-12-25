@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { Router } from 'express';
 import multer from 'multer';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { HttpError, idParam, isAdmin, nameKey, notFound, pageQuery, parse, slugify } from '../http.js';
+import { HttpError, idParam, isAdmin, nameKey, notFound, pageQuery, parse, requireAdmin, slugify } from '../http.js';
+import { visitorAddress, visitorKey } from '../security.js';
 import { redactPaths } from '../redact.js';
 import { canonicalCountryName } from '../countries.js';
 import { enqueueReport } from './reports.js';
@@ -78,6 +79,7 @@ export function ingestRouter({ db, config }) {
   const limiter = rateLimit({
     windowMs: 60 * 60 * 1000,
     limit: config.INGEST_RATE_LIMIT_PER_HOUR,
+    keyGenerator: visitorKey(config),
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     skip: (req) => isAdmin(req, config),
@@ -86,7 +88,7 @@ export function ingestRouter({ db, config }) {
 
   const gate = (req, _res, next) => {
     if (config.PUBLIC_INGEST || isAdmin(req, config)) {
-      req.actor = isAdmin(req, config) ? 'reviewer' : `public:${req.ip}`;
+      req.actor = isAdmin(req, config) ? 'reviewer' : `public:${visitorAddress(req, config)}`;
       return next();
     }
     if (!config.ADMIN_TOKEN) return next(new HttpError(503, 'Ingestion is disabled: set ADMIN_TOKEN (or PUBLIC_INGEST=true) on the API server.'));
@@ -167,6 +169,8 @@ export function ingestRouter({ db, config }) {
 
 export function jobsRouter({ db, config }) {
   const r = Router();
+  // The queue shows which files are being read and what went wrong: for reviewers, unless anyone may submit.
+  if (!config.PUBLIC_INGEST) r.use(requireAdmin(config));
 
   r.get('/', async (req, res) => {
     const q = parse(pageQuery.extend({ status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'active']).optional() }), req.query);

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
-import { readUrl } from '../api.js';
+import { download } from '../api.js';
+import { companiesCsv, saveFile } from '../csv.js';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Assurance, Empty, ErrorNotice, PageHead, Pager, Panel, SkelRows } from '../components/ui.jsx';
 import { Sparkline, Delta } from '../components/Statement.jsx';
 import CompareAsk from '../components/CompareAsk.jsx';
+import { useReviewer } from '../components/Reviewer.jsx';
 import { fmtCompact } from '../format.js';
 
 // Every column the directory can show. `sort` is the API sort key; `fixed` columns cannot be hidden;
@@ -143,6 +145,24 @@ export default function Directory() {
   const { data, error, loading, reload } = useApi(`/companies?${qs}`);
   const exportQs = new URLSearchParams([...qs].filter(([k]) => !['page', 'limit'].includes(k)));
   const facets = useApi('/companies/facets').data;
+  const reviewer = useReviewer();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  // A visitor saves the rows they are looking at. The whole directory in one file is for reviewers.
+  const save = async () => {
+    const name = `greenorb-companies-${new Date().toISOString().slice(0, 10)}.csv`;
+    setSaveError(null);
+    if (!reviewer.isReviewer) return saveFile(name, new Blob([companiesCsv(data.data, window.location.origin)], { type: 'text/csv;charset=utf-8' }));
+    setSaving(true);
+    try {
+      saveFile(name, await download(`/companies/export.csv?${exportQs}`));
+    } catch (err) {
+      setSaveError(err);
+    } finally {
+      setSaving(false);
+    }
+    return undefined;
+  };
 
   const dir = (key) => order || (key === 'name' ? 'asc' : 'desc');
   const clickSort = (key) => (sort === key ? update({ order: dir(key) === 'asc' ? 'desc' : 'asc' }) : update({ sort: key, order: '' }));
@@ -152,11 +172,15 @@ export default function Directory() {
     <div className="content">
       <PageHead
         title="Companies"
-        actions={<a className="btn" href={readUrl(`/companies/export.csv?${exportQs}`)} download><Download aria-hidden /> Download CSV</a>}
+        actions={
+          <button className="btn" onClick={save} disabled={saving || !data?.data?.length} title={reviewer.isReviewer ? 'Every matching company, with all its columns' : 'The companies on this page'}>
+            <Download aria-hidden /> {saving ? 'Preparing…' : reviewer.isReviewer ? 'Download all (CSV)' : 'Save this page (CSV)'}
+          </button>
+        }
       >
         Latest reported figures per company. Emissions are in tonnes of CO₂-equivalent; open a company to see the source page for each figure.
       </PageHead>
-      <ErrorNotice error={error} onRetry={reload} />
+      <ErrorNotice error={error || saveError} onRetry={error ? reload : undefined} />
 
       <Panel flush>
         <div className="toolbar">

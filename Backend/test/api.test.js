@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { createDb } from '../src/db.js';
 import { hasVectorColumn, migrate } from '../src/migrate.js';
 import { createLlm } from '../src/services/llm.js';
-import { cachePolicy, clientKey, createApp, keySource } from '../src/app.js';
+import { cachePolicy, createApp } from '../src/app.js';
 import { csvCell } from '../src/routes/companies.js';
 import { redactPaths } from '../src/redact.js';
 import { checkPublicUrl } from '../src/routes/ingest.js';
@@ -42,7 +42,7 @@ describe('pure helpers', () => {
   });
 });
 
-describe('cache headers and rate-limit keys', () => {
+describe('cache headers', () => {
   const run = (method, path, headers = {}) => {
     const set = {};
     const req = { method, path, get: (h) => headers[h.toLowerCase()] };
@@ -57,19 +57,6 @@ describe('cache headers and rate-limit keys', () => {
     expect(run('GET', '/auth/check')).toBe('private, no-store');
     expect(run('GET', '/jobs/3')).toBe('private, no-store');
     expect(run('POST', '/ask')).toBe('no-store');
-  });
-  it('keys proxied reads by visitor and everything else by connection', () => {
-    const req = (method, fwd, real) => ({
-      method,
-      ip: '203.0.113.9',
-      get: (h) => (h === 'x-vercel-forwarded-for' ? fwd : h === 'x-real-ip' ? real : undefined),
-    });
-    expect(clientKey(req('GET', '198.51.100.7, 10.0.0.1'))).toBe('198.51.100.7');
-    expect(clientKey(req('POST', '198.51.100.7'))).toBe('203.0.113.9');
-    expect(clientKey(req('GET', undefined))).toBe('203.0.113.9');
-    expect(clientKey(req('GET', undefined, '198.51.100.8'))).toBe('198.51.100.8');
-    expect(clientKey(req('POST', undefined, '198.51.100.8'))).toBe('203.0.113.9');
-    expect(keySource(req('GET', '198.51.100.7'))[0]).toBe('visitor');
   });
 });
 
@@ -341,7 +328,7 @@ describe.skipIf(!url)('API (Postgres)', () => {
   let llmCalls = 0;
 
   beforeAll(async () => {
-    const config = loadConfig({ DATABASE_URL: url, ADMIN_TOKEN: TOKEN, NODE_ENV: 'test', GROQ_API_KEY: 'k', RATE_LIMIT_PER_MIN: '10000', ASK_RATE_LIMIT_PER_MIN: '1000' });
+    const config = loadConfig({ CACHE_TTL_MS: '0', DATABASE_URL: url, ADMIN_TOKEN: TOKEN, NODE_ENV: 'test', GROQ_API_KEY: 'k', RATE_LIMIT_PER_MIN: '10000', ASK_RATE_LIMIT_PER_MIN: '1000' });
     db = createDb(config);
     await db.query('DROP SCHEMA IF EXISTS esg CASCADE');
     await migrate(db, { log: () => {} });
@@ -381,7 +368,8 @@ describe.skipIf(!url)('API (Postgres)', () => {
     expect(r.body.company.slug).toBe('atul-ltd');
     reportId = r.body.report_id;
     companySlug = r.body.company.slug;
-    const job = await request(app).get(`/api/jobs/${r.body.job_id}`);
+    expect((await request(app).get(`/api/jobs/${r.body.job_id}`)).status).toBe(401);
+    const job = await request(app).get(`/api/jobs/${r.body.job_id}`).set(auth);
     expect(job.body.status).toBe('queued');
     const again = await request(app).post('/api/ingest').set(auth).field('company_name', 'ATUL LIMITED').attach('file', PDF, 'again.pdf');
     expect(again.status).toBe(200);
@@ -503,8 +491,12 @@ describe.skipIf(!url)('API (Postgres)', () => {
     const points = (after.metrics.find((m) => m.key === 'ghg_scope1')?.points || []).map((p) => p.id);
     expect(points).not.toContain(row.id);
     expect(points.length).toBeLessThan(s1.points.length + 1);
+    // The number itself never leaves the server for a visitor; a reviewer sees it with the reason.
     const report = (await request(app).get(`/api/reports/${row.report_id}`)).body;
-    expect(report.metrics.find((m) => m.id === row.id).held_reason).toMatch(/other years/);
+    expect(report.metrics.map((m) => m.id)).not.toContain(row.id);
+    expect(report.held_figures).toBe(1);
+    const full = (await request(app).get(`/api/reports/${row.report_id}`).set(auth)).body;
+    expect(full.metrics.find((m) => m.id === row.id).held_reason).toMatch(/other years/);
     expect(Number((await request(app).get('/api/stats')).body.totals.metrics_held)).toBe(1);
     expect((await request(app).get('/api/pipeline').set(auth)).body.held_figures).toMatchObject({ figures: 1, companies: 1 });
     await db.query(`UPDATE esg.metrics SET held_reason = NULL WHERE id = $1`, [row.id]);
@@ -558,7 +550,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
   let db;
   let app;
   beforeAll(async () => {
-    const config = loadConfig({ DATABASE_URL: url, ADMIN_TOKEN: TOKEN, NODE_ENV: 'test', RATE_LIMIT_PER_MIN: '10000' });
+    const config = loadConfig({ CACHE_TTL_MS: '0', DATABASE_URL: url, ADMIN_TOKEN: TOKEN, NODE_ENV: 'test', RATE_LIMIT_PER_MIN: '10000' });
     db = createDb(config);
     await migrate(db, { log: () => {} });
     app = createApp({ db, config, llm: createLlm(config), features: { vector: false } });
@@ -595,7 +587,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     expect(s.has_legacy_data).toBe(true);
     const list = await request(app).get('/api/companies?q=Legacy%20Only&has_data=true');
     expect(list.body.data).toHaveLength(0);
-    const health = await request(app).get('/api/health');
+    const health = await request(app).get('/api/health').set(auth);
     expect(typeof health.body.database_size_mb).toBe('number');
   });
 
@@ -757,7 +749,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     }
     const s = await db.one(`SELECT water_m3, water_withdrawal_m3, water_consumption_m3 FROM esg.company_summary WHERE company_id = $1`, [c.id]);
     expect(s).toEqual({ water_m3: 500000, water_withdrawal_m3: 500000, water_consumption_m3: 120000 });
-    const csv = (await request(app).get('/api/companies/export.csv?q=Water%20Co')).text;
+    const csv = (await request(app).get('/api/companies/export.csv?q=Water%20Co').set(auth)).text;
     expect(csv).toContain('Water withdrawn (m3),Water consumed (m3)');
     expect(csv).toContain(',500000,120000,');
   });
@@ -914,7 +906,7 @@ describe.skipIf(!url)('evidence pages and company merging (Postgres)', () => {
     const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
     await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote)
                     VALUES ($1, $2, 'ghg_scope1', 2024, 4321, 'tCO2e', 'table', 0.9, true, true, 4, 'q')`, [c.id, r.id]);
-    const res = await request(app).get('/api/companies/export.csv?sector=Metals');
+    const res = await request(app).get('/api/companies/export.csv?sector=Metals').set(auth);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/text\/csv/);
     expect(res.headers['content-disposition']).toMatch(/attachment; filename="greenorb-companies-/);

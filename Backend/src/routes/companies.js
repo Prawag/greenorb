@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { HttpError, notFound, pageQuery, parse, requireAdmin, slugify } from '../http.js';
+import { HttpError, isAdmin, notFound, pageQuery, parse, requireAdmin, slugify } from '../http.js';
 import { METRICS } from '../metrics.js';
 import { canonicalCountryName, resolveCountry } from '../countries.js';
 import { COMPANY_SERIES_SQL, PUBLIC_SERIES_SQL } from '../publicMetrics.js';
+import { redactPaths } from '../redact.js';
 import { buildSeries, deriveIntensity } from '../services/trends.js';
 import { benchmark, sectorKey } from '../services/benchmarks.js';
 import { MEASURES, aggregateRegions } from '../services/regions.js';
@@ -35,7 +36,8 @@ const listQuery = pageQuery.extend({
 const likeEscape = (s) => s.replace(/[\\%_]/g, (m) => `\\${m}`);
 
 export async function findCompany(db, slugOrId) {
-  const isId = /^\d+$/.test(String(slugOrId));
+  if (String(slugOrId).includes('\u0000') || String(slugOrId).length > 200) return null;
+  const isId = /^\d{1,15}$/.test(String(slugOrId));
   return db.one(`SELECT * FROM esg.companies WHERE ${isId ? 'id = $1::bigint' : 'slug = $1'}`, [String(slugOrId)]);
 }
 
@@ -119,8 +121,9 @@ export function companiesRouter({ db, config }) {
     res.json(rows);
   });
 
-  // The directory as a spreadsheet: same filters as the list, every matching company.
-  r.get('/export.csv', async (req, res) => {
+  // The directory as a spreadsheet: same filters as the list, every matching company. The whole dataset in one
+  // file is for reviewers; a visitor can save the rows on their screen from the page itself.
+  r.get('/export.csv', requireAdmin(config), async (req, res) => {
     const q = parse(listQuery.omit({ page: true, limit: true }), req.query);
     const order = q.order || (['name'].includes(q.sort) ? 'asc' : 'desc');
     const rows = await db.query(
@@ -215,8 +218,10 @@ export function companiesRouter({ db, config }) {
     for (const row of series) {
       (metrics[row.metric] ||= { key: row.metric, ...METRICS[row.metric], points: [] }).points.push(row);
     }
+    // Why a report could not be read is for reviewers: the text can hold a file path from the reading computer.
+    const shown = isAdmin(req, config) ? reports : reports.map(({ error, ...x }) => redactPaths({ ...x, unreadable: Boolean(error) && x.status === 'failed' }));
     res.json({
-      company, summary, reports, flags, disclosure, held_figures: held?.n || 0, metrics: Object.values(metrics), products,
+      company, summary, reports: shown, flags, disclosure, held_figures: held?.n || 0, metrics: Object.values(metrics), products,
       lca: lca ? { report_id: lca.report_id, fiscal_year: lca.fiscal_year, ...lca.lca } : null,
     });
   });
@@ -327,7 +332,7 @@ export function companiesRouter({ db, config }) {
     const sets = fields.map(([k], i) => `${k} = $${i + 2}`).join(', ');
     const row = await db.one(`UPDATE esg.companies SET ${sets} WHERE id = $1 RETURNING *`, [company.id, ...fields.map(([, v]) => v)]);
     await db.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id, data) VALUES ($1,'update','company',$2,$3)`, [
-      req.actor, company.id, JSON.stringify(b),
+      req.actor, company.id, JSON.stringify({ before: Object.fromEntries(fields.map(([k]) => [k, company[k] ?? null])), after: b }),
     ]);
     res.json(row);
   });

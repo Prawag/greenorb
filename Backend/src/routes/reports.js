@@ -40,6 +40,23 @@ export function joinPassages(parts) {
   return out;
 }
 
+// What a visitor sees of a report. Everything else in the row (errors, job details, how the AI services
+// behaved) is about our own machinery and only for reviewers.
+const PUBLIC_REPORT = ['id', 'company', 'title', 'source_url', 'source_type', 'file_name', 'file_size', 'file_sha256', 'page_count', 'fiscal_year',
+  'period_label', 'frameworks', 'assurance_level', 'assurance_provider', 'assurance_page', 'status', 'processed_at', 'created_at', 'has_file',
+  'provenance', 'lca'];
+const PUBLIC_STATS = ['table_readings', 'llm_readings', 'llm_rejected', 'locale', 'year_method', 'ocr_pages', 'seconds'];
+
+export function publicReport(report) {
+  const out = Object.fromEntries(PUBLIC_REPORT.filter((k) => k in report).map((k) => [k, report[k]]));
+  out.stats = Object.fromEntries(PUBLIC_STATS.filter((k) => report.stats?.[k] !== undefined).map((k) => [k, report.stats[k]]));
+  return redactPaths(out);
+}
+
+/** Figures of one report a visitor may see: the public ones, and rows the report prints as nil. */
+const VISIBLE = `(id IN (SELECT p.id FROM esg.public_metrics p WHERE p.report_id = $1)
+                  OR (value IS NULL AND status <> 'rejected' AND method <> 'legacy'))`;
+
 export function reportsRouter({ db, config }) {
   const r = Router();
 
@@ -75,14 +92,17 @@ export function reportsRouter({ db, config }) {
     if (!report) throw notFound('Report');
     const reviewer = isAdmin(req, config);
     report.provenance = publicProvenance(report.provenance, reviewer);
-    const [metrics, flags, job, products] = await Promise.all([
+    const [metrics, held, flags, job, products] = await Promise.all([
       db.query(
+        // Rejected readings, readings held back and our notes on them are for reviewers: a number we do not
+        // stand behind must not leave the server, whatever a page then does with it.
         `SELECT id, metric, fiscal_year, period_label, value, unit, raw_value, raw_unit, boundary, page, quote,
-                method, confidence, grounded, is_primary, status, notes, held_reason
-           FROM esg.metrics WHERE report_id = $1
+                method, confidence, grounded, is_primary, status${reviewer ? ', notes, held_reason' : ''}
+           FROM esg.metrics WHERE report_id = $1 AND ($2::boolean OR ${VISIBLE})
           ORDER BY metric, fiscal_year DESC, is_primary DESC, confidence DESC`,
-        [id],
+        [id, reviewer],
       ),
+      db.one(`SELECT count(*)::int AS n FROM esg.metrics WHERE report_id = $1 AND held_reason IS NOT NULL AND status = 'extracted'`, [id]),
       db.query(
         // The public sees signals about the company; a reviewer also sees reader notes and disclosure facts.
         `SELECT id, metric_id, code, severity, title, detail, evidence, status, review_note, reviewed_at, created_at,
@@ -103,10 +123,11 @@ export function reportsRouter({ db, config }) {
       ),
     ]);
     res.json({
-      report: reviewer ? report : { ...report, error: redactPaths(report.error) },
+      report: reviewer ? report : publicReport(report),
       metrics: metrics.map((m) => ({ ...m, label: METRICS[m.metric]?.label || m.metric })),
+      held_figures: held?.n || 0,
       flags,
-      job: reviewer ? job : redactPaths(job),
+      job: reviewer ? job : job && { status: job.status, stage: job.stage, progress: job.progress, created_at: job.created_at, finished_at: job.finished_at },
       products,
     });
   });
@@ -132,9 +153,9 @@ export function reportsRouter({ db, config }) {
       db.query(`SELECT DISTINCT page FROM esg.chunks WHERE report_id = $1 ORDER BY page`, [id]),
       db.query(
         `SELECT id, metric, fiscal_year, value, unit, raw_value, quote, method, confidence, status
-           FROM esg.metrics WHERE report_id = $1 AND page = $2 AND status <> 'rejected'
+           FROM esg.metrics WHERE report_id = $1 AND page = $2 AND status <> 'rejected' AND ($3::boolean OR ${VISIBLE})
           ORDER BY metric, fiscal_year DESC`,
-        [id, page],
+        [id, page, isAdmin(req, config)],
       ),
     ]);
     const nums = pages.map((p) => p.page);
@@ -199,10 +220,21 @@ export function reportsRouter({ db, config }) {
 
   r.delete('/:id', requireAdmin(config), async (req, res) => {
     const { id } = parse(idParam, req.params);
-    const row = await db.one(`DELETE FROM esg.reports WHERE id = $1 RETURNING company_id`, [id]);
-    if (!row) throw notFound('Report');
-    await db.query(`SELECT esg.recompute_primary($1)`, [row.company_id]);
-    await db.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id) VALUES ($1,'delete','report',$2)`, [req.actor, id]);
+    await db.tx(async (q) => {
+      // The report's row, figures and flags go into the audit log first, so a wrong delete can be put back.
+      const kept = await q.one(
+        `SELECT to_jsonb(r) AS report,
+                (SELECT coalesce(jsonb_agg(to_jsonb(m)), '[]') FROM esg.metrics m WHERE m.report_id = r.id) AS metrics,
+                (SELECT coalesce(jsonb_agg(to_jsonb(f)), '[]') FROM esg.flags f WHERE f.report_id = r.id) AS flags,
+                (SELECT coalesce(jsonb_agg(to_jsonb(p)), '[]') FROM esg.products p WHERE p.report_id = r.id) AS products
+           FROM esg.reports r WHERE r.id = $1 FOR UPDATE`,
+        [id],
+      );
+      if (!kept) throw notFound('Report');
+      await q.query(`DELETE FROM esg.reports WHERE id = $1`, [id]);
+      await q.query(`SELECT esg.recompute_primary($1)`, [kept.report.company_id]);
+      await q.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id, data) VALUES ($1,'delete','report',$2,$3)`, [req.actor, id, JSON.stringify(kept)]);
+    });
     res.status(204).end();
   });
 

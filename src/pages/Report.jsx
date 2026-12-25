@@ -184,7 +184,7 @@ export default function Report() {
 
       {actionErr && <Notice tone="error">{actionErr}</Notice>}
       {r.status === 'legacy' && <Notice tone="warn">These figures were imported from GreenOrb v3 without page sources. Add the original PDF to replace them with sourced figures.</Notice>}
-      {r.status === 'failed' && r.error && <Notice tone="error">This report could not be read: {r.error}</Notice>}
+      {r.status === 'failed' && <Notice tone="error">This report could not be read{r.error ? `: ${r.error}` : '.'}</Notice>}
       {(active || (job && job.status !== 'succeeded' && r.status !== 'processed')) && (
         <Panel title="Reading this report" style={{ marginBottom: 20 }}><JobProgress job={job} /></Panel>
       )}
@@ -202,7 +202,16 @@ export default function Report() {
               <tbody>{visible.map((m) => <FigureRow key={m.id} m={m} reportId={r.id} reviewer={reviewer.isReviewer} onChange={() => reload(true)} />)}</tbody>
             </table>
           </div>
-        ) : <Empty>{active ? 'Figures appear here when reading finishes.' : 'No figures were found in this report. They may only appear in charts or images.'}</Empty>}
+        ) : (
+          <Empty>
+            {active ? 'Figures appear here when reading finishes.'
+              : data.held_figures > 0 && !reviewer.isReviewer ? 'The figures read from this report did not pass our checks yet, so they are not shown.'
+                : 'No figures were found in this report. They may only appear in charts or images.'}
+          </Empty>
+        )}
+        {visible.length > 0 && data.held_figures > 0 && !reviewer.isReviewer && (
+          <div className="panel-foot">{data.held_figures === 1 ? '1 more figure from this report is' : `${data.held_figures} more figures from this report are`} not shown until {data.held_figures === 1 ? 'it passes' : 'they pass'} our checks.</div>
+        )}
       </Panel>
 
       <div className="grid grid-2 mt-20">
