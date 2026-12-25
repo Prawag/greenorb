@@ -58,6 +58,13 @@
       "kind": "share"
     },
     {
+      "key": "electricity_renewable_pct",
+      "label": "Renewable electricity share",
+      "family": "pct",
+      "unit": "%",
+      "kind": "share"
+    },
+    {
       "key": "water_withdrawal",
       "label": "Water withdrawal",
       "family": "water",

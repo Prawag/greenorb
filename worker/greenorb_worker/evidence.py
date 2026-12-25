@@ -19,34 +19,37 @@ from dataclasses import dataclass, field
 from .labels import contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import find_periods, parse_number
+from .share import KEYS as SHARES, row_verdict, sentence_verdict
 from .units import SCALED_LABELS, UnitMatch, match_row_unit, match_unit, scale_label
 
 VERSION = 1          # raise when the questions change: stored answers are then asked again
 
 ROW, CAPTION, SIBLING, PAGE, NONE, CONFLICT = "row", "caption", "sibling", "page", "none", "conflict"
-HEADING, NEARBY, RELATIVE, INFERRED, CLAIMED = "heading", "nearby", "relative", "inferred", "claimed"
+HEADING, NEARBY, RELATIVE, REPORT, INFERRED, CLAIMED = "heading", "nearby", "relative", "report", "inferred", "claimed"
 
 
 @dataclass
 class Look:
     line: int | None = None                 # the row's line in the page text; None when it cannot be found
-    label: str = "unknown"                  # total | extra (words left over) | part (says it is something else) | repeated
+    label: str = "unknown"                  # total | extra (words left over) | part (says it is something else)
+    whole: bool = True                      # False: other rows or columns of the page look just like this one, for parts of the company
     left: list[str] = field(default_factory=list)
     unit: str = NONE                        # row | caption | sibling | page | none | conflict
-    year: str = NONE                        # heading | nearby | relative | inferred | claimed (by the AI reader only) | none | conflict
+    year: str = NONE                        # heading | nearby | relative | report (the page's only year) | inferred | claimed (not seen again) | none | conflict
     value: float | None = None              # what the value would be with the printed unit, when that differs
     near: bool = False                      # that unit stands in the row, or in the heading block right above it
     fiscal_year: int | None = None          # the year printed over the column, when that differs
+    metric: str | None = None               # the measure its words name, when the metric has two (renewable energy, renewable electricity)
     why: dict[str, str] = field(default_factory=dict)
 
     @property
     def proven(self) -> bool:
         """The label is the total, and both the unit and the year are printed where they belong."""
-        return self.label == "total" and self.unit in (ROW, CAPTION, PAGE) and self.year in (HEADING, NEARBY, RELATIVE)
+        return self.label == "total" and self.whole and self.unit in (ROW, CAPTION, PAGE) and self.year in (HEADING, NEARBY, RELATIVE)
 
     def note(self) -> str:
         """Short form kept with the figure: "label total; unit caption; year heading"."""
-        return f"label {self.label}; unit {self.unit}; year {self.year}"
+        return f"label {self.label if self.whole else self.label + ' of a part?'}; unit {self.unit}; year {self.year}"
 
 
 # ── finding the row ────────────────────────────────────────────────────────────────────────────
@@ -76,7 +79,7 @@ def find_row(lines: list[str], quote: str, raw: str) -> int | None:
 
 
 # ── a line of text, read as a row ─────────────────────────────────────────────────────────────
-_DATA = re.compile(r"^[-–(]?(?:\d{1,3}(?:[.,'’]\d{2,3})+(?:[.,]\d+)?|\d+[.,]\d+|\d{3,}|\d{1,2})\)?[%]?$")
+_DATA = re.compile(r"^[-–(]?[$€£₹]?(?:\d{1,3}(?:[.,'’]\d{2,3})+(?:[.,]\d+)?|\d+[.,]\d+|\d{3,}|\d{1,2})\)?[%]?$")
 _BLANK = re.compile(r"^(?:[-–—•*]+|n/?a|n\.a\.?|nil|nd|n\.d\.?|%|not|✓|x)$", re.I)
 _UNIT_WORDS = frozenset("""t kt mt gt kg kgs mio mil million millions thousand thousands tonne tonnes ton tons metric tco2 tco2e tco2eq tco2-e tco2-eq mtco2 mtco2e mtco2eq ktco2 ktco2e ktco2eq kgco2e mmt
 mmtco2e co2 co2e co2eq co2-e co2-eq eq equivalent equivalents gco2 kwh mwh gwh twh gj tj pj mj m3 m³ kl kls ml megalitres megaliters kilolitres kiloliters litres liters gallons cubic meters metres toe tce ktoe mmbtu 000 000s 1,000 1.000 10,000 number no count
@@ -224,6 +227,25 @@ def beside_another(line_label: str, label: str) -> str | None:
     if all(w in _UNIT_WORDS or w in ("metric", "unit", "units") for w in here):
         return None
     return " ".join(line_label.split()[-8:])[:60]
+
+
+# ── how the page prints its numbers ────────────────────────────────────────────────────────────
+_US_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d+(?![\d,])|(?<![\d.,])\d{1,3}(?:,\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,2}(?:,\d{2})+,\d{3}(?![\d,])|(?<![\d.,])\d{1,3}\.\d{1,2}\s?%")
+_EU_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:\.\d{3})+,\d+(?![\d.])|(?<![\d.,])\d{1,3}(?:\.\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,3},\d{1,2}\s?%")
+_COMMA_THREE = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?![\d.,]*\d)")
+_POINT_THREE = re.compile(r"(?<![\d.,])\d{1,3}\.\d{3}(?![\d.,]*\d)")
+
+
+def page_style(text: str) -> str | None:
+    """"us" (1,234.5) or "eu" (1.234,5) when the page's numbers say so. "8,983" alone can be read both ways, and read
+    the wrong way it hides a lost scale: 8,983 thousand tonnes stored as 8,983 t looks like 8.983 thousand tonnes."""
+    us, eu = len(_US_MARK.findall(text)), len(_EU_MARK.findall(text))
+    if us >= 3 * eu and us:
+        return "us"
+    if eu >= 3 * us and eu:
+        return "eu"
+    commas, points = len(_COMMA_THREE.findall(text)), len(_POINT_THREE.findall(text))
+    return "us" if commas >= 3 and commas >= 3 * points else "eu" if points >= 3 and points >= 3 * commas else None
 
 
 # ── units ──────────────────────────────────────────────────────────────────────────────────────
@@ -393,7 +415,25 @@ def share_columns(lines: list[str], i: int, cells: list[str], position: int, rea
 
 
 _ONE_PART = re.compile(r"\b(?:divisions?|segments?|subsidiar\w+|joint\s+ventures?|rental|associates?|manufacturing\s+(?:sites?|plants?|only)|head\s*office|headquarters|domestic|overseas|standalone)\b|\bpart\s+of\s+the\s+group\b", re.I)
-_WHOLE_COMPANY = re.compile(r"\b(?:group|consolidated|total|global|worldwide|company[\s-]?wide|overall)\b", re.I)
+_BUILDINGS = re.compile(r"\b(?:HQ|headquarters?|head\s+office)\s+(?:office\s+)?buildings?\b", re.I)
+_WHOLE_COMPANY = re.compile(r"\b(?:group|consolidated|total|global|worldwide|company[\s-]?wide|overall)\b|\bdomestic\s*(?:\+|&|and|/)\s*(?:overseas|international|foreign)|\bdivisions?\s+and\b", re.I)
+_BRACKETS = re.compile(r"[(\[]([^()\[\]]{3,50})[)\]]")
+
+
+def title_of_part(lines: list[str], u: int) -> str | None:
+    """The part of the company that a table's title or heading (line u) names: "(PFRL Division)", "of Subsidiary HQ
+    Buildings", "U.S. rental facilities and fleet". None when it names none."""
+    for line in lines[max(0, u - 3): u + 1]:
+        if (m := _BUILDINGS.search(line)):
+            return m.group(0)
+        for m in _BRACKETS.finditer(line):
+            if (_ONE_PART.search(m.group(1)) or ONE_PLACE.search(m.group(1))) and not _WHOLE_COMPANY.search(m.group(1)):
+                return m.group(1)
+    for line in lines[max(0, u - 1): u + 1]:
+        words = re.sub(r"(?<!\w)[\d.,%()–-]+(?!\w)", " ", line)
+        if len(words.split()) <= 14 and not _WHOLE_COMPANY.search(words) and (_ONE_PART.search(words) or ONE_PLACE.search(words)):
+            return " ".join(words.split())[:60]
+    return None
 
 
 def columns_of_parts(lines: list[str], i: int, cells: list[str], reach: int = 45) -> str | None:
@@ -410,17 +450,27 @@ def columns_of_parts(lines: list[str], i: int, cells: list[str], reach: int = 45
             if len(figures) >= len(years) - 1 and len(figures) > len(set(years)):
                 return "each year stands over several columns, for parts of the company side by side"
             return None
+        if len(figures) == 2 * len(years) and len(cells) == len(figures) and not any("%" in c for c in cells):
+            pairs = list(zip(figures[0::2], figures[1::2]))
+            if all(min(a, b) >= 10 and 0.2 <= a / b <= 5 for a, b in pairs):
+                return "two columns stand under each year (the parent company and the group, or two methods)"
         if len(figures) > len(years) and len(figures) != 2 * len(years) and len(cells) != 2 * len(years) and len([c for c in cells if not c.endswith("%")]) > len(cols):
             return f"the row prints {len(figures)} figures under {len(years)} years"
-        for line in lines[max(0, u - 1): u + 1]:
-            words = re.sub(r"(?<!\w)[\d.,%()–-]+(?!\w)", " ", line)
-            if len(words.split()) <= 14 and not _WHOLE_COMPANY.search(words) and (_ONE_PART.search(words) or ONE_PLACE.search(words)):
-                return f"the table is headed \"{' '.join(words.split())[:60]}\""
-        return None
+        part = title_of_part(lines, u)
+        return f"the table is headed \"{part}\"" if part else None
     return None
 
 
-_LINKING = frozenset("the of in from for and to by at on with as per our was were is are total amounted reported approximately about value unit units".split())
+def headed_years(lines: list[str], i: int, reach: int = 45) -> tuple[int, set[int]] | None:
+    """(line, years) of the nearest heading above line i that names two or more years."""
+    for u in range(i - 1, max(-1, i - 1 - reach), -1):
+        years = {c for c in heading_columns(lines[u]) if c is not None}
+        if len(years) >= 2:
+            return u, years
+    return None
+
+
+_LINKING = frozenset("the of in from for and to by at on with as per our was were is are total amounted reported approximately about value unit units method approach basis equivalent equivalents".split())
 
 
 def word_beside(line_label: str, label: str) -> str | None:
@@ -446,6 +496,10 @@ def both_ways(lines: list[str], i: int, cells: list[str], position: int, reach: 
         right = cols[-back] if back <= len(cols) else None
         return left if left is not None and left == right else None
     return None
+
+
+_SAYS_SCOPE3 = re.compile(r"scopes?\W{0,3}(?:3|iii\b|three)|\bindirect\b|範圍三|范围三|스코프\s*3|スコープ\s*3", re.I)
+_SINCE = re.compile(r"\b(?:since|founded|established|incorporated|until|before|by|from|copyright|©)\s+(?:in\s+)?(?:19|20)\d\d\b", re.I)
 
 
 # ── the look itself ────────────────────────────────────────────────────────────────────────────
@@ -499,18 +553,50 @@ def _lost_scale(raw_unit: str | None, unit: UnitMatch, where: str, value: float,
     return power or where == ROW
 
 
+def _share_label(out: Look, row: dict, lines: list[str], raw: str, table: bool, parts: list[str], line_row) -> None:
+    """The label of a renewable share: a row whose every word belongs to the measure, or a sentence that ties the number
+    to the company's use of renewable energy (share.py)."""
+    verdict, why = None, "the number is not on the page"
+    around = " ".join(lines[max(0, out.line - 2): out.line + 3]) if out.line is not None else ""
+    if table:
+        said = " ".join(parts[:-1])
+        verdict, why = row_verdict(said, raw, parts[-1], around)
+        if verdict and line_row and (other := beside_another(line_row[0], said)):
+            verdict, why = None, f"on the page this number stands beside \"{other}\""
+    elif line_row:
+        verdict, why = row_verdict(f"{line_row[0]} {line_row[2]}", raw, " ".join(line_row[1]), around)
+    if verdict is None and out.line is not None and not (table and len(parts[-1].split()) > 1):
+        text = "\n".join(lines[max(0, out.line - 4): out.line + 5])
+        first = sum(len(x) + 1 for x in lines[max(0, out.line - 4): out.line])
+        number = re.sub(r"[%\s*~]+$|^[~\s]+", "", raw)
+        at = text.find(number, first) if number else -1
+        if at >= 0:
+            verdict, why2 = sentence_verdict(text, at, at + len(number))
+            why = why2 if not table or verdict else why
+    out.metric = verdict
+    out.label = "total" if verdict else "part"
+    if not verdict:
+        out.why["label"] = why or ""
+    printed = " ".join([*parts[:-1], str(row.get("raw_unit") or "") if not table else "", raw, lines[out.line] if out.line is not None else ""])
+    out.unit = ROW if re.search(r"%|percent|per\s+cent", printed, re.I) else NONE
+
+
 def look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
     """Ask the three questions of one stored figure. `row` has metric, fiscal_year, value, raw_value, raw_unit, quote,
     method and period_label; `style` is how the report prints numbers ("us" or "eu") when that is known."""
     metric, quote, raw = row["metric"], row.get("quote") or "", str(row.get("raw_value") or "").strip()
     family = METRICS[metric].family if metric in METRICS else ""
     out = Look()
-    if family not in ("ghg", "energy", "water", "waste") or not raw or row.get("value") is None:
+    if (family not in ("ghg", "energy", "water", "waste") and metric not in SHARES) or not raw or row.get("value") is None:
         return out
     lines = page_text.split("\n")
     out.line = find_row(lines, quote, raw)
     table = row.get("method") in ("table", "table+llm") and " | " in quote
     parts = quote.split(" | ")
+    if metric in SHARES:
+        _share_label(out, row, lines, raw, table, parts, row_in_line(lines[out.line], raw) if out.line is not None else None)
+        _look_at_year(out, row, lines, page_text, raw, table, parts, row_in_line(lines[out.line], raw) if out.line is not None else None, doc_year)
+        return out
 
     # The label: the row's own words, before its first number.
     label = parts[0] if table else ""
@@ -547,21 +633,26 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         elif match_metric(label, page_text) is None and match_metric(f"{label} {unit_cell}", page_text) is None:
             out.label = "extra"
             out.why["label"] = "the label does not name this metric"
-        elif out.line is not None and (n := repeats(lines, out.line, line_row[0] if line_row else label, raw, metric)):
-            out.label = "repeated"
-            out.why["label"] = f"{n + 1} rows of the page carry this label with different numbers"
-        elif out.line is not None and (why := columns_of_parts(lines, out.line, _join_spaced(_cells(parts[-1]), raw) if table else line_row[1] if line_row else [])):
-            out.label = "repeated"
-            out.why["label"] = why
+        elif metric == "ghg_scope3" and not _SAYS_SCOPE3.search(said):
+            out.label = "extra"            # "Total value chain emissions" can include the company's own
+            out.why["label"] = "the label does not say Scope 3"
         elif table and line_row and (word := word_beside(line_row[0], said)):
             out.label = "extra"
             out.left = [word]
             out.why["label"] = f"on the page the number stands beside \"{word}\""
         else:
             out.label = "total"
+        if out.label != "part" and out.line is not None:
+            n = repeats(lines, out.line, line_row[0] if line_row else label, raw, metric)
+            why = f"{n + 1} rows of the page carry this label with different numbers" if n else columns_of_parts(
+                lines, out.line, _join_spaced(_cells(parts[-1]), raw) if table else line_row[1] if line_row else [])
+            if why:
+                out.whole = False
+                out.why["whole"] = why
 
     # The unit: the row's own, else the nearest one stated above it.
     value = float(row["value"])
+    style = style or page_style(page_text)
     numbers = {n for s in ((style,) if style else ("us", "eu")) if (n := parse_number(raw, s))}
     own = None
     for text in ((unit_cell, label) if table else (str(row.get("raw_unit") or ""), label)):
@@ -577,7 +668,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     if unit is not None and numbers:
         fits = lambda f: any(abs(value - n * f) <= 0.011 * n * f for n in numbers)  # noqa: E731
         # "Mt" is megatonnes in some reports and metric tonnes in others; either reading of it is accepted here.
-        if fits(unit.factor) or (unit.label == "Mt (megatonnes)" and fits(1.0)):
+        if len(numbers) == 2 and unit.factor >= 1000 and unit.label != "Mt (megatonnes)" and fits(unit.factor):
+            out.unit = CONFLICT
+            out.why["unit"] = f"\"{raw}\" can be read two ways, a thousand times apart"
+        elif fits(unit.factor) or (unit.label == "Mt (megatonnes)" and fits(1.0)):
             out.unit = where
         else:
             out.unit = CONFLICT
@@ -587,7 +681,12 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 heading = next((u for u in range(out.line - 1, max(-1, out.line - 41), -1) if len({y for y in heading_columns(lines[u]) if y}) >= 2), None) if out.line is not None else None
                 out.near = where == ROW or (where == CAPTION and (out.line - at <= 12 or (heading is not None and at >= heading - 3)))
 
-    # The year: the heading over this column, counted.
+    _look_at_year(out, row, lines, page_text, raw, table, parts, line_row, doc_year)
+    return out
+
+
+def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: str, table: bool, parts: list[str], line_row, doc_year: int | None) -> None:
+    """The year: the heading over this column, counted."""
     label_of_year = str(row.get("period_label") or "")
     guessed = bool(re.search(r"inferred|report\s+year", label_of_year, re.I))
     relative = bool(re.search(r"^(?:current|previous)\s+year$", label_of_year.strip(), re.I))
@@ -621,23 +720,31 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
                 out.why["year"] = f"the heading over this number says {named}" if named else "it stands under a change or target column"
         elif relative:
             out.year = RELATIVE
-        elif table and not guessed:
-            out.year = HEADING if named_by_label else INFERRED       # the table reader saw the heading over the column
+        elif table and not guessed and not named_by_label:
+            out.year = INFERRED
+        elif table and not guessed:                                   # the table reader saw the heading over the column: is it there?
+            head = headed_years(lines, out.line)
+            block = lines[max(0, (head[0] - 2) if head else out.line - 45): out.line + 1]
+            if year in (head[1] if head else ()) or any(year in heading_columns(line) for line in block):
+                out.year = HEADING
+            else:
+                out.year = CLAIMED
+                out.why["year"] = (f"the heading above it names {', '.join(map(str, sorted(head[1])))} and not {year}" if head else f"{year} is not printed above it")
         else:
             # One figure, no columns to count: a year printed beside it or in the lines just above.
             after = re.split(r"(?<![\w.,])\d{1,3}(?:[,.]\d{3})+|[.;]\s", lines[out.line].split(raw, 1)[-1], maxsplit=1)[0] if raw in lines[out.line] else ""
             told = {y for y in heading_columns(after) if y}      # "26,682 metric tons of CO2e for CY22, 26,442 for CY21"
-            near = " ".join(lines[max(0, out.line - 6): out.line + 1])
+            near = _SINCE.sub(" ", " ".join(lines[max(0, out.line - 6): out.line + 1]))
             named = {y for y in heading_columns(re.sub(re.escape(raw), " ", lines[out.line])) if y} or {y for y in heading_columns(re.sub(re.escape(raw), " ", near)) if y}
             if len(told) == 1 and not table:
                 out.year = NEARBY if told == {year} else CONFLICT
                 if told != {year}:
                     out.fiscal_year = next(iter(told))
                     out.why["year"] = f"the text after it says {out.fiscal_year}"
-            elif named == {year}:
+            elif named == {year} and (doc_year is None or doc_year - 3 <= year <= doc_year):
                 out.year = NEARBY
             elif not named and len(_numbers(bare)) == 1 and doc_year == year and re.search(rf"(?<!\d){year}(?!\d)|(?<!\d){year - 1}\s*[-–/]\s*{str(year)[2:]}(?!\d)|\bFY\s?'?{str(year)[2:]}(?!\d)", page_text):
-                out.year = NEARBY            # the only figure of its row, on a page that names the report's year and no other near it
+                out.year = REPORT            # the only figure of its row, on a page that names the report's year and no other near it
             elif named and year not in named and len(named) == 1:
                 out.year, out.fiscal_year = CONFLICT, next(iter(named))
                 out.why["year"] = f"the only year printed near it is {out.fiscal_year}"
@@ -649,4 +756,3 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         out.year = RELATIVE if relative else (HEADING if table and named_by_label else CLAIMED)
     else:
         out.year = INFERRED
-    return out

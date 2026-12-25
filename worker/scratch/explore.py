@@ -11,7 +11,7 @@ from greenorb_worker.directory import aliases_of
 from greenorb_worker.evidence import look
 
 SH = {"ghg_scope1": "S1", "ghg_scope2": "S2", "ghg_scope2_location": "S2L", "ghg_scope2_market": "S2M", "ghg_scope3": "S3", "ghg_scope12_total": "S12",
-      "energy_total": "EN", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
+      "energy_total": "EN", "energy_renewable_pct": "RE", "electricity_renewable_pct": "REL", "water_withdrawal": "WW", "water_consumption": "WC", "waste_generated": "WS"}
 part = sys.argv[1] if len(sys.argv) > 1 else "audit"
 conn = db.connect(os.environ["DATABASE_URL"])
 t0 = time.time()
@@ -34,7 +34,13 @@ for i in range(0, len(ids), 80):
         def look_at(r):
             seen[(r["id"], float(r["value"]))] = k = look(r, texts.get((r["report_id"], r["page"]), ""), company=rs[0]["name"], aliases=[*(rs[0].get('aliases') or []), *aliases_of(rs[0]['name'])], doc_year=r.get("report_year"))
             return k
-        checks, fixes = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, text_of=lambda r: texts.get((r["report_id"], r["page"]), ""), misfiled={k: o.reason() for k, o in mis.items()})
+        checks, fixes, renamed = settle(rs, sector=rs[0]["sector"], name=rs[0]["name"], country=rs[0]["country"], look_at=look_at, misfiled={k: o.reason() for k, o in mis.items()})
+        for r in rs:
+            if r["metric"] == "energy_renewable_pct":
+                c = checks.get(r["id"])
+                lines.append(f"R {'-' if c else 'OK'}|{SH.get(renamed.get(r['id'], r['metric']))}|{rs[0]['name'][:22]}|{r['fiscal_year']}|r{r['report_id']}:{r['page']}|{r['method'][:6]}|{r['raw_value']}|{(r['quote'] or '').split(' | ')[0][:90]}|{(c[0] + ': ' + c[1][:110]) if c else ''}")
+            if r["id"] in renamed:
+                r["metric"] = renamed[r["id"]]
         groups = collections.OrderedDict()
         for r in rs:
             was, now = r["held_reason"] is None, r["id"] not in checks
@@ -64,7 +70,7 @@ for i in range(0, len(ids), 80):
             k = seen.get((r["id"], float(r["value"])))
             why = checks[r["id"]][1] if r["id"] in checks else ""
             qn = ("L" if "label" in why else "") + ("U" if "unit" in why else "") + ("Y" if "year" in why or "heading" in why or "column" in why else "") if rule == "unproven" else ""
-            tail = f"{','.join(k.left[:5]) or (k.why.get('label') or '')[:40] if k else ''}|{k.unit if k else ''}{':' + k.why['unit'][-40:] if k and 'unit' in k.why else ''}|{k.year if k else ''}{':' + str(k.fiscal_year) if k and k.fiscal_year else ''}" if rule in ("unproven", "released", "label") else why[:90]
+            tail = f"{','.join(k.left[:5]) or (k.why.get('whole') or k.why.get('label') or '')[:60] if k else ''}|{k.unit if k else ''}{':' + k.why['unit'][-40:] if k and 'unit' in k.why else ''}|{k.year if k else ''}{':' + str(k.fiscal_year) if k and k.fiscal_year else ''}" if rule in ("unproven", "released", "label") else why[:90]
             lines.append(f"H {rule[:8]}{'/' + qn if qn else ''}|{rs[0]['name'][:22]}|{SH.get(metric, metric)}|r{rid}:{page}|{','.join(str(x['fiscal_year'])[2:] for x in xs[:5])}|{' '.join(format(float(x['value']), '.5g') for x in xs[:4])}|{r['raw_value']}|{r['raw_unit'] or ''}|{(r['quote'] or '').split(' | ')[0][:80] if ' | ' in (r['quote'] or '') else '~' + (r['quote'] or '')[:80]}|{tail}")
 for k, v in cov.items():
     print("COV", k, "company-metric-years", len(v), "companies", len({c for c, _, _ in v}), "with scope 1 or 1+2", len({c for c, m, _ in v if m in ("ghg_scope1", "ghg_scope12_total")}), dict(collections.Counter(SH.get(m, m) for _, m, _ in v).most_common(12)))

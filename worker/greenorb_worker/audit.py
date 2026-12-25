@@ -51,6 +51,7 @@ from statistics import median
 from .evidence import Look
 from .metrics import METRICS, _BRSR_WASTE_TOTAL, match_metric, not_a_figure, reads_as_sentence
 from .numbers import parse_number
+from .share import KEYS as SHARES
 from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
 
 VERSION = 1                  # raise when a check changes: every company is then checked again by the next scheduled run
@@ -479,6 +480,17 @@ def _kind(metric: str) -> str:
     return "scope2" if metric.startswith("ghg_scope2") else metric
 
 
+def newest_year(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, int]:
+    """{report id: the latest year its own tables have a column for}. A "2024 Global Impact Report" can end in 2023; then
+    a figure without a year of its own is 2023's, whatever the cover says."""
+    out: dict[int, int] = {}
+    for r in rows:
+        k = looks.get(r["id"])
+        if k and k.year in ("heading", "relative") and k.label != "part" and r.get("report_id") is not None:
+            out[r["report_id"]] = max(out.get(r["report_id"], 0), int(r["fiscal_year"]))
+    return out
+
+
 def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[str]]:
     """{figure id: which of "label", "unit" and "year" other readings settle} for one company.
 
@@ -491,7 +503,12 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
       the energy        Scope 1 + 2 per MWh of the energy used is what fuel and grids emit, so no scale was lost
     """
     out: dict[int, set[str]] = {r["id"]: set() for r in rows}
-    good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and looks[r["id"]].proven)}      # filed data is its own proof
+    newest = newest_year(rows, looks)
+    for r in rows:
+        k = looks.get(r["id"])
+        if k and k.year == "report" and newest.get(r.get("report_id"), r["fiscal_year"]) == r["fiscal_year"]:
+            out[r["id"]].add("year")
+    good = {r["id"] for r in rows if r.get("method") == "xbrl" or (r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]]))}      # filed data is its own proof
     for _ in range(2):
         proven: dict[tuple[str, int], list[dict]] = {}
         for r in rows:
@@ -520,7 +537,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
                         if min(a["value"], b["value"]) < 0.005 * t["value"] or t["value"] < 10 or not _near(a["value"] + b["value"], t["value"]):
                             continue
                         three = [looks.get(x["id"]) for x in (t, a, b)]
-                        if any(k and k.label in ("repeated", "part") for k in three):
+                        if any(k and (k.label == "part" or not k.whole) for k in three):
                             continue            # every country's and every segment's scopes add up too
                         settled = {"label"}
                         if any(k and k.unit in ("row", "caption", "page") for k in three):
@@ -542,10 +559,15 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, set[s
     return out
 
 
+def _looked_at(metric: str) -> bool:
+    """The metrics whose figures must be proven by their page: company totals and renewable shares."""
+    return metric in SHARES or (_family(metric) in ("ghg", "energy", "water", "waste") and METRICS[metric].kind == "absolute")
+
+
 def open_questions(look: "Look", settled: set[str]) -> list[str]:
     """Which of the three questions neither the page nor another reading has answered."""
     left = []
-    if look.label == "part" or (look.label == "repeated" and "whole" not in settled) or (look.label not in ("total", "repeated") and "label" not in settled):
+    if look.label == "part" or (not look.whole and "whole" not in settled) or (look.label != "total" and "label" not in settled):
         left.append("label")
     if look.unit not in ("row", "caption", "page") and "unit" not in settled:
         left.append("unit")
@@ -560,24 +582,26 @@ def unproven_holds(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, tupl
     out: dict[int, tuple[str, str]] = {}
     for r in rows:
         look = looks.get(r["id"])
-        if look is None or r.get("verified") or r.get("method") == "xbrl" or _family(r["metric"]) not in ("ghg", "energy", "water", "waste") or METRICS[r["metric"]].kind != "absolute":
+        if look is None or r.get("verified") or r.get("method") == "xbrl" or not _looked_at(r["metric"]):
             continue
         left = open_questions(look, settled[r["id"]])
         if not left:
             continue
         if look.label == "part":
-            out[r["id"]] = ("label", f"The row's label says it is {look.why.get('label', 'part of the total')}, not the company's total.")
+            why = look.why.get("label") or "part of the total"
+            out[r["id"]] = ("label", f"Not read as the company's own renewable share: {why}." if r["metric"] in SHARES else f"The row's label says it is {why}, not the company's total.")
             continue
         say = []
-        if "label" in left and look.label == "repeated":
-            say.append(look.why["label"] + ", and nothing says this one is the whole company's")
+        if "label" in left and not look.whole and "whole" not in settled[r["id"]]:
+            say.append(look.why.get("whole", "parts of the company are listed beside it") + ", and nothing says this one is the whole company's")
         elif "label" in left:
             say.append(f"the row's label has words that do not fit a company total ({', '.join(look.left[:5])})" if look.left else "the row's label could not be read with certainty")
         if "unit" in left:
             say.append(look.why["unit"] + ", and the stored value does not follow from it" if look.unit == "conflict" else
                        "only another row of the table prints a unit" if look.unit == "sibling" else "no unit is printed near it")
         if "year" in left:
-            say.append(look.why.get("year") or "the year is not printed over it")
+            newest = newest_year(rows, looks).get(r.get("report_id"))
+            say.append(look.why.get("year") or (f"no year is printed with it, and the report's own tables end in {newest}" if look.year == "report" and newest else "the year is not printed over it"))
         out[r["id"]] = ("unproven", _WAITING + "; ".join(say) + ".")
     return out
 
@@ -609,7 +633,7 @@ def rival_holds(rows: list[dict], settled: dict[int, set[str]] | None = None, lo
     out: dict[int, str] = {}
     groups: dict[tuple[str, int], list[dict]] = {}
     for r in rows:
-        if r["value"] > 0 and r.get("report_id") is not None and METRICS[r["metric"]].kind == "absolute":
+        if r["value"] > 0 and r.get("report_id") is not None and (METRICS[r["metric"]].kind == "absolute" or r["metric"] in SHARES):
             groups.setdefault((r["metric"], r["fiscal_year"]), []).append(r)
     by_metric_year = {k: v for k, v in groups.items()}
     for (metric, year), rs in groups.items():
@@ -668,10 +692,6 @@ def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | 
     return None
 
 
-_AIM = re.compile(r"\b(?:targets?|goals?|aims?|aiming|aspir\w+|commit\w*|ambitions?|pledg\w+|intend\w*|plans?\s+to|planned|will\s+(?:reach|increase|be|source|have)|should\s+(?:be|have)|to\s+reach|by\s+(?:the\s+end\s+of\s+)?(?:fy\s?)?20[2-5]\d)\b", re.I)
-_SHARE_OF_PART = re.compile(r"\b(?:for|of)\s+(?:the\s+)?(?:district\s+heating|heating|combustibles|fuels?|vehicles?|fleet|lighting|cooling|one\s+plant|the\s+site)\b", re.I)
-
-
 def same_table_holds(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
     """Water withdrawn and consumed stand in one table. When the withdrawal of a page turns out to be a part's (sites in
     water-stressed areas, one of two rival tables), so is the consumption beside it, and the other way round."""
@@ -706,27 +726,6 @@ def intensity_holds(rows: list[dict]) -> dict[int, str]:
         if ratios and all(x > 2.5 or x < 0.4 for x in ratios):
             out[r["id"]] = f"{_fold(ratios[0])} what this year's amount and turnover give; the unit printed beside it is probably wrong."
     return out
-
-
-def share_hold(row: dict, page_text: str) -> str | None:
-    """Why a renewable share is held: the sentence states an aim ("to increase the share of renewable energy to 30%"),
-    or the share of one use of energy."""
-    if row["metric"] != "energy_renewable_pct" or row.get("method") == "xbrl":
-        return None
-    raw, quote = str(row.get("raw_value") or "").strip(), row.get("quote") or ""
-    lines = page_text.split("\n")
-    at = next((k for k, line in enumerate(lines) if raw and raw in line and re.search(r"renewable|\bgreen\b|\bre\b", " ".join(lines[max(0, k - 2): k + 2]), re.I)), None)
-    around = " ".join(lines[max(0, at - 2): at + 2]) if at is not None and " | " not in quote else quote.split(" | ")[0] if " | " in quote else quote
-    if at is not None and " | " in quote and quote.split(" | ")[-1].strip() == raw:
-        around = " ".join(lines[max(0, at - 2): at + 2])           # one number: a sentence cut in two, not a table
-    if raw and not raw.endswith("%") and at is not None and not re.search(rf"(?<![\d.,/-]){re.escape(raw)}\s*(?:%|per\s?cent)", " ".join(lines[max(0, at - 1): at + 2])) \
-            and "%" not in " ".join(quote.split(" | ")[:-1]) and "%" not in str(row.get("raw_unit") or "") + lines[at] and "percent" not in around.lower():
-        return "The number is not printed as a percentage."
-    if _AIM.search(around):
-        return "The text states an aim, not what was reached."
-    if _SHARE_OF_PART.search(around):
-        return "The share of one use of energy, not of all of it."
-    return None
 
 
 _US_UNITS = re.compile(r"mm\s?btu|\bbtu\b|\bgallons?\b|short\s+tons?", re.I)
@@ -909,21 +908,25 @@ _SCALE_RULES = ("scale", "rivals", "series", "scale_step", "ceiling", "floor", "
 
 def settle(rows: list[dict], *, sector: str | None = None, name: str | None = None, country: str | None = None,
            look_at: Callable[[dict], Look] | None = None, misfiled: dict[int, str] | None = None,
-           text_of: Callable[[dict], str] | None = None
-           ) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[float, str]]]:
-    """({figure id: (rule, reason)}, {figure id: (corrected value, note)}) for one company's figures.
+           ) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[float, str]], dict[int, str]]:
+    """({figure id: (rule, reason)}, {figure id: (corrected value, note)}, {figure id: the metric it really is}) for one
+    company's figures.
 
     `look_at` takes the second look at a row (evidence.look on its page's text); it is asked again for a corrected
     value. Without it only the older checks run."""
-    rows = [r for r in rows if r["value"] is not None]
+    rows = [dict(r) for r in rows if r["value"] is not None]
     looks = {r["id"]: look_at(r) for r in rows} if look_at else {}
+    renamed: dict[int, str] = {}
+    for r in rows:
+        k = looks.get(r["id"])
+        if k and k.metric and k.metric != r["metric"] and not r.get("verified"):
+            r["metric"] = renamed[r["id"]] = k.metric
     fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
-    shares = {r["id"]: ("label", why) for r in rows if text_of and not r.get("verified") and (why := share_hold(r, text_of(r)))}
 
     def checked(pre: dict[int, tuple[str, str]] | None = None) -> tuple[list[dict], dict[int, tuple[str, str]]]:
         fixed = [{**r, "value": fixes[r["id"]][0]} if r["id"] in fixes else dict(r) for r in rows]
         seen = {**looks, **{r["id"]: look_at(r) for r in fixed if r["id"] in fixes}} if look_at else None
-        return fixed, company_checks([dict(r) for r in fixed], sector, name, pre={**shares, **(pre or {})}, country=country, looks=seen, misfiled=misfiled)
+        return fixed, company_checks([dict(r) for r in fixed], sector, name, pre=pre, country=country, looks=seen, misfiled=misfiled)
 
     fixed, checks = checked()
     # Another company's figure is held, not corrected. A correction is kept only when the corrected figure passes every
@@ -942,7 +945,7 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
         fixes = {i: f for i, f in fixes.items() if i not in unfit}
         _, checks = checked(unfit)
     # Only a figure that is then shown is corrected: one that is held for its label or its year keeps what was read.
-    return checks, {i: f for i, f in fixes.items() if i not in checks}
+    return checks, {i: f for i, f in fixes.items() if i not in checks}, renamed
 
 
 def company_holds(rows: list[dict], sector: str | None = None, name: str | None = None) -> dict[int, str]:

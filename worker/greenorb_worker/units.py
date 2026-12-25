@@ -32,6 +32,8 @@ def _powers(s: str) -> str:
 def _norm(s: str) -> str:
     s = _powers(s)
     s = s.replace("₂", "2").replace("²", "2").replace("³", "3").replace("’", "'").replace("‘", "'").replace("´", "'")
+    s = re.sub(r"(?<![\d,.'])000\s?'\s?(?=[A-Za-z])", "'000 ", s)          # "000'kL"
+    s = re.sub(r"\b([A-Za-z][\w³]*)\s*[x×*]\s*1[,. ]?000\b", r"'000 \1", s)   # "KL x 1000", "tCO2e x 1,000"
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -79,10 +81,10 @@ _WATER = [
     (_HUNDRED_M + _CUBIC, 1e8, "hundred million m3"),
     (_TEN_K + _CUBIC, 1e4, "ten thousand m3"),
     (r"\bbillion\s*lit(?:re|er)s?\b", 1e6, "billion litres"),
-    (r"\bmillions?\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?|kl\b|kilo\s*-?\s*lit(?:re|er)s?)|\bmcm\b|\bmn\s*m3\b", 1e6, "million m3"),
+    (r"\bmillions?\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?|kl\b|kilo\s*-?\s*lit(?:re|er)s?)|\bmcm\b|\bmn\s*m3\b|\bmm3\b|\bhm3\b|\bgigalit(?:re|er)s?\b", 1e6, "million m3"),
     (r"\bmillion\s*gallons?\b", 3785.41, "million gallons"),
     (r"\bmegalit(?:re|er)s?\b|\bmega\s*lit(?:re|er)s?\b|\bmillion\s*lit(?:re|er)s?\b|\bML\b", 1e3, "megalitres"),  # ML case-sensitive
-    (r"\b(?:thousands?|ths\.?)\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?)\b|\b(?:m3|cubic\s*met(?:re|er)s?)\s+thousands?\b|['’]\s*000\s*m3|\b000\s*m3\b|\bthousand\s*kl\b", 1e3, "thousand m3"),
+    (r"\b(?:thousands?|ths\.?)\s*(?:of\s+)?(?:m3|cubic\s*met(?:re|er)s?)\b|\b(?:m3|cubic\s*met(?:re|er)s?)\s+thousands?\b|['’]\s*000\s*(?:m3|kl)|(?<![\d,.])1?000\s*(?:m3|kl)\b|\bthousands?\s*(?:of\s+)?(?:kl\b|kilo\s*-?\s*lit(?:re|er)s?)", 1e3, "thousand m3"),
     (r"\bkilo\s*-?\s*lit(?:re|er)s?\b|\bkl\b|\bm3\b|\bcubic\s*met(?:re|er)s?\b|\bcbm\b", 1.0, "m3"),
     (r"\bgallons?\b", 0.00378541, "gallons"),
     (r"\blit(?:re|er)s?\b", 1e-3, "litres"),

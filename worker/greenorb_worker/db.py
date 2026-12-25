@@ -894,7 +894,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | list[int] | None =
     "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)], "misfiled": {report id: whose}}.
     A no-op until the API has applied migration 018."""
     out = {"checked": 0, "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {},
-           "newly": {}, "misfiled": {}}
+           "newly": {}, "misfiled": {}, "renamed": 0}
     if not has_column(conn, "metrics", "held_reason"):
         return out
     if company_id is None:
@@ -918,15 +918,16 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
     by_company: dict[int, list[dict]] = {}
     for r in rows:
         by_company.setdefault(r["company_id"], []).append(r)
-    changes, fixed = [], []
+    changes, fixed, named = [], [], []
     for cid, rs in by_company.items():
         also = [*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])]
 
         def look_at(r: dict, name: str = rs[0]["name"], also: list[str] = also):
             return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, aliases=also, doc_year=r.get("report_year"))
-        checks, fixes = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
-                               text_of=lambda r: texts.get((r["report_id"], r["page"]), ""),
-                               misfiled={rid: o.reason() for rid, o in misfiled.items()})
+        checks, fixes, renamed = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
+                                        misfiled={rid: o.reason() for rid, o in misfiled.items()})
+        named.extend((metric, rid) for rid, metric in renamed.items())
+        out["renamed"] += len(renamed)
         for r in rs:
             if r["id"] in fixes:
                 new, note = fixes[r["id"]]
@@ -954,6 +955,8 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
     with conn.transaction():
         # Sent as batches: one round trip per figure took eight minutes for 1,700 changes on 22 Dec.
         with conn.cursor() as cur:
+            if named:
+                cur.executemany("UPDATE esg.metrics SET metric = %s, is_primary = false WHERE id = %s AND status <> 'verified'", named)
             if fixed:
                 cur.executemany("UPDATE esg.metrics SET value = %s, notes = concat_ws(' ', notes, %s::text) WHERE id = %s AND status <> 'verified'", fixed)
             if changes:

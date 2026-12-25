@@ -213,8 +213,16 @@ def left_over(label: str, metric: str, company: str | None = None, aliases: list
     return out
 
 
+def _one_class_of_waste(label: str) -> bool:
+    """"Total non-hazardous waste" without the hazardous, or the other way round."""
+    rest = re.sub(r"\bnon[\s-]*hazardous\b", " ", label, flags=re.I)
+    return (rest != label) != bool(re.search(r"\bhazardous\b", rest, re.I))
+
+
 def contradiction(label: str, metric: str) -> str | None:
     """What the label says it is, when that is not the company's total of this metric; None when nothing says so."""
+    if metric == "waste_generated" and _one_class_of_waste(label):
+        return "one class of waste"
     for pat, why in _CONTRADICTS.get(METRICS[metric].family, []):
         if pat.search(label):
             return why
