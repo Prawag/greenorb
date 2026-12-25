@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 DATA = Path(__file__).resolve().parent / "data"
 
 # Legal forms and words so common in company names that they identify nobody.
@@ -210,6 +210,8 @@ def whose(name: str, texts: list[str], directory: list[tuple[str, str]], *, alia
     capitals = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(a)}(?![A-Za-z0-9])") for a in aliases if a == a.upper()]     # "FACT", "BEL": never "in fact"
     also = [core(a) for a in aliases if a != a.upper() and len(core(a).strip()) >= 3]
     short = acronym(name)
+    # "Tata Power" and "Tata Motors": in a family of companies the shared word proves nothing, only the full name does.
+    family = len(words) == 1 and any(words[0] in c.split() for _, c in directory if c != mine)
     if mine.strip() in _SAID_BY_ALL:
         edges = ["\n".join([x for x in t.split("\n") if x.strip()][:2] + [x for x in t.split("\n") if x.strip()][-2:]) for t in texts]
     else:
@@ -221,7 +223,7 @@ def whose(name: str, texts: list[str], directory: list[tuple[str, str]], *, alia
         squashed = p.replace(" ", "")
         return bool((mine.strip() and (mine in p or (len(mine.replace(" ", "")) >= 5 and mine.replace(" ", "") in squashed))) or any(a in p for a in also) or any(a.search(r) for a in capitals)
                     or (short and re.search(rf"\b{short}\b", r)) or (words and len(words) >= 2 and all(f" {w} " in p for w in words))
-                    or (len(words) == 1 and len(words[0]) >= 4 and (words[0] in squashed) and len(core(name).split()) <= 2))
+                    or (len(words) == 1 and not family and len(words[0]) >= 4 and (words[0] in squashed) and len(core(name).split()) <= 2))
 
     for p, r in zip(pages, raw):
         if names(p, r):

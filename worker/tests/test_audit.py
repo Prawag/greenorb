@@ -643,3 +643,16 @@ def test_every_report_on_the_owner_list_stands_there_once():
         rows = list(csv.DictReader(line for line in fh if line.strip() and not line.startswith("#")))
     assert [k for k, n in Counter(r["report"] for r in rows).items() if n > 1] == []
     assert all(r["whose"].strip() and (r["whose"].strip() != "own" or not (r["entry"] or "").strip()) for r in rows)
+
+
+def test_a_shared_family_name_does_not_say_whose_report_it_is():
+    from greenorb_worker.owner import core, whose
+    names = ["Cholamandalam Financial Holdings Ltd.", "Cholamandalam Investment and Finance Company Ltd.", "Tata Power Ltd.", "Tata Motors Ltd.", "Sunflag Iron and Steel Company Ltd"]
+    directory = [(n, core(n)) for n in names]
+    pages = [f"Cholamandalam Investment and Finance Company Limited\nBusiness responsibility {i}\nAnnual Report 2024-25 {i} " + "words " * 300 for i in range(8)]
+    own = whose("Cholamandalam Investment and Finance Company Ltd.", pages, directory)
+    other = whose("Cholamandalam Financial Holdings Ltd.", [*pages, "The Company is a subsidiary of Cholamandalam Financial Holdings Limited"], directory)
+    assert own.verdict == "own" and other.verdict == "other" and other.other.startswith("Cholamandalam Investment")
+    cars = [f"Tata Motors Limited\nIntegrated Report {i}\n" + "words " * 300 for i in range(9)] + ["Solar power is bought from Tata Power Limited and from others"]
+    assert whose("Tata Power Ltd.", cars, directory).verdict == "other" and whose("Tata Motors Ltd.", cars, directory).verdict == "own"
+    assert whose("Sunflag Iron and Steel Company Ltd", ["Sunflag's plant at Bhandara " + "words " * 400] * 5, directory).verdict in ("own", "unseen")
