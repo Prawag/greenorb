@@ -20,7 +20,7 @@ _SUSTAIN_CTX = re.compile(r"ghg|greenhouse|emission|sustainab|brsr|non-financial
 # had a reasonable assurance engagement been performed". Of 17 companies shown with reasonable assurance on 26 Dec, seven had
 # limited (Ferrari, Fertiglobe, Covivio).
 _LEVEL = re.compile(r"\b(reasonable|limited|moderate)\s+(?:level\s+of\s+)?assurance\b", re.I)
-_COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required|if)\b", re.I)
+_COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required|if(?!\s+yes))\b", re.I)
 # "a conclusion based on reasonable assurance" is what a review does not give; "limited or reasonable assurance" is at least limited.
 _NOT_GIVEN = re.compile(r"\bconclusion\s+based\s+on\s+(?:a\s+)?$", re.I)
 _AT_LEAST_LIMITED = re.compile(r"\b(?:limited|moderate)\s*(?:and|or|/|,|\s)+$", re.I)
@@ -71,8 +71,8 @@ def assurance_said(text: str) -> tuple[str, int, int] | None:
             continue                                            # "less in extent than for a reasonable assurance engagement", "is not required to undertake"
         if re.search(r"\bwhether\b", before, re.I) and re.match(r"[^?]{0,120}\?\s*(?:\(\s*Y(?:es)?\s*/\s*No?\s*\)\s*)?No\b", after, re.I):
             continue                                            # "Whether the company has undertaken reasonable assurance of the BRSR Core? No"
-        if _OTHER_ASSURANCE.search(text[a:b]) and not _DATA.search(text[a:b]):
-            continue                                            # "internal controls that provide reasonable assurance regarding financial reporting"
+        if _OTHER_ASSURANCE.search(text[a:b]) and not _DATA.search(text[a:b]) or re.search(r"\bESEF\b|\bannual\s+report\s+is\s+prepared\b", text[max(0, m.start() - 200): m.end() + 300]):
+            continue                                            # "internal controls that provide reasonable assurance regarding financial reporting"; the file format of the accounts
         best = (level, m.start(), m.end())
     return best
 
