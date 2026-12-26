@@ -137,7 +137,7 @@ export function Assurance({ level, provider }) {
   if (level === 'reasonable') return <span className="tag tag-ok"><CheckCircle2 size={13} aria-hidden /> Reasonable assurance{provider ? `, ${provider}` : ''}</span>;
   if (level === 'limited') return <span className="tag tag-ok"><CheckCircle2 size={13} aria-hidden /> Limited assurance{provider ? `, ${provider}` : ''}</span>;
   if (level === 'none') return <span className="tag tag-high">Not externally assured</span>;
-  return <span className="tag tag-quiet">{provider ? `Assured by ${provider}, level not stated` : 'Assurance not found'}</span>;
+  return <span className="tag tag-quiet">{provider ? `Assured by ${provider}, level not confirmed` : 'Assurance not found'}</span>;
 }
 
 export function Pager({ page, totalPages, total, limit, onChange }) {
