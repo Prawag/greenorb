@@ -71,10 +71,10 @@ def slack(raw: object) -> float:
     return min(0.5, 0.5 * 10 ** -len(m.group(1) or "") / n) if n and m else 0.5
 
 
-def _own_amounts(r: dict, at: dict[tuple, list[dict]], taken: Callable[[dict], bool] = lambda o: True) -> list[tuple[float, list[dict]]]:
+def _own_amounts(r: dict, at: dict[tuple, list[dict]], taken: Callable[[dict], bool] = lambda o: True, scaled: Callable[[dict], bool] = lambda o: True) -> list[tuple[float, list[dict]]]:
     """[(amount, its rows)] printed with this intensity: on its page, or where the table runs over, on the one before or after.
     Water per rupee is counted from what was consumed; what was withdrawn is taken only where the page gives nothing else,
-    or next to nothing: "131" beside 5,387 withdrawn is a slip (Cartrade)."""
+    or next to nothing: "131" beside 5,387 withdrawn is a slip (Cartrade), unless one of the two lost its scale (`scaled`)."""
     for page in (r["page"], r["page"] - 1, r["page"] + 1):
         rows = [o for o in at.get((r["report_id"], page, r["fiscal_year"]), []) if o["value"] > 0 and taken(o)]
         of = lambda *ms: [o for o in rows if o["metric"] in ms]      # noqa: B023, E731
@@ -83,7 +83,7 @@ def _own_amounts(r: dict, at: dict[tuple, list[dict]], taken: Callable[[dict], b
             out += [(a["value"] + b["value"], [a, b]) for a in of("ghg_scope1") for b in of(*SCOPE2)]
         elif r["metric"] == "intensity_water_revenue":
             drawn = max((o["value"] for o in of("water_withdrawal")), default=0.0)
-            used = [o for o in of("water_consumption") if o["value"] >= 0.05 * drawn]
+            used = [o for o in of("water_consumption") if o["value"] >= 0.05 * drawn or not scaled(o)]
             out = [(o["value"], [o]) for o in used or of("water_withdrawal")]
         else:
             out = [(o["value"], [o]) for o in of(*AMOUNT_OF[r["metric"]])]
@@ -139,7 +139,7 @@ def _voices(rows: list[dict], found: dict[int, tuple[str, str]], unsure: set[int
         elif r["metric"] in AMOUNT_OF and rule(r) in ("", *_SCALE_LOST) and r.get("page"):
             row = (r["report_id"], r["page"], r["metric"], r.get("quote"))
             # A part of the company beside the total ("Total energy from renewable sources"), or a row that may be anything, says nothing.
-            own = _own_amounts(r, at, lambda o: rule(o) != "label" and (not rule(o) or o["id"] not in other))
+            own = _own_amounts(r, at, lambda o: rule(o) != "label" and (not rule(o) or o["id"] not in other), lambda o: o["id"] not in unsure and rule(o) not in _SCALE_LOST)
             amounts = own or _elsewhere(r, rows, found)
             if not amounts:
                 continue
@@ -188,6 +188,16 @@ def turnover_holds(rows: list[dict], found: dict[int, tuple[str, str]], unsure: 
         for v in every:
             if not gone(v):
                 years.setdefault(v.year, []).append(v)
+        # Tens or thousands of times apart, the unit printed beside one of them is wrong, and beside all of its report
+        # ("GJ per rupee" for GJ per thousand rupees): what more sources say is right.
+        for year, vs in years.items():
+            firm = [v for v in vs if not v.free and v.force != "mild"]
+            source = lambda v: "printed" if v.kind == "printed" else v.report      # noqa: E731
+            for v in firm:
+                near, far = {source(o) for o in firm if o.off(v) <= log(3)}, [o for o in firm if o.off(v) > log(8)]
+                if v.kind != "printed" and (against := {source(o) for o in far} - {source(v)}) and len(against) > len(near) and all(o.off(far[0]) <= log(3) for o in far):
+                    drop(v, f"With the {_FROM[v.force]} it gives a turnover of {say(v, far[0])} crore for {year}, where the company's other figures give {say(far[0], v)}: the unit printed beside it is wrong.")
+        years = {y: [v for v in vs if not gone(v)] for y, vs in years.items()}
         # Two that agree with each other outweigh a third.
         for year, vs in years.items():
             for v in vs:
@@ -249,14 +259,20 @@ _WATER_ROW = re.compile(r"\btotal\s+volume\s+of\s+water\s+(?:withdrawal|consumpt
 _EMISSIONS_ROW = re.compile(r"break-?\s*(?:up|down)\s+of\s+the|\btotal\s+scope\s*1\s+and\s+scope\s*2\s+emissions?\s+(?:intensity\s+)?per\s+rupee", re.I)
 
 
+_WASTE_ROW = re.compile(r"\(\s*A\s*\+\s*B\s*\+\s*C\s*\+\s*D\s*\+\s*E\s*\+\s*F\s*\+\s*G", re.I)
+
+
 def second_water_table(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
     """India's form asks for water twice in the same words: for the whole company before emissions and waste, and for the
     sites in water-stressed areas after them. The heading of the second table is often on the page before, or lost between
     two columns (DLF, Dalmia Bharat, Persistent, Exide), but it always comes after the emissions."""
     emissions: dict[int, set[int]] = {}
     for r in rows:
-        if r["metric"] in ("ghg_scope1", "ghg_scope2", "intensity_ghg_revenue") and r.get("page") and _EMISSIONS_ROW.search(r.get("quote") or ""):
+        if r.get("page") and ((r["metric"] in ("ghg_scope1", "ghg_scope2", "intensity_ghg_revenue") and _EMISSIONS_ROW.search(r.get("quote") or ""))
+                              or (r["metric"] == "waste_generated" and _WASTE_ROW.search(r.get("quote") or ""))):
             emissions.setdefault(r["report_id"], set()).add(r["page"])
+    # Only the first table adds its sources up: "(i + ii + iii + iv + v)". A chapter on water can print it again anywhere.
+    adds_up = {(r["report_id"], r["page"]) for r in rows if r["metric"] == "water_withdrawal" and r.get("page") and re.search(r"\(\s*i\s*\+\s*ii", r.get("quote") or "", re.I)}
     first: dict[tuple, list[dict]] = {}
     out: dict[int, str] = {}
     late = []
@@ -265,7 +281,7 @@ def second_water_table(rows: list[dict], found: dict[int, tuple[str, str]]) -> d
             continue
         pages = emissions.get(r["report_id"], ())
         # An assurance statement in front of the form lists the emissions too: the form's own still follow then.
-        if any(p < r["page"] <= p + 10 for p in pages) and not any(r["page"] <= p <= r["page"] + 10 for p in pages):
+        if (r["report_id"], r["page"]) not in adds_up and any(p < r["page"] <= p + 10 for p in pages) and not any(r["page"] <= p <= r["page"] + 10 for p in pages):
             late.append(r)
         else:
             first.setdefault((r["report_id"], r["metric"], r["fiscal_year"]), []).append(r)

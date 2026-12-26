@@ -297,8 +297,11 @@ def energy_too_small(rows: list[dict]) -> dict[int, str]:
     return out
 
 
-# Kilns, wells, mines, pipes and landfills give off more than what they burn.
-_NOT_ONLY_FUEL = re.compile(r"cement|building\s+(?:materials?|products?)|construction\s+materials?|\blime\b|\boil\b|\bgas(?:es)?\b|petrol|\bcoal\b|\bmin(?:ing|es|erals?)\b|\bwaste\b|agricult|\bagri|livestock|\bdairy|alumin", re.I)
+# Kilns, wells, mines, pipes and landfills give off more than what they burn. "Metals & Mining" is the stock exchange's name
+# for steel as well, and "Construction" its name for Holcim and CRH.
+_NOT_ONLY_FUEL = re.compile(r"cement|building\s+(?:materials?|products?)|construction\s+materials?|\blime\b|\boil\b|\bgas(?:es)?\b|petrol|\bcoal\b|\bmin(?:ing|es|erals?)\b|\bwaste\b|agricult|\bagri|livestock|\bdairy|alumin"
+                            r"|\bholcim\b|\bcrh\b|heidelberg|\bcemex\b|\bvicat\b|\bbuzzi\b|lafarge|\bacc\b|saint[\s-]gobain", re.I)
+_METALS = re.compile(r"\bmetals?\s*(?:&|and)\s*mining\b", re.I)
 
 
 _BURNS_WHAT_GREW = re.compile(r"sugar|\bchini\b|paper|\bpulp|\bwood|timber|forest|biomass|bio-?(?:fuel|energy)|ethanol|distill|renewable|hydro|\bsolar|\bwind\b|\bpalm\b|\bagro", re.I)
@@ -314,7 +317,7 @@ def energy_beside_its_emissions(rows: list[dict], sector: str | None, name: str 
 
     Or larger than they leave room for, even if all of it were gas and the grid nearly clean: CCL's form gives 14,142 TJ of
     "non-renewable" energy beside 54,301 t. Only sugar mills, paper mills and others that burn what grew are like that."""
-    who = f"{sector or ''} {name or ''}"
+    who = f"{_METALS.sub(' ', sector or '')} {name or ''}"
     out: dict[int, str] = {}
     by: dict[tuple[str, int], list[float]] = {}
     for r in rows:
@@ -705,12 +708,14 @@ _FOOTNOTE_MARKS = re.compile(r"[*†‡#^§]+")
 _SAYS_TONS = re.compile(r"\bshort\s+tons?\b|(?<!metric )\btons\b", re.I)
 
 
-def tons_or_tonnes(rows: list[dict]) -> dict[int, tuple[float, str]]:
-    """{figure id: (its value in tonnes, why)} where the company's reports print one year's figure in both units. "Total
+def tons_or_tonnes(rows: list[dict], by_page: dict[int, float] | None = None) -> dict[int, tuple[float, str]]:
+    """{figure id: (its value in tonnes, why)} where the company's reports print one year's figure in both units. `by_page`
+    is what the unit on a figure's own page would make of it, where that is not what is stored. "Total
     Waste Generation 62,174" and "Total Waste Produced (Tons) 68,535" (Church & Dwight) differ by exactly a short ton: the
     first is in tonnes, whatever the caption above it says, and the second in short tons, with every other year of its
     row. Where one number stands under "metric tons" in most reports and under "short tons" in one (Adobe), most are right."""
     row_of = lambda r: (r.get("report_id"), r.get("page"), r["metric"], r.get("quote"))  # noqa: E731
+    reads = lambda r: float((by_page or {}).get(r["id"], r["value"]))  # noqa: E731
     printed: dict[int, float] = {}
     for r in rows:
         if r["metric"] in METRICS and METRICS[r["metric"]].unit in ("t", "tCO2e") and METRICS[r["metric"]].kind == "absolute" and r["value"] and r.get("page") \
@@ -738,7 +743,7 @@ def tons_or_tonnes(rows: list[dict]) -> dict[int, tuple[float, str]]:
         for r in same:
             by_number.setdefault(printed[r["id"]], []).append(r)
         for n, rs in by_number.items():
-            now = {row_of(r): "tonnes" if _near(float(r["value"]), n, 0.001) else "short tons" for r in rs}
+            now = {row_of(r): "tonnes" if _near(reads(r), n, 0.001) else "short tons" for r in rs}
             told = {unit[k] for k in now if k in unit}
             if len(set(now.values())) < 2 and not told:
                 continue
@@ -1761,7 +1766,7 @@ def settle(rows: list[dict], *, sector: str | None = None, name: str | None = No
             if look_at:
                 looks[r["id"]] = look_at(r)
     fixes = {r["id"]: fix for r in rows if (fix := value_fix(r) or look_fix(r, looks.get(r["id"])))}
-    tons = tons_or_tonnes(rows)
+    tons = tons_or_tonnes(rows, {i: value for i, (value, _) in fixes.items()})
     for r in rows:
         if r["id"] in tons:
             right, why = tons[r["id"]]

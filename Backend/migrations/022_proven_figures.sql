@@ -9,7 +9,7 @@
 -- From here on:
 --   reports.status 'misfiled'   the report belongs to somebody else. Nothing read from it is public, and it is not
 --                               counted among the company's reports. Set by the worker (owner.py and the reviewed
---                               list worker/seeds/wrong_company.csv); undone by setting it back to 'processed'.
+--                               list data/report_owners.csv); a reviewer can overrule it on the report's page.
 --   reports.owner               what the report's own pages say about whose it is (null: not looked at yet).
 --   companies.audit_version     the version of the worker's checks this company's figures last went through. The
 --                               scheduled run used to read every figure of every company from the database every
@@ -33,6 +33,8 @@ UPDATE esg.metric_defs d SET ord = n.ord
   FROM (VALUES ('water_withdrawal', 9), ('water_consumption', 10), ('waste_generated', 11), ('intensity_ghg_revenue', 12), ('intensity_energy_revenue', 13),
                ('intensity_water_revenue', 14), ('intensity_waste_revenue', 15), ('revenue', 16), ('employees_total', 17)) AS n(key, ord)
  WHERE d.key = n.key AND d.ord <> n.ord;
+-- India's form counts "employees" and "workers" apart: Coal India's 15,138 employees stand beside more than 200,000 workers.
+UPDATE esg.metric_defs SET label = 'Employees (without workers)' WHERE key = 'employees_total';
 
 ALTER TABLE esg.reports DROP CONSTRAINT IF EXISTS reports_status_check;
 ALTER TABLE esg.reports ADD CONSTRAINT reports_status_check

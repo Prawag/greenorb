@@ -21,5 +21,6 @@ T0=$(date +%s); python -m greenorb_worker audit --apply; echo "second run took $
 echo "--- a full dry run now: nothing may change"; python scratch/diff_after.py
 python -m greenorb_worker second --pages 0 --apply || true
 python scratch/state.py "at the end"
+python scratch/flags.py
 python -m greenorb_worker backup /tmp/copy.zip | tail -2 | cut -c1-200; ls -la /tmp/copy.zip | awk '{print $5}'
 python scratch/crawl.py; grep -ciE "error" /tmp/api.log || true; grep -iE "error" /tmp/api.log | cut -c1-200 | sort | uniq -c | head -5
