@@ -138,7 +138,7 @@ python -m greenorb_worker audit                       # check every figure again
 python -m greenorb_worker second --pages 20           # have a language model read pages again, blind, and compare (dry run; --apply stores it)
 python -m greenorb_worker backup                      # save a copy of the database in backups\greenorb-<date>.zip on this computer
 python -m greenorb_worker restore backups/greenorb-2026-12-25.zip    # put a copy into an empty database
-python -m greenorb_worker reflag                      # re-check stored signals against the current rules (dry run; --apply saves)
+python -m greenorb_worker reflag                      # re-check stored signals about claims against the current rules (dry run; --apply saves)
 python -m greenorb_worker reflag ../Backend/downloaded_reports --apply   # also recompute claim signals from each PDF's full text
 python -m greenorb_worker storage                     # what takes space, and the compaction plan (dry run; --apply trims and compacts)
 python -m greenorb_worker xbrl ./filings               # read BRSR filings' XBRL data files from disk (dry run; --apply stores the figures)
@@ -154,15 +154,17 @@ means metric tonnes; a Scope 3 of 0 means the field was left empty. See `worker/
 
 - *Signals* say something about the company and are the only public flags. Each needs evidence printed in the
   report: a jump over the last year (both years in one table, up or down by half to five-fold), a Scope 1 + 2
-  total that is close to its parts but not equal to them, a figure restated by 5–50% between reports, a zero
+  total that is close to its parts but not equal to them, a figure restated by 25–50% between reports, a zero
   market-based Scope 2, Scope 1 printed as nil, a carbon-neutral claim with offsets named in the same passage,
   and the company's own net-zero pledge for 2040 or later with no nearer milestone anywhere in a document read
-  in full. A country's, region's or scenario's goal is never the company's claim.
+  in full. A country's, region's or scenario's goal is never the company's claim. The signals about numbers are
+  worked out from the figures that are public, for the latest year only, every time a company's figures are
+  checked (`number_signals.py`): what one says is always what the page says.
 - *Disclosure facts* (no Scope 3 total, no external assurance) are shown as coverage, never counted as flags.
 - *Reader notes* are about GreenOrb's own reading (no figures read, two readings disagree, a unit to check, a
   change too large to be real). Reviewers see them on `/review?show=notes` and `/pipeline`.
 
-A signal raised under older rules is hidden until `reflag` has checked it (`flags.rules_version`).
+A signal about a claim that was raised under older rules is hidden until `reflag` has checked it (`flags.rules_version`).
 
 **What is shown, and what is held.** A new figure is held from the moment it is stored (the database itself
 sees to that, migration 022) until it has passed the checks. They run after every report and at the start of every

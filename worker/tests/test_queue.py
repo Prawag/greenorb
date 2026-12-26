@@ -388,7 +388,7 @@ def _held(conn, *ids):
 def test_only_checked_signals_about_the_company_are_public(conn):
     from greenorb_worker.flags import RULES_VERSION, Flag
     c, r = _report(conn, "Public Flags Co", status="processed", fiscal_year=2025)
-    old_signal = _flag(conn, c, r, "YOY_SWING")                        # raised under the old rules: hidden until re-checked
+    old_signal = _flag(conn, c, r, "NET_ZERO_NO_INTERIM")              # raised under the old rules: hidden until re-checked
     _flag(conn, c, r, "NO_GHG_DATA", severity="medium")                # a note on our reading: never public
     _flag(conn, c, r, "SCOPE3_NOT_REPORTED")                           # a disclosure fact: never counted as a flag
     reviewed = _flag(conn, c, r, "RESTATEMENT", status="confirmed")    # a reviewer decided: stays
@@ -401,27 +401,42 @@ def test_only_checked_signals_about_the_company_are_public(conn):
     assert reviewed
 
 
-def test_reflag_keeps_real_signals_and_files_the_rest_as_reader_notes(conn):
+def test_reflag_files_a_claim_that_is_not_the_companys(conn):
     from greenorb_worker.__main__ import cmd_reflag
     from greenorb_worker.config import Settings
     from greenorb_worker.flags import RULES_VERSION
     c, r = _report(conn, "Reflag Co", status="processed", fiscal_year=2025)
-    _metric(conn, c, r, "ghg_scope1", 2024, 45_606)
-    spike = _flag(conn, c, r, "YOY_SWING", metric_id=_metric(conn, c, r, "ghg_scope1", 2025, 92_466), evidence={"from": 45_606, "to": 92_466})
-    _metric(conn, c, r, "ghg_scope2", 2025, 209_007)
-    misread = _flag(conn, c, r, "SCOPE_SUM_MISMATCH", severity="medium", metric_id=_metric(conn, c, r, "ghg_scope12_total", 2025, 2.0))
     europe = _flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence={"page": 7, "quote": "Europe sets the goal of becoming the first carbon-neutral continent by 2050"})
-    _passed(conn, c)
+    own = _flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence={"page": 8, "quote": "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis."})
     settings = Settings(database_url=URL, worker_id="t")
-    assert cmd_reflag(settings, None, apply=False) == 0
-    assert conn.execute("SELECT count(*) AS n FROM esg.public_flags WHERE company_id = %s", (c,)).fetchone()["n"] == 0      # a dry run
-    assert cmd_reflag(settings, None, apply=True) == 0
-    got = {x["id"]: (x["code"], x["severity"], x["rules_version"]) for x in conn.execute("SELECT * FROM esg.flags WHERE company_id = %s", (c,)).fetchall()}
-    assert got[spike] == ("YOY_SWING", "medium", RULES_VERSION)
-    assert got[misread] == ("READING_CHECK", "info", RULES_VERSION)
-    assert got[europe] == ("CLAIM_UNCONFIRMED", "info", RULES_VERSION)
-    assert [x["code"] for x in conn.execute("SELECT code FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == ["YOY_SWING"]
+    public = lambda: [x["id"] for x in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()]  # noqa: E731
+    assert cmd_reflag(settings, None, apply=False) == 0 and public() == []                    # a dry run
+    assert cmd_reflag(settings, None, apply=True) == 0 and public() == [own]
+    got = conn.execute("SELECT code, severity, rules_version FROM esg.flags WHERE id = %s", (europe,)).fetchone()
+    assert (got["code"], got["severity"], got["rules_version"]) == ("CLAIM_UNCONFIRMED", "info", RULES_VERSION)
     assert [f for f in db.stored_signals(conn, RULES_VERSION) if f["company_id"] == c] == []          # nothing left to check
+
+
+def test_stored_signals_follow_the_figures(conn):
+    """BHP: "Location-based Scope 2 is 5.00 tCO2e" stood beside a figure that had been corrected to five million."""
+    from greenorb_worker.flags import RULES_VERSION
+    c, r = _report(conn, "Follow Co", status="processed", fiscal_year=2025)
+    _page(conn, c, r, 10, "GHG emissions (tonnes CO2e) 2024 2025\nScope 1 emissions 45,606 92,466")
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1 emissions", (2024, 2025), (45_606, 92_466))
+    stale = _flag(conn, c, r, "YOY_SWING", metric_id=ids[2025], version=1)
+    gone = _flag(conn, c, r, "RESTATEMENT", metric_id=ids[2024], version=RULES_VERSION)
+    dry = db.audit_company(conn, c, apply=False)
+    assert dry["signals"] == 0
+    assert db.audit_company(conn, c)["signals"] == 2
+    rows = {f["id"]: f for f in conn.execute("SELECT * FROM esg.flags WHERE company_id = %s", (c,)).fetchall()}
+    assert rows[stale]["title"].startswith("Scope 1 rose by 103%") and rows[stale]["rules_version"] == RULES_VERSION and rows[stale]["severity"] == "medium"
+    assert (rows[gone]["code"], rows[gone]["severity"]) == ("READING_CHECK", "info")
+    assert [f["id"] for f in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == [stale]
+    assert db.audit_company(conn, c)["signals"] == 0                                                        # stable
+    conn.execute("UPDATE esg.flags SET status = 'dismissed' WHERE id = %s", (stale,))
+    assert db.audit_company(conn, c)["signals"] == 0                                                        # a reviewer's word is not raised again
+    conn.execute("DELETE FROM esg.flags WHERE company_id = %s", (c,))
+    assert db.audit_company(conn, c)["signals"] == 1 and conn.execute("SELECT count(*) AS n FROM esg.public_flags WHERE company_id = %s", (c,)).fetchone()["n"] == 1
 
 
 def test_claim_flags_are_replaced_from_the_full_document_but_reviewed_ones_stay(conn):
@@ -482,9 +497,7 @@ def test_stored_figures_are_corrected_held_by_their_label_and_take_their_signals
     assert "delivered" in _held(conn, delivered)[0] and signal not in public_flags()    # the signal leaves with its figure
     again = db.audit_company(conn, c)
     assert again["fixes"] == [] and again["changes"] == []                              # corrected once, then stable
-    conn.execute("UPDATE esg.metrics SET status = 'verified' WHERE id = %s", (delivered,))
-    conn.execute("UPDATE esg.flags SET rules_version = %s WHERE id = %s", (RULES_VERSION, signal))
-    assert signal in public_flags()                                                     # a reviewer's figure carries its signal
+    assert _row(conn, "flags", signal)["code"] == "READING_CHECK"                       # kept for reviewers
 
 
 def test_an_older_worker_cannot_publish_what_the_checks_hold(conn):

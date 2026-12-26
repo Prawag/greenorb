@@ -175,12 +175,12 @@ def cmd_suspects(settings: Settings, requeue: bool) -> int:
 
 
 def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
-    """Re-check stored signals against the current rules. A dry run by default.
+    """Re-check stored signals about claims against the current rules. A dry run by default.
 
     Signals raised under older rules are hidden from public pages until this has judged them: each is kept
     (public again) or filed as a reader note. With a folder of PDFs, the two claim signals (net zero without
     an interim target; carbon neutral through offsets) are also recomputed from each report's full text.
-    No LLM is used and no figure changes."""
+    No LLM is used and no figure changes. The signals about numbers are renewed with the figures (`audit`)."""
     from collections import Counter
 
     from .flags import RULES_VERSION
@@ -193,15 +193,12 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
         return 0
     rows = db.stored_signals(conn, RULES_VERSION)
     kept, filed = Counter(), Counter()
-    figures: dict[int, dict] = {}
     pages: dict[int, dict] = {}
     for f in rows:
         rid = f["report_id"]
-        if rid is not None and rid not in figures:
-            figures[rid] = db.report_figures(conn, rid)
-        if rid is not None and rid not in pages and f["code"] in ("NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"):
+        if rid is not None and rid not in pages:
             pages[rid] = db.report_pages(conn, rid)
-        verdict, change = judge(f, figures.get(rid, {}), pages.get(rid, {}))
+        verdict, change = judge(f, pages.get(rid, {}))
         (kept if verdict == KEEP else filed)[f["code"]] += 1
         if apply:
             db.settle_flag(conn, f["id"], RULES_VERSION, **change)
@@ -275,6 +272,8 @@ def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
           f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied, "
           f"{res['moved']:,} moved to the year over their column, {res['renamed']:,} given the measure their label names, "
           f"{res['years']:,} reports with a corrected year, {len(res['misfiled']):,} reports that are not the company's own.")
+    if res["signals"]:
+        print(f"  Signals about numbers written, rewritten or filed as notes: {res['signals']:,}")
     if res["by_rule"]:
         print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
     if not listing:

@@ -127,53 +127,16 @@ def test_the_companys_name_counts_as_the_company_speaking():
 
 # ── Numbers ──────────────────────────────────────────────────────────────────
 
-def test_a_jump_over_the_last_year_is_a_signal_only_as_one_table_prints_it():
-    hit = run([cand("ghg_scope1", 2024, 45_606), cand("ghg_scope1", 2025, 92_466)])
-    spike = next(f for f in hit if f.code == "YOY_SWING")
-    assert (spike.audience, spike.severity, spike.metric) == ("signal", "medium", ("ghg_scope1", 2025))
-    assert spike.evidence["from"] == 45_606 and "103%" in spike.title
-    # The two years read from different pages, or one by the AI reader: a note for the reviewer, not a signal.
-    assert codes(run([cand("ghg_scope1", 2024, 45_606, page=9), cand("ghg_scope1", 2025, 92_466)]), "signal") == []
-    assert codes(run([cand("ghg_scope1", 2024, 45_606, method="llm"), cand("ghg_scope1", 2025, 92_466)]), "signal") == []
-
-
-def test_a_change_no_company_makes_in_a_year_is_a_reading_problem():
-    # AerCap, flagged live as "increase of 1150%": 316 t to 3,951 t.
-    found = run([cand("ghg_scope1", 2022, 316), cand("ghg_scope1", 2023, 3951)])
-    assert codes(found, "signal") == [] and "READING_CHECK" in codes(found, "reader")
-    for a, b in [(1_000_000, 1_000), (2_260, 2_350_000), (40_000, 400_000)]:
-        assert codes(run([cand("ghg_scope1", 2023, a), cand("ghg_scope1", 2024, b)]), "signal") == []
-
-
-def test_only_the_latest_year_and_not_scope_3_or_a_fall_in_market_based_scope_2():
-    older = [cand("ghg_scope1", 2022, 10_000), cand("ghg_scope1", 2023, 20_000), cand("ghg_scope1", 2024, 21_000)]
-    assert codes(run(older), "signal") == []
-    assert codes(run([cand("ghg_scope3", 2023, 10_000), cand("ghg_scope3", 2024, 30_000)]), "signal") == []
-    assert codes(run([cand("ghg_scope2_market", 2023, 46_005), cand("ghg_scope2_market", 2024, 5_216)]), "signal") == []
-    assert codes(run([cand("ghg_scope2_location", 2023, 46_005), cand("ghg_scope2_location", 2024, 15_216)]), "signal") == ["YOY_SWING"]
-
-
-def test_a_total_that_does_not_add_up_must_be_close_to_its_parts_and_from_one_table():
-    parts = [cand("ghg_scope1", 2024, 2_350_000), cand("ghg_scope2", 2024, 1_300_000)]
-    hit = run([*parts, cand("ghg_scope12_total", 2024, 3_050_000)])
-    assert codes(hit, "signal") == ["SCOPE_SUM_MISMATCH"]
-    assert codes(run([*parts, cand("ghg_scope12_total", 2024, 3_650_000)]), "signal") == []          # it adds up
-    # Mahindra, flagged live: a "total" of 2.00 t against parts of 269,366 t is a misread row.
-    misread = run([cand("ghg_scope1", 2024, 60_359), cand("ghg_scope2", 2024, 209_007), cand("ghg_scope12_total", 2024, 2.0)])
-    assert codes(misread, "signal") == [] and "READING_CHECK" in codes(misread, "reader")
-    other_page = run([*parts, cand("ghg_scope12_total", 2024, 3_050_000, page=44)])
-    assert codes(other_page, "signal") == []
-
-
-def test_a_restatement_is_between_a_quarter_and_fifty_percent():
-    hist = lambda v, method="table": {("ghg_scope3", 2023): {"value": v, "report_id": 291, "page": 5, "method": method}}  # noqa: E731
-    now = [cand("ghg_scope3", 2023, 4_937_382)]
-    assert codes(run(now, history=hist(6_600_000)), "signal") == ["RESTATEMENT"]
-    assert codes(run(now, history=hist(5_894_811)), "signal") == []                                   # Adidas, 19%: an ordinary correction
-    assert codes(run(now, history=hist(4_900_000)), "signal") == []
-    far = run([cand("ghg_scope1", 2021, 33_416_226)], history={("ghg_scope1", 2021): {"value": 6_805, "report_id": 1639, "page": 1, "method": "table"}})
-    assert codes(far, "signal") == [] and "READING_CHECK" in codes(far, "reader")                     # CBRE, flagged live
-    assert codes(run(now, history=hist(6_600_000, "llm")), "signal") == []
+def test_what_reading_a_report_says_about_numbers_is_a_note_for_reviewers():
+    """Whether it says something about the company is decided on figures that passed the checks (number_signals.py)."""
+    pairs = [([cand("ghg_scope1", 2022, 316), cand("ghg_scope1", 2023, 3951)], {}),                    # AerCap: "+1150%"
+             ([cand("ghg_scope1", 2024, 45_606, page=9), cand("ghg_scope1", 2025, 92_466)], {}),       # two pages
+             ([cand("ghg_scope1", 2024, 60_359), cand("ghg_scope2", 2024, 209_007), cand("ghg_scope12_total", 2024, 2.0)], {}),      # Mahindra's "total"
+             ([cand("ghg_scope1", 2021, 33_416_226)], {("ghg_scope1", 2021): {"value": 6_805, "report_id": 1639, "page": 1, "method": "table"}})]      # CBRE
+    for cands, history in pairs:
+        found = run(cands, history=history)
+        assert codes(found, "signal") == [] and "READING_CHECK" in codes(found, "reader")
+    assert codes(run([cand("ghg_scope1", 2024, 45_606), cand("ghg_scope1", 2025, 92_466)]), "signal") == []
 
 
 # ── Stored signals judged without reading the report again ───────────────────
@@ -185,40 +148,17 @@ def stored(code, **kw):
     return base
 
 
-def fig(value, page=10, method="table"):
-    return {"value": value, "page": page, "method": method}
-
-
-def test_stored_numeric_signals_are_kept_or_filed_by_the_same_rules():
-    swing = stored("YOY_SWING", metric="ghg_scope1", fiscal_year=2025, value=92_466, page=10, method="table")
-    figures = {("ghg_scope1", 2024): fig(45_606), ("ghg_scope1", 2025): fig(92_466)}
-    assert judge(swing, figures, {}) == (KEEP, {"severity": "medium"})
-    assert judge(swing, {**figures, ("ghg_scope1", 2024): fig(45_606, page=3)}, {})[0] == READER
-    assert judge({**swing, "value": 3951}, {("ghg_scope1", 2024): fig(316), ("ghg_scope1", 2025): fig(3951)}, {})[0] == READER
-    assert judge(swing, {**figures, ("ghg_scope1", 2026): fig(90_000)}, {})[0] == READER              # no longer the last year
-    total = stored("SCOPE_SUM_MISMATCH", metric="ghg_scope12_total", fiscal_year=2024, value=3_050_000, page=10, method="table")
-    parts = {("ghg_scope1", 2024): fig(2_350_000), ("ghg_scope2", 2024): fig(1_300_000)}
-    assert judge(total, parts, {})[0] == KEEP
-    assert judge({**total, "value": 2.0}, parts, {}) == (READER, {"code": "READING_CHECK", "severity": "info"})
-    restated = stored("RESTATEMENT", metric="waste_generated", fiscal_year=2025, value=62.0, method="table", evidence={"previous_value": 13_541})
-    assert judge(restated, {}, {})[0] == READER                                                        # Wipro, flagged live
-    assert judge({**restated, "value": 10_000.0}, {}, {})[0] == KEEP
-    assert judge({**restated, "value": 11_000.0}, {}, {})[0] == READER                                 # 23%: under a quarter
-    assert judge({**restated, "value": 10_000.0, "held": True}, {}, {})[0] == READER                   # a held figure carries no signal
-    assert judge(stored("MARKET_SCOPE2_ZERO"), {}, {})[0] == KEEP
-
-
 def test_stored_claim_signals_are_judged_on_the_stored_page():
     live = stored("NEUTRALITY_VIA_OFFSETS", evidence={"page": 7, "quote": "…Europe sets the goal of becoming the first carbon-neutral continent by 2050…"})
-    assert judge(live, {}, {}) == (READER, {"code": "CLAIM_UNCONFIRMED", "severity": "info"})
+    assert judge(live, {}) == (READER, {"code": "CLAIM_UNCONFIRMED", "severity": "info"})
     page = "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis."
-    assert judge(live, {}, {7: page})[0] == KEEP
+    assert judge(live, {7: page})[0] == KEEP
     pledge = "We have committed to achieve net zero carbon emissions across our operations by 2050. " + FILLER
     nz = stored("NET_ZERO_NO_INTERIM", evidence={"page": 1}, page_count=30)
-    assert judge(nz, {}, {1: pledge, 2: FILLER})[0] == READER                                         # too little of the report is stored
+    assert judge(nz, {1: pledge, 2: FILLER})[0] == READER                                         # too little of the report is stored
     full = {1: pledge, **{n: FILLER for n in range(2, 27)}}
-    assert judge(nz, {}, full)[0] == KEEP
-    assert judge(nz, {}, {**full, 9: "We will reduce emissions 50% by 2030. " + FILLER})[0] == READER
+    assert judge(nz, full)[0] == KEEP
+    assert judge(nz, {**full, 9: "We will reduce emissions 50% by 2030. " + FILLER})[0] == READER
 
 
 def test_claim_flags_come_only_from_the_two_claim_rules():
@@ -309,10 +249,3 @@ def test_net_zero_needs_the_companys_own_commitment(text):
 def test_a_net_zero_pledge_is_still_found():
     assert detect_claims(doc("We are committed to achieving Net-Zero Scope 1 and Scope 2 emissions by 2040.")).net_zero_year == 2040
     assert detect_claims(doc("The Company aspires to be Net-Zero carbon emitter by 2047.")).net_zero_year == 2047
-
-
-def test_a_stored_restatement_on_the_earlier_report_is_filed_as_a_duplicate():
-    restated = stored("RESTATEMENT", metric="waste_generated", fiscal_year=2024, value=10_000.0, method="table",
-                      evidence={"previous_value": 13_000, "previous_report_id": 9}, report_id=5, report_fy=2024, previous_fy=2025, previous_id=9)
-    assert judge(restated, {}, {}) == (READER, {"code": "RESTATED_LATER", "severity": "info"})
-    assert judge({**restated, "report_fy": 2026}, {}, {})[0] == KEEP
