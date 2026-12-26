@@ -937,3 +937,13 @@ def test_the_form_of_a_head_office():
     why = ("label", 'The row\'s label says it is a part: "numbers are based on the usage at the Head Office", not the company\'s total.')
     assert list(beside_the_office_only(rows, {rows[1]["id"]: why, rows[2]["id"]: why})) == [rows[0]["id"]]
     assert beside_the_office_only(rows, {rows[2]["id"]: why}) == {}                    # one note may be about its own table
+
+
+def test_water_used_up_is_not_water_taken_in():
+    """Accenture: one row, "Total Water Consumption 1,442,861", was kept as its withdrawal too."""
+    page = ["Environment FY23 FY22 FY21 Environment FY23 FY22 FY21", "Business Travel 195,246 132,533 55,657 Cubic Meters", "Employee Commuting 42,653 29,492 18,651 Total Water Consumption 1,442,861 1,100,707 1,019,067"]
+    quote = "195,246 132,533 55,657 Cubic Meters Employee Commuting 42,653 29,492 18,651 Total Water Consumption 1,442,861"
+    assert see(page, quote, "1,442,861", 2023, "water_withdrawal", method="text").label == "part"
+    assert see(page, quote, "1,442,861", 2023, "water_consumption", method="text").label == "total"
+    assert see(["Year 2023", "Total water withdrawal m3 1,442,861"], "Total water withdrawal | m3 | 1,442,861", "1,442,861", 2023, "water_consumption").label == "part"
+    assert see(["Year 2023", "Total water consumption (withdrawal) m3 1,442,861"], "Total water consumption (withdrawal) | m3 | 1,442,861", "1,442,861", 2023, "water_withdrawal").label == "total"

@@ -1639,6 +1639,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = f"an intensity: the table is in \"{hit[:60]}\""
         if not says and out.line is not None and (hit := share_below(lines, out.line)):
             says = f"one of the parts: the page prints it as {hit}"
+        if not says and metric in _OTHER_WATER and _OTHER_WATER[metric][0].search(label) and not _OTHER_WATER[metric][1].search(said):
+            says = _OTHER_WATER[metric][2]
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
         if not says and wants and (hit := _REST.search(said)):
@@ -1806,6 +1808,12 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     return out
 
 
+# Water taken in is not water used up. A row that names only the other one is not this figure (Accenture: "Total Water
+# Consumption 1,442,861", also kept as its withdrawal).
+_OTHER_WATER = {
+    "water_withdrawal": (re.compile(r"\bconsum", re.I), re.compile(r"withdr|intake|abstract|drawn|extract|captur|purchas|suppl|procur|sourc", re.I), "water used up, not water taken in: the row says consumption"),
+    "water_consumption": (re.compile(r"withdr|\bintake|abstraction", re.I), re.compile(r"\bconsum|\buse[ds]?\b|\busage\b", re.I), "water taken in, not water used up: the row says withdrawal"),
+}
 _BRACKETED = re.compile(r"\(\s*(\d[\d,.]*\d)\s*([A-Za-z]{2,12})\s*\)")
 
 
