@@ -70,7 +70,7 @@ describe('exports and redaction', () => {
     expect(csvCell(null)).toBe('');
   });
   it('keeps only file names from local paths', () => {
-    expect(redactPaths('Registered local file C:\\Users\\prawa\\Desktop\\GreenOrb\\Backend\\downloaded_reports\\tata_2024.pdf'))
+    expect(redactPaths('Registered local file C:\\Users\\someone\\Desktop\\GreenOrb\\Backend\\downloaded_reports\\tata_2024.pdf'))
       .toBe('Registered local file tata_2024.pdf');
     expect(redactPaths({ logs: [{ message: 'read /home/runner/work/x/report.pdf ok' }] })).toEqual({ logs: [{ message: 'read report.pdf ok' }] });
     expect(redactPaths('https://www.ril.com/sites/default/files/r.pdf')).toBe('https://www.ril.com/sites/default/files/r.pdf');

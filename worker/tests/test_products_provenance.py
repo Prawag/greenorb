@@ -89,7 +89,7 @@ def test_pdf_dates_and_headers():
 def test_provenance_record_keeps_only_the_file_name_of_local_paths():
     meta = {"title": "BRSR FY2025-26", "author": "Someone", "producer": "Adobe PDF Library 17.0", "creationDate": "D:20260601120000Z", "format": "PDF 1.7"}
     local = prov.build(data=b"%PDF-1.7 x", metadata=meta, page_count=12, report={},
-                       local_path=r"C:\Users\prawa\Desktop\GreenOrb\Backend\downloaded_reports\tata_2026.pdf")
+                       local_path=r"C:\Users\someone\Desktop\GreenOrb\Backend\downloaded_reports\tata_2026.pdf")
     assert local["source"] == {"kind": "local", "file_name": "tata_2026.pdf", "folder": "downloaded_reports"}
     assert local["pdf"]["title"] == "BRSR FY2025-26" and local["pdf"]["pages"] == 12 and local["pdf"]["created"].startswith("2026-06-01")
     assert len(local["file"]["sha256"]) == 64 and local["file"]["size"] == 10

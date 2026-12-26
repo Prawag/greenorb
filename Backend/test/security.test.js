@@ -208,7 +208,7 @@ describe.skipIf(!url)('attacks on a running API (Postgres)', () => {
     const c = await db.one(`SELECT id FROM esg.companies WHERE slug = 'sec-0'`);
     report = await db.one(
       `INSERT INTO esg.reports (company_id, source_type, status, fiscal_year, file_name, error, provenance, stats)
-       VALUES ($1, 'local', 'processed', 2024, 'sec.pdf', 'could not open C:\\Users\\prawa\\Desktop\\secret\\sec.pdf', $2, $3) RETURNING id`,
+       VALUES ($1, 'local', 'processed', 2024, 'sec.pdf', 'could not open C:\\Users\\someone\\Desktop\\secret\\sec.pdf', $2, $3) RETURNING id`,
       [c.id, JSON.stringify({ pdf: { author: 'Jane Private', producer: 'Word' } }), JSON.stringify({ table_readings: 3, llm_notes: ['groq daily limit reached'] })],
     );
     const add = (value, extra = '', cols = '') => db.query(
@@ -221,7 +221,7 @@ describe.skipIf(!url)('attacks on a running API (Postgres)', () => {
     await add(REJECTED, `, 'rejected'`, ', status');
     await db.query(`SELECT esg.recompute_primary($1)`, [c.id]);
     await db.query(`INSERT INTO esg.chunks (report_id, company_id, page, ord, content) VALUES ($1, $2, 7, 0, 'Scope 1 emissions were 4321 tonnes in the year.')`, [report.id, c.id]);
-    await db.query(`INSERT INTO esg.jobs (kind, status, report_id, company_id, error, logs) VALUES ('ingest_report', 'failed', $1, $2, 'C:\\Users\\prawa\\x.pdf', '[{"message":"groq key rejected"}]')`, [report.id, c.id]);
+    await db.query(`INSERT INTO esg.jobs (kind, status, report_id, company_id, error, logs) VALUES ('ingest_report', 'failed', $1, $2, 'C:\\Users\\someone\\x.pdf', '[{"message":"groq key rejected"}]')`, [report.id, c.id]);
   });
   afterAll(async () => {
     await db.query(`DELETE FROM esg.companies WHERE slug LIKE 'sec-%'`);
@@ -328,7 +328,7 @@ describe.skipIf(!url)('attacks on a running API (Postgres)', () => {
     for (const path of paths) {
       const r = await request(app).get(path);
       expect(r.status, path).toBe(200);
-      for (const secret of [String(HELD), String(REJECTED), 'internal note', 'Jane Private', 'C:\\\\Users', 'prawa', 'groq', 'gemini', 'about 1,000 times above', 'database_size']) {
+      for (const secret of [String(HELD), String(REJECTED), 'internal note', 'Jane Private', 'C:\\\\Users', 'Users\\\\someone', 'groq', 'gemini', 'about 1,000 times above', 'database_size']) {
         expect(r.text.includes(secret), `${path} shows ${secret}`).toBe(false);
       }
     }
