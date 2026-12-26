@@ -143,13 +143,14 @@ def crop(page: str, raws: list[str], limit: int = PAGE_CHARS) -> str:
     return text[:limit]
 
 
-def read_page(client: LLMClient, name: str, page: str, rows: list[dict]) -> tuple[list[dict], str]:
-    """(figures the model lists, which model). `rows` are the stored figures of the page; only their measures are named."""
+def read_page(client: LLMClient, name: str, page: str, rows: list[dict], notes: str = "") -> tuple[list[dict], str]:
+    """(figures the model lists, which model). `rows` are the stored figures of the page; only their measures are named.
+    `notes` are added to the question: reading a page again after a refusal (again.py) gives the reasons."""
     wanted = {r["metric"] for r in rows}
     if any(m.startswith("ghg_scope2") for m in wanted):
         wanted |= {"ghg_scope2", "ghg_scope2_location", "ghg_scope2_market"}
     measures = "\n".join(f"- {k}: {v}" for k, v in MEASURES.items() if k in wanted)
-    answer, provider = client.chat_json(SYSTEM, PROMPT.format(name=name, measures=measures, page=crop(page, [str(r.get("raw_value") or "") for r in rows])), max_tokens=1600)
+    answer, provider = client.chat_json(SYSTEM, PROMPT.format(name=name, measures=measures, page=crop(page, [str(r.get("raw_value") or "") for r in rows])) + notes, max_tokens=1600)
     figures = []
     for f in (answer or {}).get("figures") or []:
         if not isinstance(f, dict) or f.get("measure") not in MEASURES or f.get("value") in (None, ""):
@@ -165,11 +166,13 @@ def years_on(page: str) -> set[int]:
     return {y for line in page.split("\n") for y in years_in(line)} | {int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", page)}
 
 
-def second_reading(client: LLMClient, name: str, page: str, rows: list[dict]) -> dict[int, dict]:
+def second_reading(client: LLMClient, name: str, page: str, rows: list[dict], heard: list[tuple[list[dict], str]] | None = None) -> dict[int, dict]:
     """{figure id: record} for the stored figures of one page: what the model lists about each one's number and about
     its measure and year. The record holds what was read and not a verdict, so it stays true when a figure is moved to
-    another year later. Stored in esg.metrics.second_read."""
+    another year later. Stored in esg.metrics.second_read. `heard` receives everything the model listed."""
     figures, by = read_page(client, name, page, rows)
+    if heard is not None:
+        heard.append((figures, by))
     style, years = page_style(page), years_on(page)
     figures = [{**f, "printed": f.get("year") in years} for f in figures]          # a year the page does not print was guessed
     out = {}
@@ -204,7 +207,7 @@ def readers(settings) -> list[LLMClient]:
 LIGHT = "gemini-3.5-flash-lite"
 
 
-def read_until_agreed(clients: list[LLMClient], name: str, page: str, rows: list[dict]) -> dict[int, dict]:
+def read_until_agreed(clients: list[LLMClient], name: str, page: str, rows: list[dict], heard: list[tuple[list[dict], str]] | None = None) -> dict[int, dict]:
     """The records of the first reader that answers; where it objects to a figure, another one is asked, and an objection
     stands only when both have one. In a trial on 210 public figures the light model confirmed 194 and objected to 13,
     four of them rightly: a second opinion keeps the four and gives most of the others back."""
@@ -215,7 +218,7 @@ def read_until_agreed(clients: list[LLMClient], name: str, page: str, rows: list
         if not doubted:
             break
         try:
-            new = second_reading(client, name, page, rows)
+            new = second_reading(client, name, page, rows, heard)
         except LLMUnavailable as exc:
             last = exc
             continue

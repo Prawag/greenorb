@@ -80,6 +80,15 @@ jobs:
         run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 80 }} --apply
       - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
         working-directory: worker
+        # Figures that were refused: their pages are read once more, with the reason, for the right figure (again.py). What is
+        # found has to be proven by the page like everything else.
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m greenorb_worker again --pages ${{ vars.AGAIN_PER_RUN || 25 }} --apply
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
+        working-directory: worker
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

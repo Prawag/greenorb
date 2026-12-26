@@ -1054,3 +1054,37 @@ def test_the_title_of_the_table_says_how_scope_2_is_counted():
     from greenorb_worker.evidence import method_begins_the_next
     assert method_above(lauder, 3) is None and method_begins_the_next(lauder, 3) == "location" and method_begins_the_next(lauder, 0) == "market"
     assert method_begins_the_next(["Scope 2 5,000", "Location-based 4,000"], 0) is None                       # the next row has its own figure
+
+
+def test_a_year_that_goes_on_in_the_next_line():
+    """"FY 2024-" over "25" is 2024-25. The reader had it right and this check moved it to 2024 (26 Dec 2026)."""
+    from greenorb_worker.evidence import join_wrapped_years
+    row = "Total Scope 1 emissions | Metric tonnes of CO2 equivalent | 8,56,434 7,90,112"
+    rows = ["Total Scope 1 emissions Metric tonnes of CO2 equivalent 8,56,434 7,90,112"]
+    for heading in (["Parameter Unit FY 2024- FY 2023-", "25 24"], ["Parameter Unit Current Financial Previous Financial", "Year (FY 2024- Year (FY 2023-", "25) 24)"], ["Parameter Unit FY 2024\u2013 FY 2023\u2013", "2025 2024"],
+                    ["Parameter Unit FY 2024-", "Unit", "25"]):
+        k = see([*heading, *rows], row, "8,56,434", 2025, doc=2025)
+        assert (k.year, k.fiscal_year) == ("heading", None) or len(heading) == 3 and k.fiscal_year is None, heading
+    for left in ("Emissions since 2019-\n12 sites", "in 2019- \nScope 1 25 24", "2019-\n25"):
+        assert join_wrapped_years(left) == left
+
+
+def test_a_unit_only_the_model_saw_is_no_unit():
+    page = ["Emissions (tonnes CO2e) 2023 2024", "Total Scope 1 emissions 76,020 71,305"]
+    row = dict(id=1, metric="ghg_scope1", fiscal_year=2024, value=71_305_000.0, raw_value="71,305", raw_unit="thousand tonnes CO2e", quote=page[1], method="llm", period_label="2024", report_id=1, page=1)
+    k = look(row, "\n".join(page))
+    assert k.unit == "conflict" and not k.proven
+    assert look({**row, "value": 71_305.0}, "\n".join(page)).proven                       # the page's unit fits
+    kt = ["Emissions (thousand tonnes CO2e) 2023 2024", page[1], "Total Scope 3 emissions 1,912,400 1,840,250"]
+    assert look(row, "\n".join(kt)).proven
+
+
+def test_a_table_that_goes_on_from_the_page_before():
+    before = "\n".join(["Parameter Unit FY 2024-25 FY 2023-24", "Total energy consumed (A+B+C+D+E+F) GJ 12,34,567 11,22,333"])
+    page = "Total Scope 1 emissions Metric tonnes of CO2 equivalent 8,56,434 7,90,112"
+    row = dict(id=1, metric="ghg_scope1", fiscal_year=2025, value=856434.0, raw_value="8,56,434", raw_unit="tCO2e", quote="Total Scope 1 emissions | Metric tonnes of CO2 equivalent | 8,56,434 7,90,112",
+               method="table", period_label="FY 2024-25", report_id=1, page=2)
+    assert not look(row, page).firm and look(row, page, before=before).proven and look(row, page, before=before).firm
+    assert not look({**row, "fiscal_year": 2024}, page, before=before).firm                  # the other column
+    assert not look(row, page, before=before + "\nThree figures 1,000 2,000 3,000").firm      # another table came between
+    assert not look(row, "Our plan for 2030\n" + page, before=before).firm                    # this page has a year of its own

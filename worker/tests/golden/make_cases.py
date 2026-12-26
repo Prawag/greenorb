@@ -321,6 +321,142 @@ case("mt-meaning-metric-tonnes", [COVER, grid(100, [
 ], X4)], [E("ghg_scope1", 2025, 2065), E("ghg_scope1", 2024, 2469), E("ghg_scope2", 2025, 18450), E("ghg_scope2", 2024, 17900)],
      note="CG Power p.148 stored 2,065,000,000 tCO2e.")
 
+# ── layouts that fooled the reader or the checks in December 2026 ─────────────────────────────
+# The numbers and names are invented; the layout and the wording are those of the page that was misread. "Taught by" says whose.
+PLAIN = [(40, 80, "Sustainability Report 2024"), (40, 100, "Reporting period: 1 January to 31 December 2024")]
+X5 = [40, 215, 300, 370, 440, 510]
+taught = lambda who: f"Invented figures. Taught by {who}, December 2026."  # noqa: E731
+
+case("base-year-in-front", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2019", "2022", "2023", "2024"],
+    ["Total Scope 1 emissions", "tCO2e", "91,240", "80,115", "76,020", "71,305"],
+    ["Total Scope 3 emissions", "tCO2e", "912,400", "801,150", "760,200", "713,050"],
+], X5)], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("ghg_scope1", 2022, 80115), E("ghg_scope1", 2019, 91240),
+          E("ghg_scope3", 2024, 713050), E("ghg_scope3", 2023, 760200), E("ghg_scope3", 2022, 801150), E("ghg_scope3", 2019, 912400)],
+     note=taught("reports whose base year was taken for the year next to it"))
+
+case("target-column-behind", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2022", "2023", "2024", "Target 2030"],
+    ["Total Scope 1 emissions", "tCO2e", "80,115", "76,020", "71,305", "40,000"],
+    ["Total energy consumption", "MWh", "610,000", "598,400", "575,210", "450,000"],
+], X5)], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("ghg_scope1", 2022, 80115),
+          E("energy_total", 2024, 575210), E("energy_total", 2023, 598400), E("energy_total", 2022, 610000)], note=taught("targets read as this year's figures"))
+
+case("years-with-note-numbers", [PLAIN, grid(100, [
+    ["Emissions", "Unit", "2022", "2023", "20242"],
+    ["Total Scope 1 emissions", "tCO2e", "80,115", "76,020", "71,305"],
+], X5)], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("ghg_scope1", 2022, 80115)], note=taught("a heading '20242': 2024 with note 2"))
+
+case("two-regions-and-their-total", [PLAIN, grid(100, [
+    ["Greenhouse gas emissions (tCO2e)", "2023 TR", "2024 TR", "2024 RO", "2024 Total (TR+RO)"],
+    ["Total Scope 1 emissions", "88,051", "92,464", "22,460", "114,924"],
+], [40, 215, 300, 370, 440])], [E("ghg_scope1", 2024, 114924), E("ghg_scope1", 2023, 88051)],
+     note=taught("a carmaker whose second country joined in the last year: until then the first one is the company"))
+
+case("parent-subsidiaries-group", [PLAIN, [(230, 86, "FY 2024"), *grid(100, [
+    ["Emissions (tCO2e)", "Parent", "Subsidiaries", "Group"],
+    ["Total Scope 1 emissions", "56,265", "1,551", "57,816"],
+], [40, 215, 320, 430])]], [E("ghg_scope1", 2024, 57816)], note=taught("the parent's own column taken for the group's"),
+     status="known_gap", gap="One year over three columns that name no year of their own: nothing is read, rather than the parent's figure.")
+
+case("change-between-two-years", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2023", "2022", "2021", "2022-2023"],
+    ["Total energy consumption", "MWh", "7,510,000", "8,190,000", "8,370,000", "-8.30"],
+], X5)], [E("energy_total", 2023, 7510000), E("energy_total", 2022, 8190000), E("energy_total", 2021, 8370000)],
+     note=taught("a report named after 2024 whose table ends in 2023"))
+
+case("joint-row-is-neither-scope", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2023", "2024"],
+    ["Scope 1 (direct) and Scope 2 (indirect) emissions", "tCO2e", "150,300", "141,200"],
+    ["Scope 3 emissions, total", "tCO2e", "760,200", "713,050"],
+], [40, 300, 400, 480])], [E("ghg_scope12_total", 2024, 141200), E("ghg_scope12_total", 2023, 150300), E("ghg_scope3", 2024, 713050), E("ghg_scope3", 2023, 760200)],
+     absent=["ghg_scope1", "ghg_scope2", "ghg_scope2_location", "ghg_scope2_market"], note=taught("joint rows kept as Scope 1"))
+
+case("water-stress-table-below", [PLAIN, grid(100, [
+    ["Parameter", "Unit", "2023", "2024"],
+    ["Total volume of water withdrawal", "m3", "842,000", "815,300"],
+    ["Total volume of water consumption", "m3", "401,500", "388,900"],
+    ["Withdrawal in areas of water stress", "", "", ""],
+    ["Parameter", "Unit", "2023", "2024"],
+    ["Water withdrawal in areas with water stress", "m3", "12,400", "11,900"],
+], [40, 300, 400, 480])], [E("water_withdrawal", 2024, 815300), E("water_withdrawal", 2023, 842000), E("water_consumption", 2024, 388900), E("water_consumption", 2023, 401500)],
+     note=taught("figures of water-stressed areas kept as the company's"))
+
+case("scale-in-the-title", [PLAIN, [(40, 80, "Greenhouse gas emissions (thousand tonnes CO2e)"), *grid(100, [
+    ["", "2022", "2023", "2024"],
+    ["Scope 1", "801.2", "760.2", "713.1"],
+    ["Scope 3", "9,120.4", "9,011.0", "8,790.6"],
+], [40, 250, 350, 450])]], [E("ghg_scope1", 2024, 713100), E("ghg_scope1", 2023, 760200), E("ghg_scope1", 2022, 801200),
+                           E("ghg_scope3", 2024, 8790600), E("ghg_scope3", 2023, 9011000), E("ghg_scope3", 2022, 9120400)], note=taught("figures a thousand times too small"))
+
+case("sources-under-a-scope", [PLAIN, grid(100, [
+    ["Million tonnes CO2e", "2022", "2023", "2024"],
+    ["Scope 1 GHG emissions", "5.4", "5.3", "4.5"],
+    ["Scope 1 emissions by source", "", "", ""],
+    ["Combustion", "3.6", "3.9", "3.5"],
+    ["Flaring", "1.8", "1.4", "1.0"],
+], [40, 250, 350, 450])], [E("ghg_scope1", 2024, 4.5e6), E("ghg_scope1", 2023, 5.3e6), E("ghg_scope1", 2022, 5.4e6)], note=taught("one source of a scope kept as the scope"))
+
+case("both-methods-of-scope-2", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2023", "2024"],
+    ["Total Scope 2 emissions (location-based)", "tCO2e", "120,400", "118,200"],
+    ["Total Scope 2 emissions (market-based)", "tCO2e", "60,300", "41,700"],
+], [40, 300, 400, 480])], [E("ghg_scope2_location", 2024, 118200), E("ghg_scope2_location", 2023, 120400), E("ghg_scope2_market", 2024, 41700), E("ghg_scope2_market", 2023, 60300)],
+     note=taught("two methods taken for two readings of one figure"))
+
+case("intensity-below-the-total", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2023", "2024"],
+    ["Total Scope 1 emissions", "tCO2e", "76,020", "71,305"],
+    ["Scope 1 emissions per million of revenue", "tCO2e/USD m", "18.2", "16.9"],
+    ["Total waste generated", "tonnes", "30,400", "28,650"],
+    ["Waste per employee", "tonnes", "1.92", "1.81"],
+], [40, 300, 400, 480])], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("waste_generated", 2024, 28650), E("waste_generated", 2023, 30400)],
+     note=taught("ratios kept as totals"))
+
+case("a-dash-is-a-years-cell", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2022", "2023", "2024"],
+    ["Total Scope 1 emissions", "tCO2e", "80,115", "76,020", "71,305"],
+    ["Total Scope 3 emissions", "tCO2e", "-", "760,200", "713,050"],
+], X5)], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("ghg_scope1", 2022, 80115), E("ghg_scope3", 2024, 713050), E("ghg_scope3", 2023, 760200)],
+     note=taught("a figure that slipped one column to the left"))
+
+case("change-in-percent-at-the-end", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2024", "2023", "Change"],
+    ["Total Scope 1 emissions", "tCO2e", "71,305", "76,020", "-6.2%"],
+    ["Total water withdrawal", "m3", "815,300", "842,000", "-3.2%"],
+], X5)], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("water_withdrawal", 2024, 815300), E("water_withdrawal", 2023, 842000)],
+     note=taught("changes counted as a year"))
+
+case("renewable-share-of-electricity", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2023", "2024"],
+    ["Total energy consumption", "GWh", "598.4", "575.2"],
+    ["Share of renewable electricity in total electricity", "%", "61", "74"],
+], [40, 300, 400, 480])], [E("energy_total", 2024, 575200), E("energy_total", 2023, 598400), E("electricity_renewable_pct", 2024, 74), E("electricity_renewable_pct", 2023, 61)],
+     absent=["energy_renewable_pct"], note=taught("a share of electricity shown as a share of all energy"))
+
+case("one-country-beside-the-group", [PLAIN, grid(100, [
+    ["Scope 1 emissions (tCO2e)", "2023", "2024"],
+    ["Germany", "41,020", "39,305"],
+    ["Poland", "35,000", "32,000"],
+    ["Total Scope 1 emissions", "76,020", "71,305"],
+], [40, 300, 400])], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020)], note=taught("one country's row kept as the company's"))
+
+case("a-saving-is-no-total", [PLAIN, grid(100, [
+    ["Metric", "Unit", "2023", "2024"],
+    ["Total Scope 1 emissions", "tCO2e", "76,020", "71,305"],
+    ["Scope 1 emissions avoided by projects", "tCO2e", "3,100", "4,250"],
+    ["Reduction in Scope 1 emissions", "tCO2e", "4,095", "4,715"],
+], [40, 300, 400, 480])], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020)], note=taught("reductions and avoided emissions kept as emissions"))
+
+case("next-table-has-its-own-years", [PLAIN, [*grid(100, [
+    ["Metric", "Unit", "2023", "2024"],
+    ["Total Scope 1 emissions", "tCO2e", "76,020", "71,305"],
+], [40, 300, 400, 480]), *grid(160, [
+    ["Metric", "Unit", "2020", "2021"],
+    ["Total waste generated", "tonnes", "33,900", "32,150"],
+], [40, 300, 400, 480])]], [E("ghg_scope1", 2024, 71305), E("ghg_scope1", 2023, 76020), E("waste_generated", 2021, 32150), E("waste_generated", 2020, 33900)],
+     note=taught("a heading carried down into the table below it"))
+
 if __name__ == "__main__":
     for c in CASES:
         (HERE / f"{c['name']}.json").write_text(json.dumps(c, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

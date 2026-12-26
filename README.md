@@ -137,6 +137,8 @@ python -m greenorb_worker provenance ../Backend/downloaded_reports --urls   # ba
 python -m greenorb_worker retext ../Backend/downloaded_reports       # re-read stored text of pages laid out in columns (no LLM)
 python -m greenorb_worker audit                       # check every figure against its page and the company's other figures (dry run; --apply corrects and holds)
 python -m greenorb_worker second --pages 20           # have a language model read pages again, blind, and compare (dry run; --apply stores it)
+python -m greenorb_worker again --pages 20            # read pages with refused figures once more, with the reason (dry run; --apply stores what the page proves)
+python -m greenorb_worker spot --sample 60            # spot check of random public figures; ends with an error when more than 10% are doubted
 python -m greenorb_worker backup                      # save a copy of the database in backups\greenorb-<date>.zip on this computer
 python -m greenorb_worker restore backups/greenorb-2026-12-25.zip    # put a copy into an empty database
 python -m greenorb_worker reflag                      # re-check stored signals about claims against the current rules (dry run; --apply saves)
@@ -191,6 +193,17 @@ queue run, only for companies that have not been through the current version of 
 A held figure keeps its reason (`metrics.held_reason`). It stays on the report page for reviewers and leaves every
 public page, series, benchmark, map and answer until something proves it or a reviewer verifies it. Raise
 `audit.VERSION` when a check changes: the next scheduled run then checks every company again.
+
+A refused figure is not the end of it. `again.py` sends its page back to the language model with the reason ("one country's
+row", "the column of another year") and takes what it finds only when the page proves it; where just the year cannot be counted, the
+figure stays held until the blind reader agrees. A new report goes through this
+before anything is stored; stored figures follow, about 25 pages a run (repository variable `AGAIN_PER_RUN`).
+
+Three things keep the reader from getting worse. `tests/golden/` holds pages that were misread once; `eval --strict` runs
+the reader *and* the checks on them, and the build fails when a wrong figure would be shown or the score in `score.txt`
+falls. Every Monday `spot-check.yml` has 60 random public figures read again blind and fails, which GitHub reports by
+email, when more than 10% are doubted. And where a company's BRSR data file has been loaded (`xbrl`), the figures read
+from its PDF are compared with the ones it filed.
 
 **Products and provenance.** Every report now records:
 
