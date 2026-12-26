@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from .denominators import read_turnover
-from .columns import REACH, Place, by_change, join_percent, latest_by_changes, place, years_in
+from .columns import REACH, Place, by_change, join_percent, latest_by_changes, place, runs, years_in
 from .labels import _COMMON_WORDS, contradiction, left_over, words_of
 from .metrics import METRICS, ONE_PLACE, is_part, match_metric
 from .numbers import parse_number
@@ -76,10 +76,36 @@ _CUT_NUMBER = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})*)(?:,[ \u00a0]|[ \u00a0
 _WITH_COMMA = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?!\d)")
 
 
+_OPEN_YEAR = re.compile(r"(?<![\d.,/-])((?:19|20)\d\d|(?<=FY)\d\d|(?<=FY )\d\d|(?<=FY')\d\d)\s?[-–—](?=\s|$)")
+_TAIL = re.compile(r"(?<![\w.,/-])(\d{4}|\d\d)(?=\)|\s|$)")
+
+
+def join_wrapped_years(text: str) -> str:
+    """"FY 2024- FY 2023-" over "25 24" is FY 2024-25 and FY 2023-24. Read as it stands, 2024-25 was taken for 2024: found by
+    the exam on 26 December 2026 (golden.published), after the reader had it right and the check moved it back a year."""
+    if not _OPEN_YEAR.search(text):
+        return text
+    lines = text.split("\n")
+    for i in range(len(lines) - 1):
+        opened = list(_OPEN_YEAR.finditer(lines[i]))
+        if not opened:
+            continue
+        for j in range(i + 1, min(len(lines), i + 3)):
+            if re.search(r"\d", lines[j]):
+                break
+        tails = list(_TAIL.finditer(lines[j]))
+        if len(tails) != len(opened) or len(re.findall(r"\d+", lines[j])) != len(tails) or any((int(o.group(1)) + 1) % 100 != int(t.group(1)) % 100 for o, t in zip(opened, tails)):
+            continue                          # "2019-" is also how an open range or a dash in a sentence looks
+        for o, t in reversed(list(zip(opened, tails))):
+            lines[i] = f"{lines[i][:o.start()]}{o.group(1)}-{t.group(1)}{lines[i][o.end():]}"
+        lines[j] = _TAIL.sub("", lines[j])
+    return "\n".join(lines)
+
+
 def clean(text: str) -> str:
     """A page's text, or a stored quote, without what is printed but says nothing: marks nobody sees, a mark for
     assurance against a figure, headings printed twice, a space inside a number ("229,252 | 217, 975")."""
-    text = _CIRCLED.sub("", _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text))))
+    text = join_wrapped_years(_CIRCLED.sub("", _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text)))))
     if _CUT_NUMBER.search(text):           # only in a row that prints others like it: "sites 12, 150 and 200" is a list
         text = "\n".join(_CUT_NUMBER.sub(r"\1,\2", x) if _CUT_NUMBER.search(x) and _WITH_COMMA.search(x) else x for x in text.split("\n"))
     return text
@@ -1658,7 +1684,45 @@ def _look_at_denominator(out: Look, row: dict, lines: list[str], page_text: str,
 _ONE_SOURCE_TITLE = re.compile(r"\b(?:mobile|stationary)\s+(?:sources?|combustion)\b|\bfugitive\b|\b(?:vehicle|car)\s+fleet\b|\bbusiness\s+travel\b", re.I)
 
 
-def look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
+def _printed_as_said(unit: str, page_text: str) -> bool:
+    squeeze = lambda t: re.sub(r"[^a-z0-9%]", "", t.replace("₂", "2").replace("³", "3").lower())  # noqa: E731
+    return squeeze(unit) in squeeze(page_text)
+
+
+_ANY_YEAR = re.compile(r"(?<![\d.,])(?:19|20)\d\d(?![\d.,]\d)|\bF\.?Y\.?\s?'?\d\d")
+
+
+def starts_without_years(page_text: str, raw: str) -> bool:
+    """No year stands above this figure on its page: its table may have begun on the page before."""
+    at = page_text.find(raw) if raw else -1
+    return at >= 0 and not _ANY_YEAR.search(page_text[:at])
+
+
+def table_left_open(before: str) -> list[str]:
+    """The end of a page whose last table has not ended, from its heading of years down: the rows under that heading print
+    one figure for each year, to the last of them. Empty when the page ends in something else."""
+    lines = clean(before).split("\n")
+    top = next((u for u in range(len(lines) - 1, max(-1, len(lines) - 40), -1) if runs(lines[u])), None)
+    if top is None or len(found := runs(lines[top])) != 1 or None in found[0]:
+        return []
+    counts = [n for line in lines[top + 1:] if len(line.split()) >= 3 and (n := _figures(line))]
+    return lines[top:] if counts and all(n == len(found[0]) for n in counts[-3:]) else []
+
+
+def look(row: dict, page_text: str, *, before: str | None = None, **context) -> Look:
+    """_look, and for a table that began on the page before (`before` is that page's text), the year from its heading there."""
+    out = _look(row, page_text, **context)
+    raw = clean(str(row.get("raw_value") or "")).strip()
+    if not before or out.line is None or out.firm or out.year in (CONFLICT, NEARBY) or not starts_without_years(clean(page_text), raw) or not (head := table_left_open(before)):
+        return out
+    joined = _look(row, "\n".join([*head, page_text]), **context)
+    if joined.firm and joined.year == HEADING and joined.fiscal_year is None:
+        why = {k: v for k, v in out.why.items() if k != "year"}
+        return replace(out, year=HEADING, firm=True, counted=joined.counted, seen="page before", newest=joined.newest, why=why)
+    return out
+
+
+def _look(row: dict, page_text: str, *, company: str | None = None, aliases: list[str] | None = None, doc_year: int | None = None, style: str | None = None) -> Look:
     """Ask the three questions of one stored figure. `row` has metric, fiscal_year, value, raw_value, raw_unit, quote,
     method and period_label; `style` is how the report prints numbers ("us" or "eu") when that is known."""
     metric, quote, raw = row["metric"], clean(row.get("quote") or ""), clean(str(row.get("raw_value") or "")).strip()
@@ -1881,7 +1945,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     style = style or page_style(page_text)
     numbers = {n for s in ((style,) if style else ("us", "eu")) if (n := parse_number(raw, s))}
     own = None
-    for text in ((unit_cell, label) if table else (str(row.get("raw_unit") or ""), label)):
+    told = str(row.get("raw_unit") or "")
+    if row.get("method") == "llm" and told and not _printed_as_said(told, page_text):
+        told = ""                          # the model's word for the unit counts only where the page prints it: "thousand tonnes" over a table in tonnes
+    for text in ((unit_cell, label) if table else (told, label)):
         text = _AN_AMOUNT.sub(" ", text or "")
         if text and (u := match_row_unit(text, family)):
             own = _with_scale(text, u)
@@ -2121,6 +2188,9 @@ def _look_at_year(out: Look, row: dict, lines: list[str], page_text: str, raw: s
         block = [] if next_to else lines[max(0, (spot.line - 2) if spot and spot.line is not None else out.line - REACH): out.line + 1]
         if (spot and spot.kind in ("names", "parts")) or any(year in years_in(line) for line in block):
             out.year, out.seen = HEADING, "above"
+            # "Standalone | Consolidated" over "2025 2024 2025 2024": which of the two it is stays the label's question (out.whole),
+            # but as many years as figures were counted, and this one is the stored year.
+            out.firm = spot is not None and spot.kind == "parts" and spot.year == year
         else:
             out.year = CLAIMED
             out.why["year"] = spot.why if spot and spot.why else f"{year} is not printed above it"

@@ -304,6 +304,9 @@ def _split_side_by_side(rows: list[Row]) -> list[Row]:
     return out
 
 
+_PERCENT_CELL = re.compile(r"^\s*(?:in\s+)?\(?(?:%|per\s?cent(?:age)?)\)?\s*$", re.I)      # "Renewable electricity | % | 61 74": a unit, not the row's name
+
+
 def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
     """Split a row into label cells, unit cells and value cells (values are right of the label)."""
     cells = _split_trailing_numbers(row.cells)
@@ -315,7 +318,7 @@ def _row_parts(row: Row) -> tuple[list[Cell], list[Cell], list[Cell]]:
         return cells, [], []
     head = cells[:first_val]
     values = [c for c in cells[first_val:] if _is_value_cell(c) or c.text.strip().endswith("%")]
-    units = [c for c in head if _is_unit_cell(c)]
+    units = [c for c in head if _is_unit_cell(c) or (len(head) > 1 and _PERCENT_CELL.match(c.text))]
     labels = [c for c in head if c not in units]
     # The label is the cell nearest the numbers. Earlier cells only join it when they sit close
     # by; otherwise they are narrative text from another column sharing the baseline.

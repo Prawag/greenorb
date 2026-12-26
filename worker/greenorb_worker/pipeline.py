@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from typing import Callable
 
-from . import db
+from . import again, db
 from .chunks import chunk_document, select_chunks
 from .config import Settings
 from .denominators import extract_denominators
@@ -59,8 +59,9 @@ def _read_pages(doc, locale: str, year: int | None) -> list:
 
 
 # Raise when the table reader learns something that changes many readings: `bulk --retry-old` then reads the files again
-# that an earlier one read. 2: years by columns, totals by block, units in headings (December 2026).
-READER_VERSION = 2
+# that an earlier one read. 2: years by columns, totals by block, units in headings (December 2026). 3: refused figures are
+# read again with the reason (again.py), and the model says of every figure whether it covers the whole company.
+READER_VERSION = 3
 
 
 def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, str | None, str, str]:
@@ -172,6 +173,14 @@ def analyse(
     lap("llm")
 
     candidates, conflicts = merge(table, llm_cands)
+    # The checks that decide what is shown look at each reading now, while the whole report is at hand. A page with a reading
+    # they would refuse goes back to the model with the reasons, so the right figure is stored the first time.
+    reread = {"pages": 0, "found": 0, "replaced": 0}
+    if llm.configured and settings.reread_pages > 0:
+        candidates, reread = again.improve(candidates, {p.number: p.text for p in doc.pages}, llm, company=company_name, aliases=aliases, doc_year=year, max_pages=settings.reread_pages)
+        if reread["pages"]:
+            progress("extract", f"Read {reread['pages']} page(s) again after a refusal: {reread['found']} proven figure(s) found, {reread['replaced']} replaced", 68)
+    lap("again")
     if year is None:
         ys = [c.fiscal_year for c in candidates if c.status != "rejected"]
         year = max(ys) if ys else None
@@ -234,10 +243,11 @@ def analyse(
         "llm_rejected": sum(1 for c in llm_cands if c.status == "rejected"),
         "metrics_kept": len(kept),
         "conflicts": len(conflicts),
+        "read_again": reread,
         "ocr_pages": sum(p.ocr for p in doc.pages),
         "scanned_pages": sum(p.scanned for p in doc.pages),
         "seconds": round(time.time() - t0, 1),
-        "timings": timings,   # seconds per stage: parse, tables, llm, checks, index (fetch, snapshots and store are added by process_job)
+        "timings": timings,   # seconds per stage: parse, tables, llm, again, checks, index (fetch, snapshots and store are added by process_job)
         "llm_notes": llm_notes,
     }
     title = (doc.metadata.get("title") or "").strip() or None

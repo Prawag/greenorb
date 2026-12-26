@@ -961,24 +961,72 @@ def pages_to_read_again(conn: psycopg.Connection, limit: int) -> list[dict]:
     from .second import MEASURES, VERSION
     return conn.execute(
         """WITH pages AS (
-             SELECT m.report_id, m.page, m.company_id, c.name, bool_or(m.held_reason IS NULL) AS shown, max(m.fiscal_year) AS latest, count(*) AS n,
+             SELECT m.report_id, m.page, m.company_id, c.name, c.aliases, r.fiscal_year AS report_year, bool_or(m.held_reason IS NULL) AS shown, max(m.fiscal_year) AS latest, count(*) AS n,
                     jsonb_agg(jsonb_build_object('id', m.id, 'metric', m.metric, 'fiscal_year', m.fiscal_year, 'raw_value', m.raw_value) ORDER BY m.id) AS figures
                FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
               WHERE m.page IS NOT NULL AND m.status = 'extracted' AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND r.status = 'processed'
                 AND m.metric = ANY(%s) AND m.raw_value IS NOT NULL
                 AND (m.held_reason IS NULL OR (m.held_reason LIKE 'Not shown until it is confirmed%%'
                      AND m.held_reason NOT LIKE '%%nothing says this one is the whole company%%' AND m.held_reason NOT LIKE '%%does not follow from it%%'))
-              GROUP BY m.report_id, m.page, m.company_id, c.name
-             HAVING bool_or(m.second_read IS NULL OR (m.second_read->>'v')::int <> %s)),
+              GROUP BY m.report_id, m.page, m.company_id, c.name, c.aliases, r.fiscal_year
+             HAVING bool_or((m.second_read->>'v')::int IS DISTINCT FROM %s)),
            turns AS (SELECT *, row_number() OVER (PARTITION BY shown ORDER BY latest DESC, n DESC, report_id, page) AS turn FROM pages)
-           SELECT report_id, page, company_id, name, figures FROM turns ORDER BY CASE WHEN shown THEN turn * 2 ELSE turn END, shown LIMIT %s""",
+           SELECT report_id, page, company_id, name, aliases, report_year, figures FROM turns ORDER BY CASE WHEN shown THEN turn * 2 ELSE turn END, shown LIMIT %s""",
         (list(MEASURES), VERSION, limit)).fetchall()
 
 
 def save_second(conn: psycopg.Connection, records: dict[int, dict]) -> None:
     if records:
         with conn.cursor() as cur:
-            cur.executemany("UPDATE esg.metrics SET second_read = %s WHERE id = %s", [(Jsonb(rec), mid) for mid, rec in records.items()])
+            cur.executemany("UPDATE esg.metrics SET second_read = %s || CASE WHEN second_read ? 'again' THEN jsonb_build_object('again', second_read->'again') ELSE '{}' END WHERE id = %s",
+                            [(Jsonb(rec), mid) for mid, rec in records.items()])
+
+
+def refused_pages(conn: psycopg.Connection, limit: int) -> list[dict]:
+    """Pages with held figures to read again with the reasons (again.py), a page's figures together, the latest years first.
+
+    Left out: a measure and year the company already shows from somewhere else, a figure that still waits for its blind
+    second reading (pages_to_read_again comes first and may settle it), another company's report, and a page already
+    asked about once: its figures carry "again" in second_read."""
+    from .again import VERSION as AGAIN
+    from .second import MEASURES, VERSION
+    return conn.execute(
+        """SELECT m.report_id, m.page, m.company_id, c.name, c.aliases, r.fiscal_year AS report_year,
+                  jsonb_agg(jsonb_build_object('id', m.id, 'metric', m.metric, 'fiscal_year', m.fiscal_year, 'raw_value', m.raw_value, 'held_reason', m.held_reason) ORDER BY m.fiscal_year DESC, m.id) AS figures
+             FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+            WHERE m.page IS NOT NULL AND m.status = 'extracted' AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND r.status = 'processed'
+              AND m.metric = ANY(%(measures)s) AND m.raw_value IS NOT NULL AND m.held_reason IS NOT NULL
+              AND m.held_reason NOT LIKE 'Waiting for its check%%' AND m.held_reason NOT LIKE 'Filed under%%' AND m.held_reason NOT LIKE '%%not this Indian company%%'
+              AND (m.second_read->>'again')::int IS DISTINCT FROM %(again)s
+              AND ((m.second_read->>'v')::int = %(second)s OR m.held_reason NOT LIKE 'Not shown until it is confirmed%%'
+                   OR m.held_reason LIKE '%%nothing says this one is the whole company%%' OR m.held_reason LIKE '%%does not follow from it%%')
+              AND NOT EXISTS (SELECT 1 FROM esg.public_metrics p WHERE p.company_id = m.company_id AND p.metric = m.metric AND p.fiscal_year = m.fiscal_year)
+            GROUP BY m.report_id, m.page, m.company_id, c.name, c.aliases, r.fiscal_year
+            ORDER BY max(m.fiscal_year) DESC, count(*) DESC, m.report_id, m.page LIMIT %(limit)s""",
+        {"measures": list(MEASURES), "again": AGAIN, "second": VERSION, "limit": limit}).fetchall()
+
+
+def mark_read_again(conn: psycopg.Connection, figure_ids: list[int]) -> None:
+    from .again import VERSION as AGAIN
+    conn.execute("UPDATE esg.metrics SET second_read = coalesce(second_read, '{}') || jsonb_build_object('again', %s::int) WHERE id = ANY(%s)", (AGAIN, figure_ids))
+
+
+def add_readings(conn: psycopg.Connection, *, report_id: int, company_id: int, found: list) -> int:
+    """Store figures found when a page was read again, where the company shows none for that measure and year and the report
+    has no such reading yet. They are held like every new figure until db.audit_company has checked them."""
+    added = 0
+    for c in found:
+        done = conn.execute(
+            """INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, period_label, value, unit, raw_value, raw_unit, boundary, page, quote, method, confidence, grounded, status, notes)
+               SELECT %(company)s, %(report)s, %(metric)s, %(year)s, %(period)s, %(value)s, %(unit)s, %(raw)s, %(raw_unit)s, %(boundary)s, %(page)s, %(quote)s, %(method)s, %(confidence)s, true, 'extracted', %(notes)s
+                WHERE NOT EXISTS (SELECT 1 FROM esg.public_metrics p WHERE p.company_id = %(company)s AND p.metric = %(metric)s AND p.fiscal_year = %(year)s)
+                  AND NOT EXISTS (SELECT 1 FROM esg.metrics m WHERE m.report_id = %(report)s AND m.metric = %(metric)s AND m.fiscal_year = %(year)s AND m.status <> 'rejected'
+                                     AND m.method <> 'legacy' AND abs(m.value - %(value)s) <= 0.0001 * abs(%(value)s) AND m.page IS NOT DISTINCT FROM %(page)s)
+               RETURNING id""",
+            {"company": company_id, "report": report_id, "metric": c.metric, "year": c.fiscal_year, "period": c.period_label, "value": c.value, "unit": c.unit, "raw": c.raw_value,
+             "raw_unit": c.raw_unit, "boundary": c.boundary, "page": c.page, "quote": c.quote, "method": c.method, "confidence": c.confidence, "notes": " ".join(c.notes) or None}).fetchone()
+        added += done is not None
+    return added
 
 
 def stale_companies(conn: psycopg.Connection) -> list[int]:
@@ -1028,9 +1076,12 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
     """One batch of companies; returns those of them in which something was corrected."""
     from .audit import VERSION, settle
     from .directory import aliases_of
-    from .evidence import look
+    from .evidence import look, starts_without_years
     rows = audit_rows(conn, ids)
     texts = page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
+    # A table that goes on from the page before has its years there: only for figures with no year above them.
+    before = {(r["report_id"], r["page"] - 1) for r in rows if r["report_id"] and (r["page"] or 0) > 1 and starts_without_years(texts.get((r["report_id"], r["page"]), ""), str(r["raw_value"] or "").strip())}
+    texts.update(page_texts(conn, before - texts.keys()))
     misfiled = misfiled_reports(rows)
     out["checked"] += len(rows)
     out["misfiled"].update({rid: (o.other or o.verdict) for rid, o in misfiled.items()})
@@ -1045,7 +1096,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
         also = [*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])]
 
         def look_at(r: dict, name: str = rs[0]["name"], also: list[str] = also):
-            return look(r, texts.get((r["report_id"], r["page"]), ""), company=name, aliases=also, doc_year=r.get("report_year"))
+            return look(r, texts.get((r["report_id"], r["page"]), ""), before=texts.get((r["report_id"], (r["page"] or 0) - 1)), company=name, aliases=also, doc_year=r.get("report_year"))
         done = settle(rs, sector=rs[0].get("sector"), name=rs[0].get("name"), country=rs[0].get("country"), look_at=look_at,
                       misfiled={rid: o.reason() for rid, o in misfiled.items()})
         checks, fixes = done.holds, done.values
@@ -1215,6 +1266,35 @@ def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:
         conn.execute("SELECT esg.recompute_primary(%s)", (company["id"],))
     audit_company(conn, company["id"])
     return {"company_id": company["id"], "report_id": report["id"], "figures": n, "created": created}
+
+
+def against_the_filing(conn: psycopg.Connection, company_id: int, filing) -> dict:
+    """How the figures read from this company's PDFs compare with the ones it filed: the only true measure of the reader there
+    is, because nobody read the filing. {"shown": [right, wrong], "held": [right, wrong], "wrong": ["ghg_scope1 2025", ...]}.
+    A figure of another boundary (the group, where the filing is about the parent alone) is not compared."""
+    out: dict = {"shown": [0, 0], "held": [0, 0], "wrong": []}
+    for c in filing.candidates:
+        kinds = ["ghg_scope2", "ghg_scope2_location"] if c.metric == "ghg_scope2" else [c.metric]
+        for r in conn.execute(
+                """SELECT m.value, m.held_reason IS NULL AS shown FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
+                    WHERE m.company_id = %s AND m.metric = ANY(%s) AND m.fiscal_year = %s AND m.method IN ('table', 'prose', 'llm', 'table+llm') AND m.value IS NOT NULL
+                      AND m.status <> 'rejected' AND r.status = 'processed' AND (coalesce(m.boundary, '') = '' OR %s::text IS NULL OR m.boundary = %s)""",
+                (company_id, kinds, c.fiscal_year, c.boundary, c.boundary)).fetchall():
+            wrong = abs(float(r["value"]) - c.value) > 0.01 * abs(c.value)
+            out["shown" if r["shown"] else "held"][wrong] += 1
+            if wrong and r["shown"]:
+                out["wrong"].append(f"{c.metric} {c.fiscal_year}")
+    return out
+
+
+def random_shown(conn: psycopg.Connection, sample: int) -> list[dict]:
+    """Figures the public sees, picked at random, with what a blind reading needs (the weekly spot check)."""
+    from .second import MEASURES
+    return conn.execute(
+        """SELECT m.id, m.metric, m.fiscal_year, m.value, m.raw_value, m.raw_unit, m.quote, m.method, m.period_label, m.report_id, m.page, m.company_id, c.name, c.aliases, r.fiscal_year AS report_year
+             FROM esg.public_metrics p JOIN esg.metrics m ON m.id = p.id JOIN esg.reports r ON r.id = m.report_id JOIN esg.companies c ON c.id = m.company_id
+            WHERE m.method IN ('table', 'prose', 'llm', 'table+llm') AND m.status = 'extracted' AND m.page IS NOT NULL AND m.raw_value IS NOT NULL AND m.metric = ANY(%s)
+            ORDER BY random() LIMIT %s""", (list(MEASURES), sample)).fetchall()
 
 
 def has_constraint_value(conn: psycopg.Connection, name: str, value: str) -> bool:

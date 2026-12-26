@@ -44,6 +44,7 @@ class Settings:
     llm_timeout_s: int = 90
     llm_max_calls: int = 4
     llm_chars_per_call: int = 12000
+    reread_pages: int = 3                 # pages of a new report read again after a refusal (0: none)
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     gemini_api_key: str = ""
@@ -85,6 +86,7 @@ class Settings:
             llm_timeout_s=_int("LLM_TIMEOUT_S", 90),
             llm_max_calls=_int("LLM_MAX_CALLS_PER_REPORT", 4),
             llm_chars_per_call=_int("LLM_CHARS_PER_CALL", 12000),
+            reread_pages=_int("REREAD_PAGES_PER_REPORT", 3),
             groq_api_key=os.environ.get("GROQ_API_KEY", ""),
             groq_model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
             gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
