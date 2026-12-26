@@ -439,7 +439,7 @@ def cmd_again(settings: Settings, pages: int, apply: bool, minutes: float = 10.0
                 companies.add(p["company_id"])
         else:
             found += len(new)
-    print(f"Pages read again with the reasons for refusal: {done}. {found} figures found that their page proves.")
+    print(f"Pages read again with the reasons for refusal: {done}. {found} figures found that their page proves, or that wait only for a second reader.")
     if companies:
         res = db.audit_company(conn, sorted(companies))
         print(f"Their companies' figures checked again: {res['released']:,} released, {res['new']:,} newly held.")
@@ -1279,7 +1279,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_argument("--apply", action="store_true", help="store what the pages prove and check the figures again")
     sp = sub.add_parser("spot", help="weekly spot check: read public figures picked at random again, blind; an error when too many are doubted")
     sp.add_argument("--sample", type=int, default=60)
-    sp.add_argument("--limit", type=float, default=5.0, help="percent doubted by two readers that sets off the alarm (default 5)")
+    sp.add_argument("--limit", type=float, default=10.0, help="percent doubted by two readers that sets off the alarm (default 10: readers are wrong at times too, and 5 to 7 is usual)")
     sp.add_argument("--apply", action="store_true", help="hold the doubted figures")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")

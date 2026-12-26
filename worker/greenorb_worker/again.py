@@ -7,7 +7,7 @@ reasons, and what the model lists then has to pass the same proof as everything 
 
 The model still never decides a figure. It points at a number; `proven` below looks that number up on the page and accepts
 it only when the page itself shows that its row is the company's total, that its column is the year, and that its unit is
-the one it was stored with. What passes is stored as a reading of its own, held like every new figure until the company's
+the one it was stored with. (Only a year may wait for a second, blind reader.) What passes is stored as a reading of its own, held like every new figure until the company's
 other figures have been compared with it (db.audit_company). The refused reading stays held.
 
 Used in three places:
@@ -24,7 +24,7 @@ from .evidence import Look, look, page_style
 from .llm import LLMClient, LLMUnavailable
 from .metrics import HYPHENS, METRICS
 from .numbers import parse_number
-from .second import MEASURES, read_page
+from .second import MEASURES, read_page, years_on
 from .share import KEYS as SHARES
 from .tables import Candidate
 from .units import SCALED_LABELS, TOTAL_MIN, credible_total, match_row_unit, plausible, plausible_for, scale_label
@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 VERSION = 1                  # raise it to have held pages read again with a better question
 MAX_LINES = 6                # a number printed on more lines of a page than this is too common to point at one row
 CONFIDENCE = 0.85
+UNSURE = 0.55
 
 
 def why_not(k: Look) -> list[str]:
@@ -69,7 +70,10 @@ def _printed_on(page_text: str, raw: str) -> list[str]:
 
 def proven(figure: dict, page_text: str, *, page: int, by: str, company: str | None = None, aliases: list[str] | None = None,
            doc_year: int | None = None, before: str | None = None) -> Candidate | None:
-    """The reading a listed figure becomes when the page proves it, else None."""
+    """The reading a listed figure becomes when the page proves it, else None.
+
+    One question may stay open: the year, when the page prints it but its columns cannot be counted. Such a reading is less
+    sure (UNSURE), is held, and waits like any other for a blind reader who was told nothing (second.py): two have to agree."""
     metric, year, raw = str(figure.get("measure") or ""), figure.get("year"), str(figure.get("value") or "").strip()
     if metric not in MEASURES or not isinstance(year, int) or figure.get("covers") != "company" or sum(ch.isdigit() for ch in raw) < 2:
         return None
@@ -83,6 +87,7 @@ def proven(figure: dict, page_text: str, *, page: int, by: str, company: str | N
         u = match_row_unit(unit, mdef.family) if unit else None
         if u is not None:
             factor = u.factor if u.label in SCALED_LABELS else u.factor * scale_label(unit)[0]
+    waits: Candidate | None = None
     lines = _printed_on(page_text, raw)
     if not lines or len(lines) > MAX_LINES:
         return None
@@ -92,15 +97,22 @@ def proven(figure: dict, page_text: str, *, page: int, by: str, company: str | N
         if k.value is not None and unit is None:       # the model saw no unit, the page prints one: the page's counts
             row["value"] = k.value
             k = look(row, page_text, before=before, company=company, aliases=aliases, doc_year=doc_year)
-        if not k.proven or not k.firm or k.value is not None or (k.fiscal_year or year) != year or (k.metric or metric) != metric:
+        if k.label != "total" or not k.whole or k.unit not in ("row", "caption", "page") or k.year == "conflict" or k.value is not None or (k.fiscal_year or year) != year or (k.metric or metric) != metric:
+            continue
+        sure = k.proven and k.firm
+        if not sure and year not in years_on(page_text):
             continue
         value = float(row["value"])
         if not plausible(value, mdef.unit) or not plausible_for(metric, value) or not credible_total(metric, value) or (value == 0 and metric in TOTAL_MIN):
             continue
-        return Candidate(metric=metric, fiscal_year=year, value=round(value, 4), unit=mdef.unit, raw_value=raw[:60], raw_unit=(unit or "")[:80] or None, page=page,
-                         quote=row["quote"], method="llm", confidence=CONFIDENCE, grounded=True, period_label=str(year),
-                         notes=[f"Found when the page was read again by {by}; its row, year and unit are printed there."])
-    return None
+        found = Candidate(metric=metric, fiscal_year=year, value=round(value, 4), unit=mdef.unit, raw_value=raw[:60], raw_unit=(unit or "")[:80] or None, page=page,
+                         quote=row["quote"], method="llm", confidence=CONFIDENCE if sure else UNSURE, grounded=True, period_label=str(year),
+                         notes=[f"Found when the page was read again by {by}; its row, year and unit are printed there." if sure else
+                                 f"Found when the page was read again by {by}; its row and unit are printed there, its year waits for a second reader."])
+        if sure:
+            return found
+        waits = waits or found
+    return waits
 
 
 def from_list(figures: list[dict], page_text: str, *, page: int, by: str, **context) -> list[Candidate]:
@@ -157,10 +169,10 @@ def improve(candidates: list[Candidate], pages: dict[int, str], llm: LLMClient, 
             break
         stats["pages"] += 1
         for c in from_list(figures, texts[n], page=n, by=by, before=texts.get(n - 1), **context):
-            if (c.metric, c.fiscal_year) not in sure:
+            if (c.metric, c.fiscal_year) not in sure and not any(abs(c.value - o.value) <= 0.0001 * abs(c.value) for o, _ in doubts if (o.metric, o.fiscal_year, o.page) == (c.metric, c.fiscal_year, c.page)):
                 sure.add((c.metric, c.fiscal_year))
                 new.append(c)
-    replaced = {(c.metric, c.fiscal_year): c for c in new}
+    replaced = {(c.metric, c.fiscal_year): c for c in new if c.confidence >= CONFIDENCE}
     for c, reasons in doubts:
         better = replaced.get((c.metric, c.fiscal_year))
         if better is None:

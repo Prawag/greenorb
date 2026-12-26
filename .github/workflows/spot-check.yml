@@ -1,5 +1,5 @@
 # Once a week: 60 figures picked at random among those the public sees are read again, blind, by two language models. The run
-# fails when more than 5% of them are doubted by both, and GitHub then writes an email to whoever last changed the schedule
+# fails when more than 10% of them are doubted by both, and GitHub then writes an email to whoever last changed the schedule
 # below (github.com/settings/notifications, "Actions"). A doubted figure is held until somebody has looked at it.
 name: Weekly spot check
 

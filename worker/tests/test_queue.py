@@ -861,3 +861,20 @@ def test_the_reader_is_measured_against_what_the_company_filed(conn):
     said = lambda m, y, v: SimpleNamespace(metric=m, fiscal_year=y, value=v, boundary=None)  # noqa: E731
     got = db.against_the_filing(conn, c, SimpleNamespace(candidates=[said("ghg_scope1", 2025, 1200.0), said("ghg_scope1", 2024, 1500.0), said("ghg_scope2", 2025, 9000.0)]))
     assert got == {"shown": [1, 1], "held": [1, 0], "wrong": ["ghg_scope1 2024"]}
+
+
+def test_a_figure_found_again_with_an_open_year_is_shown_only_when_a_blind_reader_agrees(conn):
+    from greenorb_worker import again, second
+    from tests.test_again import f
+    c, r = _report(conn, "Open Year Co", status="processed", fiscal_year=2024)
+    page = "Greenhouse gas emissions (tonnes CO2e) 2022 2023 2024\nTotal Scope 1 emissions 82,100 79,400 76,020 74,310 71,305"
+    _page(conn, c, r, 6, page)
+    found = again.from_list([f("71,305")], page, page=6, by="t", company="Open Year Co", doc_year=2024)
+    assert db.add_readings(conn, report_id=r, company_id=c, found=found) == 1
+    db.audit_company(conn, c)
+    i = conn.execute("SELECT id FROM esg.metrics WHERE report_id = %s", (r,)).fetchone()["id"]
+    assert _held(conn, i)[0].startswith("Not shown until it is confirmed")
+    assert (r, 6) in {(p["report_id"], p["page"]) for p in db.pages_to_read_again(conn, 5000)}           # it is in the blind reader's queue
+    db.save_second(conn, {i: {"v": second.VERSION, "by": "t", "style": "us", "listed": 1, "times": 1, "figures": [{**f("71,305"), "printed": True}]}})
+    db.audit_company(conn, c)
+    assert _held(conn, i) == [None]

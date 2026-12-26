@@ -97,3 +97,15 @@ def test_a_page_has_no_more_than_its_share_of_questions():
     llm = Fake([])
     _, stats = again.improve(cands, pages, llm, company="X", doc_year=2024, max_pages=3)
     assert stats["pages"] == 3 == len(llm.asked) and all(c.status == "extracted" for c in cands)      # nothing better was found: they stay, and are held later
+
+
+def test_a_year_that_cannot_be_counted_waits_for_a_second_reader():
+    page = "\n".join(["Greenhouse gas emissions (tonnes CO2e) 2022 2023 2024", "Total Scope 1 emissions 82,100 79,400 76,020 74,310 71,305"])
+    c = take(f("71,305"), page)
+    assert c.confidence == again.UNSURE and "waits for a second reader" in c.notes[0]
+    assert take(f("71,305", 2019), page) is None                                   # a year the page does not print was guessed
+    assert take(f("71,305", measure="ghg_scope3"), page) is None                   # the other questions stay as strict as they were
+    from greenorb_worker.tables import Candidate
+    doubtful = Candidate("ghg_scope1", 2024, 76020.0, "tCO2e", "76,020", "tonnes CO2e", 2, "Total Scope 1 emissions | 82,100 79,400 76,020 74,310 71,305", period_label="2024")
+    out, stats = again.improve([doubtful], {2: page}, Fake([f("71,305")]), company="X Corp", doc_year=2024)
+    assert stats["replaced"] == 0 and doubtful.status == "extracted" and len(out) == 2     # nothing is thrown out on the word of one reader
