@@ -27,7 +27,7 @@ permissions:
 jobs:
   drain:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 85
     # The database address and the AI keys are given to the steps that use them, never to the step that installs
     # packages from the internet.
     steps:
