@@ -1054,3 +1054,16 @@ def test_the_title_of_the_table_says_how_scope_2_is_counted():
     from greenorb_worker.evidence import method_begins_the_next
     assert method_above(lauder, 3) is None and method_begins_the_next(lauder, 3) == "location" and method_begins_the_next(lauder, 0) == "market"
     assert method_begins_the_next(["Scope 2 5,000", "Location-based 4,000"], 0) is None                       # the next row has its own figure
+
+
+def test_a_year_that_goes_on_in_the_next_line():
+    """"FY 2024-" over "25" is 2024-25. The reader had it right and this check moved it to 2024 (26 Dec 2026)."""
+    from greenorb_worker.evidence import join_wrapped_years
+    row = "Total Scope 1 emissions | Metric tonnes of CO2 equivalent | 8,56,434 7,90,112"
+    rows = ["Total Scope 1 emissions Metric tonnes of CO2 equivalent 8,56,434 7,90,112"]
+    for heading in (["Parameter Unit FY 2024- FY 2023-", "25 24"], ["Parameter Unit Current Financial Previous Financial", "Year (FY 2024- Year (FY 2023-", "25) 24)"], ["Parameter Unit FY 2024\u2013 FY 2023\u2013", "2025 2024"],
+                    ["Parameter Unit FY 2024-", "Unit", "25"]):
+        k = see([*heading, *rows], row, "8,56,434", 2025, doc=2025)
+        assert (k.year, k.fiscal_year) == ("heading", None) or len(heading) == 3 and k.fiscal_year is None, heading
+    for left in ("Emissions since 2019-\n12 sites", "in 2019- \nScope 1 25 24", "2019-\n25"):
+        assert join_wrapped_years(left) == left

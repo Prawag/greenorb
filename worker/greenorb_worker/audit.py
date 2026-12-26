@@ -65,7 +65,7 @@ from .share import KEYS as SHARES
 from .turnover import second_water_table, turnover_holds, with_their_amounts
 from .units import BOUNDS, SCALED_LABELS, counted_in, credible_total, match_row_unit, plausible_for, scale_label, total_factor
 
-VERSION = 1                  # raise when a check changes: every company is then checked again by the next scheduled run
+VERSION = 2                  # raise when a check changes: every company is then checked again by the next scheduled run
 FACTOR = 8.0                 # figures of one company and metric within this factor of each other agree
 PAIR_FACTOR, PAIR_FLOOR = 50.0, 10_000.0    # two lone years this far apart, at this size, cannot both be right
 SERIES_FLOOR = 1_000.0       # below this, a company's small totals do swing several-fold from year to year

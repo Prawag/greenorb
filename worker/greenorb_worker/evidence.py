@@ -76,10 +76,36 @@ _CUT_NUMBER = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})*)(?:,[ \u00a0]|[ \u00a0
 _WITH_COMMA = re.compile(r"(?<![\d.,])\d{1,3},\d{3}(?!\d)")
 
 
+_OPEN_YEAR = re.compile(r"(?<![\d.,/-])((?:19|20)\d\d|(?<=FY)\d\d|(?<=FY )\d\d|(?<=FY')\d\d)\s?[-–—](?=\s|$)")
+_TAIL = re.compile(r"(?<![\w.,/-])(\d{4}|\d\d)(?=\)|\s|$)")
+
+
+def join_wrapped_years(text: str) -> str:
+    """"FY 2024- FY 2023-" over "25 24" is FY 2024-25 and FY 2023-24. Read as it stands, 2024-25 was taken for 2024: found by
+    the exam on 26 December 2026 (golden.published), after the reader had it right and the check moved it back a year."""
+    if not _OPEN_YEAR.search(text):
+        return text
+    lines = text.split("\n")
+    for i in range(len(lines) - 1):
+        opened = list(_OPEN_YEAR.finditer(lines[i]))
+        if not opened:
+            continue
+        for j in range(i + 1, min(len(lines), i + 3)):
+            if re.search(r"\d", lines[j]):
+                break
+        tails = list(_TAIL.finditer(lines[j]))
+        if len(tails) != len(opened) or len(re.findall(r"\d+", lines[j])) != len(tails) or any((int(o.group(1)) + 1) % 100 != int(t.group(1)) % 100 for o, t in zip(opened, tails)):
+            continue                          # "2019-" is also how an open range or a dash in a sentence looks
+        for o, t in reversed(list(zip(opened, tails))):
+            lines[i] = f"{lines[i][:o.start()]}{o.group(1)}-{t.group(1)}{lines[i][o.end():]}"
+        lines[j] = _TAIL.sub("", lines[j])
+    return "\n".join(lines)
+
+
 def clean(text: str) -> str:
     """A page's text, or a stored quote, without what is printed but says nothing: marks nobody sees, a mark for
     assurance against a figure, headings printed twice, a space inside a number ("229,252 | 217, 975")."""
-    text = _CIRCLED.sub("", _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text))))
+    text = join_wrapped_years(_CIRCLED.sub("", _ASSURED.sub("* ", _TWICE.sub(r"\1", _UNSEEN.sub("", text)))))
     if _CUT_NUMBER.search(text):           # only in a row that prints others like it: "sites 12, 150 and 200" is a list
         text = "\n".join(_CUT_NUMBER.sub(r"\1,\2", x) if _CUT_NUMBER.search(x) and _WITH_COMMA.search(x) else x for x in text.split("\n"))
     return text

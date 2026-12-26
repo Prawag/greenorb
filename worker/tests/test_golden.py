@@ -22,6 +22,7 @@ def test_case(case):
         return
     assert not res.missed, res.missed
     assert not res.wrong, res.wrong
+    assert not res.shown_wrong, res.shown_wrong         # a check may hold a right figure; it may never turn it into a wrong one
 
 
 def test_dump_round_trips_rows():

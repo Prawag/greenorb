@@ -566,7 +566,7 @@ def cmd_dump(path: str, pages: str | None, out: str | None, name: str | None) ->
 
 
 def cmd_eval(folder: str | None, strict: bool) -> int:
-    """Precision and recall of the table reader over the golden corpus."""
+    """Precision and recall of the table reader over the golden corpus, and what the checks would then let the public see."""
     from .golden import evaluate
 
     r = evaluate(Path(folder) if folder else None)
@@ -578,10 +578,11 @@ def cmd_eval(folder: str | None, strict: bool) -> int:
         else:
             mark = "ok   " if x.ok else "FAIL "
             bad += not x.ok
-        print(f"{mark} {x.name:36} {x.found}/{x.expected}" + (f"  +{len(x.wrong)} wrong" if x.wrong else ""))
-        for line in (x.missed + x.wrong) if mark in ("FAIL ", "gap  ") else []:
+        print(f"{mark} {x.name:36} {x.found}/{x.expected}" + (f"  +{len(x.wrong)} wrong" if x.wrong else "") + (f"  {len(x.shown_wrong)} WRONG WOULD BE SHOWN" if x.shown_wrong else ""))
+        for line in (x.missed + x.wrong + x.shown_wrong) if mark in ("FAIL ", "gap  ") else []:
             print(f"        {line}")
     print(f"\n{r['cases']} cases · recall {r['found']}/{r['expected']} = {r['recall']} · precision {r['precision']} · {r['wrong']} wrong")
+    print(f"After the checks a visitor would see {r['shown']} of {r['showable']} from these pages alone · {r['shown_wrong']} wrong")
     return 1 if strict and bad else 0
 
 
