@@ -28,6 +28,13 @@ export const coverageChecks = (summary, held = {}) => CHECKS.map(([label, ok, pt
   label, pts, state: ok(summary) ? 'shown' : keys && Object.entries(held).some(([k, year]) => keys.test(k) && year >= (summary.latest_year ?? 0)) ? 'held' : 'none',
 }));
 
+/** " for FY2024", or ", FY2020 to FY2024": the years in the table, five at most. */
+const yearsShown = (series, latest) => {
+  const last = series?.last_year ?? latest;
+  const first = series ? Math.max(series.first_year, last - 4) : last;
+  return first === last ? ` for FY${last}` : `, FY${first} to FY${last}`;
+};
+
 export default function Company() {
   const { slug } = useParams();
   const navigate = useNavigate();
@@ -101,7 +108,7 @@ export default function Company() {
         <div className="grid grid-main">
           <Panel
             title="Key figures"
-            hint={`As reported, FY${series.data ? Math.max(series.data.first_year, series.data.last_year - 4) : latest} to FY${series.data?.last_year ?? latest}. Each figure links to the page it was read from.`}
+            hint={`As reported${yearsShown(series.data, latest)}. Each figure links to the page it was read from.`}
             flush
           >
             <Statement series={series.data} held={data.held_metrics} />

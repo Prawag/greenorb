@@ -156,9 +156,10 @@ means metric tonnes; a Scope 3 of 0 means the field was left empty. See `worker/
 - *Signals* say something about the company and are the only public flags. Each needs evidence printed in the
   report: a jump over the last year (both years in one table, up or down by half to five-fold), a figure of the
   last four years restated by 25–50% between reports, a zero market-based Scope 2, Scope 1 printed as nil, a
-  carbon-neutral claim with offsets named in the same passage, and the company's own net-zero pledge for 2040 or
-  later with no nearer milestone anywhere in a document read in full. A country's, region's or scenario's goal is
-  never the company's claim. The signals about numbers are worked out from the figures that are public every time a
+  claim that the company as a whole is carbon neutral with offsets named in the same passage, and the company's own
+  net-zero pledge for 2040 or later with no nearer milestone anywhere in a document read in full. A country's, region's
+  or scenario's goal is never the company's claim, and neither is what it says of one product, building, plant or
+  country. A claim repeated every year is one signal, on the latest report. The signals about numbers are worked out from the figures that are public every time a
   company's figures are checked (`number_signals.py`), so that they always say what the page says.
 - *Disclosure facts*, what a report says about itself (that no outside firm checked its data), are shown but never
   counted as flags.
