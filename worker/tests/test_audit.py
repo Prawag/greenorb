@@ -870,3 +870,14 @@ def test_the_companys_own_level_says_which_unit():
     assert not said("ghg_scope1", 24.0) and not said("ghg_scope1", 24_000_000.0) and not said("ghg_scope1", 24_000.0, year=2026)
     assert said("energy_total", 24_000.0) and not said("energy_total", 72_000.0)
     assert not said("ghg_scope1", 24_000.0, unit="conflict")
+
+
+def test_a_total_that_covers_more_of_the_group_than_the_scopes_beside_it():
+    """Reliance: 45.76 million tonnes with "other hydrocarbon entities" in one report, 36.46 + 1.47 in the statutory form."""
+    from greenorb_worker.audit import a_total_of_another_scope
+    r = lambda i, m, v, report: {"id": i, "metric": m, "fiscal_year": 2025, "value": float(v), "report_id": report}  # noqa: E731
+    form, total = [r(1, "ghg_scope1", 36_459_300, 128), r(2, "ghg_scope2", 1_470_097, 128)], r(3, "ghg_scope12_total", 45_760_000, 1320)
+    assert list(a_total_of_another_scope([*form, total])) == [3]
+    assert a_total_of_another_scope([*form, {**total, "value": 38_100_000.0}]) == {}                                   # the same thing, rounded
+    assert a_total_of_another_scope([*form, r(4, "ghg_scope2_location", 9_000_000, 7), total]) == {}                  # counted another way
+    assert a_total_of_another_scope([*form, {**total, "report_id": 128}]) == {}                                       # its own table: other checks

@@ -372,6 +372,23 @@ def _method_of(r: dict) -> str | None:
     return said.pop() if len(said) == 1 else None
 
 
+def a_total_of_another_scope(rows: list[dict]) -> dict[int, str]:
+    """A total from one report beside the two scopes from another, a tenth or more apart: Reliance's 45.8 million tonnes for
+    itself "and other hydrocarbon entities", its form's 36.5 + 1.5. Where the company names how it counts Scope 2 the
+    other way of counting explains the difference; where it does not, the two are not of the same thing."""
+    out: dict[int, str] = {}
+    of = lambda metric, year: [r for r in rows if r["metric"] == metric and r["fiscal_year"] == year and r["value"]]  # noqa: E731
+    for t in rows:
+        year = t["fiscal_year"]
+        if t["metric"] != "ghg_scope12_total" or not t["value"] or t.get("verified") or any(of(m, year) for m in ("ghg_scope2_location", "ghg_scope2_market")):
+            continue
+        sums = [(a["value"] + b["value"], {a.get("report_id"), b.get("report_id")}) for a in of("ghg_scope1", year) for b in of("ghg_scope2", year)]
+        if sums and all(t.get("report_id") not in reports and not 0.9 <= t["value"] / total <= 1.1 for total, reports in sums):
+            nearest = min((total for total, _ in sums), key=lambda total: abs(total - t["value"]))
+            out[t["id"]] = f"Another report of the company gives {nearest:,.0f} for this year's Scope 1 and Scope 2 together: the two cover different parts of the group."
+    return out
+
+
 def one_method_for_the_total(rows: list[dict], doubted: list[dict] = []) -> dict[int, str]:  # noqa: B006
     """Scope 1 and 2 together come in two totals, with the electricity counted by location or by contract. A company's
     years have to be counted one way, or the change of method reads as a change of emissions: Danaher's 335,510 t
@@ -1750,6 +1767,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         hold(pid, "floor", why)
     # Last, because the two totals and the two series prove each other's parts until here.
     for pid, why in one_method_for_the_total(live(), [r for r in rows if found.get(r["id"], ("",))[0] in ("rivals", "total_vs_parts")]).items():
+        hold(pid, "method", why)
+    for pid, why in a_total_of_another_scope(live()).items():
         hold(pid, "method", why)
     for pid, why in two_series_in_a_report(live()).items():
         hold(pid, "two_series", why)
