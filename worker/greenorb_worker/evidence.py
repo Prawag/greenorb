@@ -554,6 +554,10 @@ def method_in_the_rest(lines: list[str], i: int, label: str) -> str | None:
 _HEADS_ROWS = re.compile(r"\b(?:FY\s*)?(?:19|20)\d\d\b.*\b(?:19|20)\d\d\b|\b(?:metric\s+)?(?:tonnes|tons|t)\s+(?:of\s+)?CO\s?2|\bt?CO\s?2\s?eq?\b|^\W*units?\b", re.I)
 
 
+# "• Scope 2 market-based emissions include renewable electricity sourced from" is text beside the table, not its title.
+_A_SENTENCE = re.compile(r"^\s*[•▪■●·]|\b(?:include[sd]?|are|is|was|were|means|refers?|calculated|sourced|using|we|our)\b", re.I)
+
+
 def method_above(lines: list[str], i: int) -> str | None:
     """"location" or "market" when the title of the row's block says so: "GHG EMISSIONS (tCO2e) (MARKET-BASED) | Group Scope 2:
     electricity indirect emissions 3,912 101 114". Only rows stand between the two, and the line of the years or of the unit:
@@ -566,8 +570,17 @@ def method_above(lines: list[str], i: int) -> str | None:
             continue
         found = {m.group(1).lower() for m in _METHOD.finditer(lines[u])}
         if found or not _HEADS_ROWS.search(lines[u]) or len(lines[u].split()) > 12 or scopes_in(lines[u]):
-            return found.pop() if len(found) == 1 and len(lines[u].split()) <= 10 else None
+            return found.pop() if len(found) == 1 and len(lines[u].split()) <= 10 and not _A_SENTENCE.search(lines[u]) else None
     return None
+
+
+def method_begins_the_next(lines: list[str], i: int) -> str | None:
+    """The label goes on in the next line, beside the text of another column: "SCOPE 2: 63.1 contractual agreements including |
+    Location-based Thousand metric tons application of country or regionally specific" (Estée Lauder)."""
+    if i + 1 >= len(lines) or _figures(lines[i + 1]) or _METHOD.search(lines[i]) or scopes_in(lines[i]) != {2}:
+        return None
+    first = re.match(r"\W*(location|market)[\s-]*based\b", lines[i + 1], re.I)
+    return first.group(1).lower() if first and len({m.lower() for m in _METHOD.findall(lines[i + 1])}) == 1 else None
 
 
 _ONE_SCOPE_WHOLE = re.compile(r"\bscope\s*[123]\s+(?:(?:co2e?|ghg|greenhouse\s+gas|carbon)\s+)?emissions?\b(?!\s*(?:and|&|\+|,)\s*(?:scope\s*)?[123]\b)(?!.*\bscope)", re.I)      # "Total Scope 1 emissions - including | fugitive emissions"
@@ -1850,7 +1863,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if out.label == "total" and alone and re.fullmatch(r"\(?\d{1,2}\)?", raw) and match_row_unit(unit_cell if table else str(row.get("raw_unit") or ""), family) is None:
             out.label = "extra"                # "all other indirect GHG emissions (Scope 3) | 18": the number of a note
             out.why["label"] = "a lone number of one or two digits with no unit of its own, which may be a note's"
-        below = method_below(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
+        below = method_below(lines, out.line) or method_begins_the_next(lines, out.line) if metric.startswith("ghg_scope2") and out.line is not None else None
         if after and after[1] and metric.startswith("ghg_scope2"):
             out.metric = f"ghg_scope2_{after[1]}" if metric != f"ghg_scope2_{after[1]}" else None
         elif below:

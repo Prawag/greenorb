@@ -17,11 +17,16 @@ ASSURER_RE = re.compile(r"\b(" + "|".join(re.escape(a) for a in sorted(ASSURERS,
 _SUSTAIN_CTX = re.compile(r"ghg|greenhouse|emission|sustainab|brsr|non-financial|esg|isae\s*3410|isae\s*3000|aa1000|environmental", re.I)
 # The levels of assurance. Every statement of limited assurance also names the other one, to say that it is not that: "the level of
 # assurance obtained in a limited assurance engagement is substantially lower than the assurance that would have been obtained
-# had a reasonable assurance engagement been performed". Of 17 companies shown with reasonable assurance on 26 Dec, seven had
-# limited (Ferrari, Fertiglobe, Covivio).
+# had a reasonable assurance engagement been performed". On 26 Dec, 90 of the 166 companies shown with reasonable assurance had
+# limited (Ferrari, Fertiglobe, Covivio), or their page spoke of internal controls.
 _LEVEL = re.compile(r"\b(reasonable|limited|moderate)\s+(?:level\s+of\s+)?assurance\b", re.I)
-_COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required)\b", re.I)
-_OTHER_ASSURANCE = re.compile(r"\binternal\s+(?:financial\s+)?controls?\b|\bquality\s+(?:control|management)\b|\bfinancial\s+(?:statements?|reporting)\b|\bsecretarial\b|\bsafeguard\w*|\bfrauds?\b|\bassets\b", re.I)
+_COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required|if(?!\s+yes))\b", re.I)
+# "a conclusion based on reasonable assurance" is what a review does not give; "limited or reasonable assurance" is at least limited.
+_NOT_GIVEN = re.compile(r"\bconclusion\s+based\s+on\s+(?:a\s+)?$|\brequirements?\s+(?:for|of)\s+(?:a\s+)?$|\bno\s+$", re.I)
+_AN_ENGAGEMENT = re.compile(r"\b(?:an?|every|any)\s+$", re.I)             # "a reasonable assurance engagement", of which nobody says that it was done
+_DONE = re.compile(r"\b(?:our|we|undert\w+|perform\w*|conduct\w*|carr\w+\s+out|complet\w+|engag\w+)\b", re.I)
+_AT_LEAST_LIMITED = re.compile(r"\b(?:limited|moderate)\s*(?:and|or|/|,|\s)+$", re.I)
+_OTHER_ASSURANCE = re.compile(r"\binternal\s+(?:financial\s+)?controls?\b|\bquality\s+(?:control|management)\b|\bfinancial\s+(?:statements?|reporting)\b|\bsecretarial\b|\bsafeguard\w*|\bfrauds?\b|\bassets\b|\bESEF\b|\baudit\b|\b(?:annual|consolidated)\s+accounts\b|\brisk\s+(?:exposures?|management)\b|\bobjectives\b", re.I)
 _DATA = re.compile(r"\bghg\b|greenhouse|emission|\bscopes?\s*[123]|\bbrsr\b|\besg\b|non-financial|sustainability\s+(?:information|report|statement|data|disclosure|indicator|metric)|\bindicators?\b|\bmetrics\b|subject\s+matter", re.I)
 _NONE = re.compile(
     r"no\s+(?:independent\s+)?(?:external\s+)?(?:assessment|assurance)[^.]{0,60}?has\s+been\s+(?:carried\s+out|undertaken|obtained)|"
@@ -56,17 +61,21 @@ def assurance_said(text: str) -> tuple[str, int, int] | None:
     """(level, start, end): the highest level of assurance that a page says was given on the company's data, and where."""
     best = None
     for m in _LEVEL.finditer(text):
-        level = "reasonable" if m.group(1).lower() == "reasonable" else "limited"
+        level = "reasonable" if m.group(1).lower() == "reasonable" and not _AT_LEAST_LIMITED.search(text[max(0, m.start() - 30): m.start()]) else "limited"
         if best and (best[0] == level or best[0] == "reasonable"):
             continue
         near = text[max(0, m.start() - 600): m.end() + 600]
         if not _SUSTAIN_CTX.search(near) or re.search(r"\bbonds?\b", near, re.I) and not re.search(r"\bghg\b|greenhouse|\bemissions\b|\bscopes?\s*[123]", near, re.I):
             continue                                            # about the accounts, or about what a sustainability bond was spent on
         a, b = _sentence(text, m.start(), m.end())
-        if _COMPARED.search(text[max(a, m.start() - 130): m.start()]):
+        before, after = text[max(a, m.start() - 130): m.start()], text[m.end(): m.end() + 160]
+        if _COMPARED.search(before) or level == "reasonable" and _NOT_GIVEN.search(before) or re.match(r"\s*(?:engagement\s+)?(?:had|would)\b|\s+is\s+a\s+high\s+level", after, re.I) \
+                or level == "reasonable" and re.match(r"\s+engagement\b", after, re.I) and _AN_ENGAGEMENT.search(before) and not _DONE.search(before[-70:]):
             continue                                            # "less in extent than for a reasonable assurance engagement", "is not required to undertake"
-        if _OTHER_ASSURANCE.search(text[a:b]) and not _DATA.search(text[a:b]):
-            continue                                            # "internal controls that provide reasonable assurance regarding financial reporting"
+        if re.search(r"\bwhether\b", before, re.I) and re.match(r"[^?]{0,120}\?\s*(?:\(\s*Y(?:es)?\s*/\s*No?\s*\)\s*)?No\b", after, re.I):
+            continue                                            # "Whether the company has undertaken reasonable assurance of the BRSR Core? No"
+        if _OTHER_ASSURANCE.search(text[a:b]) and not _DATA.search(text[a:b]) or re.search(r"\bESEF\b|\bannual\s+report\s+is\s+prepared\b", text[max(0, m.start() - 200): m.end() + 300]):
+            continue                                            # "internal controls that provide reasonable assurance regarding financial reporting"; the file format of the accounts
         best = (level, m.start(), m.end())
     return best
 

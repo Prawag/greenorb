@@ -1047,3 +1047,10 @@ def test_the_title_of_the_table_says_how_scope_2_is_counted():
     assert method_above(second, 6) == "market"
     assert method_above(["Our Scope 2 is market-based since we buy certificates for all of our plants and offices.", "Energy use in our plants", "Scope 2 5,000 6,000"], 2) is None
     assert method_above(["Scope 2 (market-based)", "Scope 1 emissions", "2023 2024", "Scope 2 5,000 6,000"], 3) is None
+    # Estée Lauder prints 1.9 (market-based) and 63.1 (location-based) thousand tonnes, the method under each, text beside both.
+    lauder = ["SCOPE 2: 1.9 • Indirect emissions associated with purchased electricity (inclusive of electric", "Market-based Thousand metric tons and hybrid vehicle charging at non-ELC locations), district heat, and purchased",
+              "• Scope 2 market-based emissions include renewable electricity sourced from", "SCOPE 2: 63.1 contractual agreements including utility contracts, EACs, a VPPA, and the",
+              "Location-based Thousand metric tons application of country or regionally specific residual mix emission factors for"]
+    from greenorb_worker.evidence import method_begins_the_next
+    assert method_above(lauder, 3) is None and method_begins_the_next(lauder, 3) == "location" and method_begins_the_next(lauder, 0) == "market"
+    assert method_begins_the_next(["Scope 2 5,000", "Location-based 4,000"], 0) is None                       # the next row has its own figure
