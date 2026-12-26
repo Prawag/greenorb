@@ -15,8 +15,7 @@ async function main() {
   const llm = createLlm(config);
 
   if (!config.ADMIN_TOKEN) console.warn('[api] ADMIN_TOKEN is not set: reviewing, editing and ingestion are disabled.');
-  const weak = weakToken(config.ADMIN_TOKEN);
-  if (weak) console.warn(`[api] ${weak}. Anyone who guesses it can change the figures.`);
+  if (weakToken(config.ADMIN_TOKEN)) console.warn('[api] ADMIN_TOKEN is weak: use at least 32 random characters. Anyone who guesses it can change the figures.');
   if (config.isProd && !config.ORIGIN_SECRET) console.warn('[api] ORIGIN_SECRET is not set: the API can be read directly, past the website. See docs/SECURITY.md.');
   if (!llm.configured) console.warn('[api] No LLM provider configured: Ask-the-report returns passages only.');
 

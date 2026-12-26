@@ -76,9 +76,10 @@ describe('reviewer sessions', () => {
     expect(sessionValid(session, loadConfig({ ...base, ADMIN_TOKEN: '' }))).toBe(false);
   });
   it('warns about a token that can be guessed', () => {
-    expect(weakToken('greenorb123')).toMatch(/only 11/);
-    expect(weakToken('a'.repeat(40))).toMatch(/repeats/);
-    expect(weakToken('9f2c4e81b7d05a63c1e8f4027b9d6a35')).toBeNull();
+    expect(weakToken('greenorb123')).toBe(true);
+    expect(weakToken('a'.repeat(40))).toBe(true);
+    expect(weakToken('9f2c4e81b7d05a63c1e8f4027b9d6a35')).toBe(false);
+    expect(weakToken('')).toBe(false); // no token at all has its own warning
   });
 });
 

@@ -69,13 +69,11 @@ export function sessionValid(token, config, now = Date.now()) {
   }
 }
 
-/** What is weak about a reviewer token, or null. The token is all that stands between a stranger and the figures. */
-export function weakToken(token) {
-  if (!token) return null;
-  if (token.length < 24) return `ADMIN_TOKEN is only ${token.length} characters long; use at least 32 random ones`;
-  if (new Set(token).size < 10) return 'ADMIN_TOKEN repeats a few characters; use at least 32 random ones';
-  return null;
-}
+/**
+ * Whether a reviewer token is short or repeats a few characters. It is all that stands between a stranger and the
+ * figures. Only yes or no: how long it is, or what it repeats, must not end up in a log.
+ */
+export const weakToken = (token) => Boolean(token) && (token.length < 24 || new Set(token).size < 10);
 
 // ── limits ─────────────────────────────────────────────────────────────────────────────────────
 const MINUTE = 60 * 1000;
