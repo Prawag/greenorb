@@ -1755,6 +1755,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         own = whole_cell
     if own is None and family in ("ghg", "waste") and (cut := _CUT_SCALE.search(label)) and (cut.group(2) or out.line is not None and any(re.match(r"\W*(?:t\b|tons?\b|tonnes?\b|tco)", x, re.I) for x in lines[out.line + 1: out.line + 4])):
         own = UnitMatch(_named_scale(cut.group(1))[0], METRICS[metric].unit, _named_scale(cut.group(1))[1])       # "emissions (million metric | tons of CO2e)"
+    if family == "energy" and out.line is not None and (told := told_in_brackets(lines, out.line, numbers)):
+        own = told
+        if not any(abs(value - n * told.factor) <= 0.011 * n * told.factor for n in numbers):
+            out.value, out.near = round(next(iter(numbers)) * told.factor, 4), True
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
     if own is None and out.line is not None:
         if (above := unit_above(lines, out.line, family)):
@@ -1800,6 +1804,23 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
 
     _look_at_year(out, row, lines, page_text, raw, table, parts, line_row, doc_year)
     return out
+
+
+_BRACKETED = re.compile(r"\(\s*(\d[\d,.]*\d)\s*([A-Za-z]{2,12})\s*\)")
+
+
+def told_in_brackets(lines: list[str], i: int, numbers: set[float]) -> UnitMatch | None:
+    """The unit of a row that repeats its figures in brackets in another one: "Total energy consumed 99,17,801 1,02,85,562"
+    over "(3,57,04,083.6 MJ) (3,70,28,023.2 MJ)" is 9,917,801 kWh (Aegis Logistics). The only unit on the page is not the row's."""
+    for line in lines[i: i + 2]:
+        for m in _BRACKETED.finditer(line):
+            unit, there = match_row_unit(m.group(2), "energy"), parse_number(m.group(1), "us")
+            if unit is None or not there:
+                continue
+            for n in numbers:
+                if n and (f := next((f for f in (3.6, 3600.0, 0.0036, 1000.0, 0.001, 277.7778, 0.2777778) if abs(there / n / f - 1) <= 0.004), None)):
+                    return UnitMatch(unit.factor * f, "MWh", f"the unit that gives the {m.group(2)} in brackets beside it")
+    return None
 
 
 def _row_cells(lines: list[str], i: int, raw: str, table: bool, parts: list[str], line_row) -> tuple[list[str], list[int]]:

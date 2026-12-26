@@ -916,3 +916,24 @@ def test_the_same_energy_in_two_units_beside_another_table():
     assert k.whole, k.why
     page[-1] = "Total Energy 22,66,316 19,89,677 4,880,630 Scope 1+2 Emission tCO2e 621,075 7,17,366 8,20,180"
     assert not see(page, "Total Energy | 1740643 1941577 2189064", "2189064", 2023, "energy_total", factor=1.0).whole
+
+
+def test_a_row_that_repeats_its_energy_in_brackets():
+    """Aegis Logistics: 9,917,801 units of electricity over (3,57,04,083.6 MJ); "MJ" is the only unit on the page."""
+    page = ["1. Details of total energy consumption (in Joules or multiples) and energy intensity, in the following", "format:", "Parameter FY 2024-25 FY 2023-24", "Total electricity consumption (D) 59,82,383 60,21,945",
+            "(2,15,36,578.8 MJ) (2,16,79,002 MJ)", "Total energy consumed (A+B+C+D+E+F) 99,17,801 1,02,85,562", "(3,57,04,083.6 MJ) (3,70,28,023.2 MJ)"]
+    row = "Total energy consumed (A+B+C+D+E+F) | 99,17,801 1,02,85,562"
+    k = see(page, row, "99,17,801", 2025, "energy_total", factor=1 / 3600)
+    assert k.unit == "conflict" and k.near and round(k.value, 1) == 9917.8
+    assert see(page, row, "99,17,801", 2025, "energy_total", factor=0.001).unit == "row" and see(page, row, "1,02,85,562", 2024, "energy_total", factor=0.001).proven
+
+
+def test_the_form_of_a_head_office():
+    """Bandhan Bank: the notes under water and under Scope 2 say "Head Office"; the page of the energy has no note."""
+    from greenorb_worker.audit import beside_the_office_only
+    n = iter(range(1, 99))
+    r = lambda m, v, page, y=2024: {"id": next(n), "metric": m, "fiscal_year": y, "value": float(v), "report_id": 1070, "page": page}  # noqa: E731
+    rows = [r("energy_total", 1691.86, 168), r("water_withdrawal", 78266, 169), r("ghg_scope2", 1201.5, 170), r("energy_total", 90000, 30), r("waste_generated", 12, 171, 2023)]
+    why = ("label", 'The row\'s label says it is a part: "numbers are based on the usage at the Head Office", not the company\'s total.')
+    assert list(beside_the_office_only(rows, {rows[1]["id"]: why, rows[2]["id"]: why})) == [rows[0]["id"]]
+    assert beside_the_office_only(rows, {rows[2]["id"]: why}) == {}                    # one note may be about its own table
