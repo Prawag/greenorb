@@ -947,3 +947,30 @@ def test_water_used_up_is_not_water_taken_in():
     assert see(page, quote, "1,442,861", 2023, "water_consumption", method="text").label == "total"
     assert see(["Year 2023", "Total water withdrawal m3 1,442,861"], "Total water withdrawal | m3 | 1,442,861", "1,442,861", 2023, "water_consumption").label == "part"
     assert see(["Year 2023", "Total water consumption (withdrawal) m3 1,442,861"], "Total water consumption (withdrawal) | m3 | 1,442,861", "1,442,861", 2023, "water_withdrawal").label == "total"
+
+
+def test_layouts_that_hid_a_true_total():
+    """Figures that were held for how their page is laid out, each from its own page."""
+    atlas = ["2018 2019 2020", "CO2 emissions ’000 tonnes (direct energy) – scope 1 6) 21 22 20", "CO2 emissions ’000 tonnes (indirect energy) – scope 2 6) 72 60 57"]
+    assert see(atlas, "CO2 emissions ’000 tonnes (indirect energy) – scope 2 6) | 72 60 57", "72", 2018, "ghg_scope2", factor=1000).label == "total"          # "6)" is a note
+    abc = ["Indicator 2023", "Scope 1: Direct GHG emissions (Tons of carbon 212,583.03 dioxide equivalent)", "Scope 2: Indirect GHG emissions (Tons of carbon 1,998,863.40 dioxide equivalent)"]
+    assert see(abc, "Scope 1: Direct GHG emissions (Tons of carbon | 212,583.03", "212,583.03", 2023).label == "total"                                       # closes behind the number
+    mobile = ["Indicator Unit 2021 2022 2023", "Total direct GHG emissions", "(Scope 1)※ Energy Use, Greenhouse Gas Million tons 0.24 0.22 0.22"]
+    assert see(mobile, "Total direct GHG emissions | Million tons | 0.24 0.22 0.22", "0.24", 2021, factor=1e6).label == "total"                               # two lines, one label
+    cspc = ["Greenhouse Gas Scope 2021 2022 2023 2024 Emissions", "Direct Greenhouse Gas", "TCO2e 580,318.00 564,429.00 663,224.00 474,567.04 Emissions (Scope 1)",
+            "Indirect Greenhouse TCO2e 600,682.00 572,613.00 418,037.00 493,310.00 Gas Emissions (Scope 2)"]
+    assert see(cspc, "Gas Emissions (Scope 2) | TCO2e | 600,682.00 572,613.00", "600,682.00", 2021, "ghg_scope2").label == "total"                            # the label behind the numbers
+    asml = ["CO2 footprint (in kt) - Gross 2018 2019 2020", "Scope 1 - Direct emissions from fossil fuels in our operations 17.5 16.9 15.4", "Scope 2 - Indirect emissions from energy consumption 133.0 141.4 139.8",
+            "Total footprint (in kt) - Gross 150.5 158.3 155.2"]
+    assert see(asml, "Scope 1 - Direct emissions from fossil fuels in our operations | 17.5 16.9 15.4", "17.5", 2018, factor=1000).label == "total"           # the total of all scopes, not of Scope 1
+    cez = ["Energy Intensity Unit 2019 2020 2021", "(consumption of energy in fuel per energy unit supplied)", "Total energy consumption within the organization (A+B-C) TJ 404,916 379,855 344,176"]
+    assert see(cez, "Total energy consumption within the organization (A+B-C) | TJ | 404,916 379,855 344,176", "404,916", 2019, "energy_total", factor=277.7778).label == "total"
+    meta = ["Market-based (in metric tons CO2e) 2017 2018 2019", "GHG intensity per 2017 2018 2019 0.00029 0.00015 0.00008", "monthly active person", "Scope 1 25,000 42,000 44,000"]
+    assert see(meta, "Scope 1 | 25,000 42,000 44,000", "25,000", 2017).label == "total"
+    assert see(meta[1:], "Scope 1 | 25,000 42,000 44,000", "25,000", 2017).label == "part"                                                                    # nothing says it is an amount
+    corning = ["Greenhouse gas emissions Units 2021 2022 2023", "Scopes 1, 2, and 3 (categories 1-4 only). Scope 1 MT CO2e 821,477 773,253 737,593"]
+    assert see(corning, "Scope 1 | MT CO2e | 821,477 773,253 737,593", "821,477", 2021).label == "total"
+    castellum = ["Tonnes CO2e 2022 2021", "Biogenic emissions — —", "Scope 3 106,355 86,174"]
+    assert see(castellum, "Scope 3 | 106,355 86,174", "106,355", 2022, "ghg_scope3").label == "total"
+    hapoalim = ["2019 2020 2021", "Scope 1+2 greenhouse-gas emissions (tons CO e)", "Dividends paid to shareholders 1,000 720 1,479"]
+    assert see(hapoalim, "Scope 1+2 greenhouse-gas emissions (tons CO e) | 1,000 720 1,479", "1,000", 2019, "ghg_scope12_total").label == "part"              # still another row
