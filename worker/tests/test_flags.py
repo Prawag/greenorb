@@ -296,3 +296,30 @@ def test_net_zero_needs_the_companys_own_commitment(text):
 def test_a_net_zero_pledge_is_still_found():
     assert detect_claims(doc("We are committed to achieving Net-Zero Scope 1 and Scope 2 emissions by 2040.")).net_zero_year == 2040
     assert detect_claims(doc("The Company aspires to be Net-Zero carbon emitter by 2047.")).net_zero_year == 2047
+
+
+# ── External assurance ───────────────────────────────────────────────────────
+
+LIMITED = ("Independent practitioner’s limited assurance report on ESG metrics and GHG emissions. The procedures in a limited assurance engagement vary in nature and timing from, and are "
+           "less in extent than for, a reasonable assurance engagement. Consequently, the level of assurance obtained in a limited assurance engagement is substantially lower than the "
+           "assurance that would have been obtained had a reasonable assurance engagement been performed.")
+
+
+@pytest.mark.parametrize("level,text", [
+    ("limited", LIMITED),                                                                                                         # Fertiglobe, shown as "reasonable"
+    ("limited", "ISAE 3000 for limited assurance engagements. The procedures performed in a limited assurance engagement are less than those performed in a reasonable assurance engagement "
+                "and, therefore, do not enable us to obtain assurance that we would become aware of all significant matters and events that might be identified in a reasonable assurance engagement."),
+    ("limited", "The assurance engagement was performed to satisfy a limited assurance level, and the assurance risk is higher than a reasonable assurance level. No errors were found in the GHG emissions."),
+    ("limited", "As we express limited assurance on the sustainability information, the scope and duration of the works are less than what is required to obtain reasonable assurance."),
+    ("reasonable", "For RY 2024, the company obtained reasonable assurance for scopes 1 and 2 and limited assurance for scope 3. GHG Emissions 2024 2023"),
+    ("reasonable", "15. Type of assurance obtained: a. Reasonable assurance for BRSR Core indicators b. Limited assurance for other selected BRSR indicators"),
+    ("reasonable", "We have performed a reasonable assurance engagement on the GHG statement of Acme for the year ended 31 March 2024."),
+    (None, "15. Type of assurance obtained: the Company is not required to undertake reasonable assurance of the BRSR Core for the Financial Year 2024-25"),
+    (None, "Our emissions fell. The Board has internal controls which provide reasonable assurance regarding the reliability of financial reporting and the safeguarding of assets."),
+    (None, "Based on the limited assurance procedures conducted, nothing has come to Sustainalytics’ attention that causes us to believe that the proceeds of the Sustainability Bonds were not used as described."),
+])
+def test_the_level_of_assurance_is_the_one_that_was_given(level, text):
+    from greenorb_worker.signals import assurance_said, detect_assurance
+    said = assurance_said(text)
+    assert (said and said[0]) == level
+    assert detect_assurance(doc(text)).level == (level or "unknown")

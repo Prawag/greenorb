@@ -13,10 +13,16 @@ ASSURERS = [
     "Apex Companies", "BSI", "Grant Thornton", "BDO", "Mazars", "Forvis Mazars", "Carbon Trust", "RINA",
     "Det Norske Veritas", "SR Batliboi", "S.R. Batliboi", "Walker Chandiok", "BV India",
 ]
-_ASSURER_RE = re.compile(r"\b(" + "|".join(re.escape(a) for a in sorted(ASSURERS, key=len, reverse=True)) + r")\b")
+ASSURER_RE = re.compile(r"\b(" + "|".join(re.escape(a) for a in sorted(ASSURERS, key=len, reverse=True)) + r")\b")
 _SUSTAIN_CTX = re.compile(r"ghg|greenhouse|emission|sustainab|brsr|non-financial|esg|isae\s*3410|isae\s*3000|aa1000|environmental", re.I)
-_REASONABLE = re.compile(r"reasonable\s+assurance", re.I)
-_LIMITED = re.compile(r"limited\s+(?:level\s+of\s+)?assurance|moderate\s+(?:level\s+of\s+)?assurance|limited\s+assurance\s+engagement", re.I)
+# The levels of assurance. Every statement of limited assurance also names the other one, to say that it is not that: "the level of
+# assurance obtained in a limited assurance engagement is substantially lower than the assurance that would have been obtained
+# had a reasonable assurance engagement been performed". Of 17 companies shown with reasonable assurance on 26 Dec, seven had
+# limited (Ferrari, Fertiglobe, Covivio).
+_LEVEL = re.compile(r"\b(reasonable|limited|moderate)\s+(?:level\s+of\s+)?assurance\b", re.I)
+_COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required)\b", re.I)
+_OTHER_ASSURANCE = re.compile(r"\binternal\s+(?:financial\s+)?controls?\b|\bquality\s+(?:control|management)\b|\bfinancial\s+(?:statements?|reporting)\b|\bsecretarial\b|\bsafeguard\w*|\bfrauds?\b|\bassets\b", re.I)
+_DATA = re.compile(r"\bghg\b|greenhouse|emission|\bscopes?\s*[123]|\bbrsr\b|\besg\b|non-financial|sustainability\s+(?:information|report|statement|data|disclosure|indicator|metric)|\bindicators?\b|\bmetrics\b|subject\s+matter", re.I)
 _NONE = re.compile(
     r"no\s+(?:independent\s+)?(?:external\s+)?(?:assessment|assurance)[^.]{0,60}?has\s+been\s+(?:carried\s+out|undertaken|obtained)|"
     r"external\s+agency\W{0,5}(?:-|:|–)?\s*no\b|"
@@ -46,6 +52,25 @@ def _snippet(text: str, start: int, end: int, pad: int = 140) -> str:
     return ("…" if a > 0 else "") + out + ("…" if b < len(text) else "")
 
 
+def assurance_said(text: str) -> tuple[str, int, int] | None:
+    """(level, start, end): the highest level of assurance that a page says was given on the company's data, and where."""
+    best = None
+    for m in _LEVEL.finditer(text):
+        level = "reasonable" if m.group(1).lower() == "reasonable" else "limited"
+        if best and (best[0] == level or best[0] == "reasonable"):
+            continue
+        near = text[max(0, m.start() - 600): m.end() + 600]
+        if not _SUSTAIN_CTX.search(near) or re.search(r"\bbonds?\b", near, re.I) and not re.search(r"\bghg\b|greenhouse|\bemissions\b|\bscopes?\s*[123]", near, re.I):
+            continue                                            # about the accounts, or about what a sustainability bond was spent on
+        a, b = _sentence(text, m.start(), m.end())
+        if _COMPARED.search(text[max(a, m.start() - 130): m.start()]):
+            continue                                            # "less in extent than for a reasonable assurance engagement", "is not required to undertake"
+        if _OTHER_ASSURANCE.search(text[a:b]) and not _DATA.search(text[a:b]):
+            continue                                            # "internal controls that provide reasonable assurance regarding financial reporting"
+        best = (level, m.start(), m.end())
+    return best
+
+
 def detect_assurance(doc: Document) -> Assurance:
     best = Assurance()
     rank = {"unknown": 0, "none": 1, "limited": 2, "reasonable": 3}
@@ -53,14 +78,11 @@ def detect_assurance(doc: Document) -> Assurance:
         t = p.text
         if not _SUSTAIN_CTX.search(t):
             continue
-        for level, pat in (("reasonable", _REASONABLE), ("limited", _LIMITED)):
-            for m in pat.finditer(t):
-                window = t[max(0, m.start() - 600): m.end() + 600]
-                if not _SUSTAIN_CTX.search(window):
-                    continue  # e.g. "reasonable assurance" about financial statements
-                if rank[level] > rank[best.level]:
-                    prov = _ASSURER_RE.search(window)
-                    best = Assurance(level, prov.group(1) if prov else None, p.number, _snippet(t, m.start(), m.end()))
+        said = assurance_said(t)
+        if said and rank[said[0]] > rank[best.level]:
+            level, a, b = said
+            prov = ASSURER_RE.search(t[max(0, a - 600): b + 600])
+            best = Assurance(level, prov.group(1) if prov else None, p.number, _snippet(t, a, b))
         if best.level == "unknown":
             m = _NONE.search(t)
             if m and _ENV_CTX.search(t[max(0, m.start() - 600): m.end() + 200]):
@@ -69,14 +91,14 @@ def detect_assurance(doc: Document) -> Assurance:
             # "Yes, Independent Assurance Statement issued by DNV …": assured, level not stated.
             for m in _YES_ASSURED.finditer(t):
                 window = t[m.start(): m.end() + 250]
-                prov = _ASSURER_RE.search(window)
+                prov = ASSURER_RE.search(window)
                 if prov and _SUSTAIN_CTX.search(t[max(0, m.start() - 400): m.end() + 200]):
                     best = Assurance("unknown", prov.group(1), p.number, _snippet(t, m.start(), m.end()))
                     break
     if best.level in ("limited", "reasonable") and not best.provider:
         for p in doc.pages:
             if re.search(r"assurance\s+statement|independent\s+(?:limited\s+|reasonable\s+)?assurance", p.text, re.I):
-                prov = _ASSURER_RE.search(p.text)
+                prov = ASSURER_RE.search(p.text)
                 if prov:
                     best.provider = prov.group(1)
                     break
