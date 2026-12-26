@@ -175,12 +175,12 @@ def cmd_suspects(settings: Settings, requeue: bool) -> int:
 
 
 def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
-    """Re-check stored signals against the current rules. A dry run by default.
+    """Re-check stored signals about claims against the current rules. A dry run by default.
 
     Signals raised under older rules are hidden from public pages until this has judged them: each is kept
     (public again) or filed as a reader note. With a folder of PDFs, the two claim signals (net zero without
     an interim target; carbon neutral through offsets) are also recomputed from each report's full text.
-    No LLM is used and no figure changes."""
+    No LLM is used and no figure changes. The signals about numbers are renewed with the figures (`audit`)."""
     from collections import Counter
 
     from .flags import RULES_VERSION
@@ -191,21 +191,21 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
     if not db.has_column(conn, "flags", "rules_version"):
         print("The API has not applied migration 017 yet; nothing to re-check.")
         return 0
+    if levels := db.recheck_assurance(conn, apply=apply):
+        print("Levels of assurance judged again: " + ", ".join(f"{n} {k}" for k, n in sorted(levels.items())))
     rows = db.stored_signals(conn, RULES_VERSION)
     kept, filed = Counter(), Counter()
-    figures: dict[int, dict] = {}
     pages: dict[int, dict] = {}
     for f in rows:
         rid = f["report_id"]
-        if rid is not None and rid not in figures:
-            figures[rid] = db.report_figures(conn, rid)
-        if rid is not None and rid not in pages and f["code"] in ("NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"):
+        if rid is not None and rid not in pages:
             pages[rid] = db.report_pages(conn, rid)
-        verdict, change = judge(f, figures.get(rid, {}), pages.get(rid, {}))
+        verdict, change = judge(f, pages.get(rid, {}))
         (kept if verdict == KEEP else filed)[f["code"]] += 1
         if apply:
             db.settle_flag(conn, f["id"], RULES_VERSION, **change)
-    print(f"Stored signals checked against rules v{RULES_VERSION}: {len(rows)}")
+    repeated = db.repeated_claims(conn) if apply else 0
+    print(f"Stored signals checked against rules v{RULES_VERSION}: {len(rows)}" + (f"; {repeated} repeated in a later report" if repeated else ""))
     for code in sorted(set(kept) | set(filed)):
         print(f"  {code:24} still a signal: {kept[code]:>5}    filed as a reader note: {filed[code]:>5}")
     if folder:
@@ -239,6 +239,8 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
                     db.replace_claim_flags(conn, r, flags)
                 if seen % 100 == 0:
                     log.info("Claims: %d reports read in full, %d claim signals.", seen, found)
+        if apply:
+            db.repeated_claims(conn)
         print(f"Claims recomputed from the full text of {seen} report(s) in {folder}: {found} signal(s).")
     if not apply:
         print("\nNothing was changed. Add --apply to save these decisions.")
@@ -246,18 +248,43 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
     return 0
 
 
-def cmd_audit(settings: Settings, apply: bool) -> int:
-    """Cross-check every company's figures against its own other years and hold the ones that disagree
-    (see audit.py). A dry run by default; holds are lifted again when the figures agree."""
+def cmd_audit(settings: Settings, apply: bool, everything: bool = False) -> int:
+    """Check every figure against its own page and the company's other figures (audit.py), correct what the page settles
+    and hold what nothing proves. A dry run by default, over all companies. With --apply only companies that have not been
+    through the current checks are read from the database; --all reads every company again."""
+    from .directory import tidy
     conn = _connect(settings)
-    if not db.has_column(conn, "metrics", "held_reason"):
-        print("The API has not applied migration 018 yet; nothing to cross-check.")
+    if not db.checks_ready(conn):
+        print("The API has not applied migration 022 yet; nothing to check.")
         return 0
-    res = db.audit_company(conn, None, apply=apply)
-    print(f"Cross-checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
-          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied.")
+    # The log of a run on GitHub can be read by anybody while the repository is public: there, only the totals.
+    listing = os.environ.get("GITHUB_ACTIONS") != "true"
+    todo = tidy(conn, apply=apply, force=not apply)
+    if todo and any(todo[k] for k in ("country", "city", "sector", "aliases", "name", "merge", "report")):
+        print(f"Directory facts {'applied' if apply else 'to apply'}: {len(todo['country'])} countries, {len(todo['city'])} cities, {len(todo['sector'])} sectors, {len(todo['aliases'])} other names, "
+              f"{len(todo['merge'])} double entries merged, {len(todo['name'])} names, {len(todo['report'])} reports moved to the company they belong to.")
+        for keep, name, _dup, other in todo["merge"][:100] if listing else []:
+            print(f"  {other} is {name}")
+        for rid, wrong, _to, right in todo["report"][:200] if listing else []:
+            print(f"  report {rid} of {right} was filed under {wrong}")
+    ids = db.stale_companies(conn) if apply and not everything else None
+    if ids is not None and not ids:
+        print("Every company's figures have been through the current checks.")
+        conn.close()
+        return 0
+    res = db.audit_company(conn, ids, apply=apply)
+    print(f"Checked {res['checked']:,} figures: {res['held']:,} held in {res['companies']:,} companies "
+          f"({res['new']:,} newly held, {res['released']:,} released), {len(res['fixes']):,} corrected for a scale that was not applied, "
+          f"{res['moved']:,} moved to the year over their column, {res['renamed']:,} given the measure their label names, "
+          f"{res['years']:,} reports with a corrected year, {len(res['misfiled']):,} reports that are not the company's own.")
+    if res["signals"]:
+        print(f"  Signals about numbers written, rewritten or filed as notes: {res['signals']:,}")
     if res["by_rule"]:
         print("  Held by check: " + ", ".join(f"{rule} {n:,}" for rule, n in sorted(res["by_rule"].items(), key=lambda kv: -kv[1])))
+    if not listing:
+        print("  The list is left out here. Run this on your own computer to see each figure.")
+        conn.close()
+        return 0
     names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM esg.companies").fetchall()} if res["changes"] or res["fixes"] else {}
     limit = 12 if apply else 2000        # a dry run lists every correction, so each can be read before it is made
     for cid, mid, old, new in res["fixes"][:limit]:
@@ -284,6 +311,87 @@ def cmd_audit(settings: Settings, apply: bool) -> int:
                 print(f"  RELEASED {names.get(cid, cid)!s:.38} #{mid}")
     if not apply:
         print("\nNothing was changed. Add --apply to correct and hold these figures.")
+    conn.close()
+    return 0
+
+
+def cmd_backup(settings: Settings, file: str | None, everything: bool) -> int:
+    """Save a copy of the database in one .zip on this computer (backup.py)."""
+    from datetime import date
+
+    from .backup import backup
+    path = Path(file) if file else Path("backups") / f"greenorb-{date.today().isoformat()}{'-all' if everything else ''}.zip"
+    conn = _connect(settings)
+    print(f"Saving a copy of the database to {path.resolve()} ...")
+    contents = backup(conn, path, everything=everything)
+    conn.close()
+    print(f"Saved {_mb(path.stat().st_size)}: " + ", ".join(f"{t} {x['rows']:,}" for t, x in contents["tables"].items()))
+    print("Keep it somewhere private: it holds figures that are not public yet. To put it back: python -m greenorb_worker restore <file>")
+    return 0
+
+
+def cmd_restore(settings: Settings, file: str) -> int:
+    """Load a copy into an empty database (backup.py). A database that already holds companies is refused."""
+    from .backup import BackupError, contents_of, restore
+    contents = contents_of(Path(file))
+    print(f"This copy was made on {contents['made']} and holds " + ", ".join(f"{t} {x['rows']:,}" for t, x in contents["tables"].items()))
+    conn = _connect(settings)
+    try:
+        loaded = restore(conn, Path(file))
+    except BackupError as exc:
+        print(f"Nothing was changed. {exc}")
+        return 1
+    finally:
+        conn.close()
+    print(f"Loaded {sum(loaded.values()):,} rows into {len(loaded)} tables.")
+    return 0
+
+
+def cmd_second(settings: Settings, pages: int, apply: bool, minutes: float = 15.0) -> int:
+    """Have a language model read pages again, blind, and compare what it lists with the stored figures (second.py). Some
+    pages per run, inside the free allowance that reading new reports needs too, and for `minutes` at the most: a model
+    that is slow today must not keep the run from its other work. With --apply the readings are stored and the
+    companies' figures go through the checks again."""
+    from collections import Counter
+
+    from .llm import LLMUnavailable
+    from .second import VERSION, read_until_agreed, readers, verdict
+
+    conn = _connect(settings)
+    models = readers(settings)
+    if not db.has_column(conn, "metrics", "second_read"):
+        print("The API has not applied migration 022 yet; nothing to read again.")
+        return 0
+    if not models:
+        print("No language model is configured; nothing to read again.")
+        return 0
+    said: Counter[str] = Counter()
+    companies: set[int] = set()
+    done = 0
+    until = time.monotonic() + minutes * 60
+    for p in db.pages_to_read_again(conn, pages):
+        if _stop or time.monotonic() > until:
+            break
+        text = db.page_texts(conn, {(p["report_id"], p["page"])}).get((p["report_id"], p["page"]))
+        if not text:
+            records = {f["id"]: {"v": VERSION, "by": "no text stored", "listed": 0, "figures": []} for f in p["figures"]}
+        else:
+            try:
+                records = read_until_agreed(models, p["name"], text, p["figures"])
+            except LLMUnavailable as exc:
+                log.info("Second readings stop here: %s", str(exc)[:160])
+                break
+        done += 1
+        for f in p["figures"]:
+            v = verdict({**f, "second_read": records[f["id"]]})
+            said[v["says"]] += 1
+        if apply:
+            db.save_second(conn, records)
+            companies.add(p["company_id"])
+    print(f"Pages read a second time: {done}. " + ", ".join(f"{k} {n}" for k, n in said.most_common()))
+    if apply and companies:
+        res = db.audit_company(conn, sorted(companies))
+        print(f"Their companies' figures checked again: {res['released']:,} released, {res['new']:,} newly held.")
     conn.close()
     return 0
 
@@ -539,7 +647,7 @@ def _report_llm(settings: Settings) -> bool:
 
 def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, process: bool, pattern: str, batch: int,
              retry_empty: bool = False, workers: int = 1, screen: bool = True, db_limit_mb: float = 0,
-             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False, retry_suspect: bool = False) -> int:
+             harvest: int = 0, seeds: list[str] | None = None, retry_no_llm: bool = False, retry_suspect: bool = False, retry_old: bool = False) -> int:
     """Register local PDFs and read them, so figures appear while it runs.
 
     Safe to stop and restart: files already registered (by content hash) are skipped. Files that are not
@@ -549,6 +657,8 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
     conn = _connect(settings)
+    from .pipeline import READER_VERSION
+
     suspect_ids: set[int] = set()
     if retry_suspect:
         from .units import SUSPECT_BELOW
@@ -622,7 +732,8 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
             sha = hashlib.sha256(data).hexdigest()
             same = db.report_with_sha(conn, sha)
             redo = same and same["status"] in ("processed", "failed") and (
-                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")) or same["id"] in suspect_ids)
+                (retry_empty and not same["metric_count"]) or (retry_no_llm and same.get("llm_missed")) or same["id"] in suspect_ids
+                or (retry_old and same["reader"] < READER_VERSION))
             if same and not redo:
                 counts["known"] += 1  # the old downloader saved one PDF under several names and years
                 continue
@@ -636,10 +747,10 @@ def cmd_bulk(settings: Settings, folder: str, limit: int | None, store: bool, pr
                     skip(f, verdict.reason)
                     continue
             if same:
-                job_id = db.requeue_local(conn, same, str(f.resolve()), "Read again: the earlier pass found no figures")
+                job_id = db.requeue_local(conn, same, str(f.resolve()), "Read again with the current reader")
                 counts["reread"] += 1
                 pending += 1
-                log.info("re-reading %s (report #%s had no figures, job #%s)", f.name, same["id"], job_id)
+                log.info("re-reading %s (report #%s, job #%s)", f.name, same["id"], job_id)
             else:
                 company = db.resolve_company(conn, name)
                 report_id, job_id, created = db.register_local_report(
@@ -1003,6 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--retry-empty", action="store_true", help="also re-read files whose earlier pass found no figures")
     b.add_argument("--retry-no-llm", action="store_true", help="also re-read files read while no LLM was available (needs a working key)")
     b.add_argument("--retry-suspect", action="store_true", help="also re-read files with a figure too small for its unit (see `suspects`)")
+    b.add_argument("--retry-old", action="store_true", help="also re-read files that an earlier version of the table reader read; stop and start it as you like")
     b.add_argument("--workers", type=int, default=1, help="read this many PDFs at once (default 1; 3 suits most laptops)")
     b.add_argument("--no-screen", action="store_true", help="load every PDF, even ones that don't look like this company's sustainability report")
     b.add_argument("--harvest", type=int, default=0, metavar="N", help="also download up to N public reports from worker/seeds/*.csv")
@@ -1028,8 +1140,18 @@ def main(argv: list[str] | None = None) -> int:
     rf = sub.add_parser("reflag", help="re-check stored signals against the current rules (dry run; no LLM)")
     rf.add_argument("folder", nargs="?", default=None, help="folder of PDFs: also recompute claim signals from each report's full text")
     rf.add_argument("--apply", action="store_true", help="save the decisions")
-    au = sub.add_parser("audit", help="hold figures that disagree with the same company's other years (dry run)")
-    au.add_argument("--apply", action="store_true", help="hold them back from public pages")
+    au = sub.add_parser("audit", help="check every figure against its page and the company's other figures (dry run)")
+    au.add_argument("--apply", action="store_true", help="correct and hold them; only companies not yet checked under the current rules")
+    au.add_argument("--all", action="store_true", help="with --apply: check every company again")
+    bk = sub.add_parser("backup", help="save a copy of the database in one .zip on this computer")
+    bk.add_argument("file", nargs="?", default=None, help="where to write it (default: backups/greenorb-<date>.zip)")
+    bk.add_argument("--all", action="store_true", help="also page text, page snapshots and stored PDFs, which can be made again from the reports")
+    rs = sub.add_parser("restore", help="load such a copy into an empty database")
+    rs.add_argument("file")
+    sr = sub.add_parser("second", help="have a language model read pages again, blind, and compare (dry run)")
+    sr.add_argument("--pages", type=int, default=12, help="pages per run (default 12)")
+    sr.add_argument("--minutes", type=float, default=15.0, help="stop after this long (default 15)")
+    sr.add_argument("--apply", action="store_true", help="store the readings and check the figures again")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
@@ -1077,7 +1199,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reflag":
         return cmd_reflag(settings, args.folder, args.apply)
     if args.cmd == "audit":
-        return cmd_audit(settings, args.apply)
+        return cmd_audit(settings, args.apply, args.all)
+    if args.cmd == "backup":
+        return cmd_backup(settings, args.file, args.all)
+    if args.cmd == "restore":
+        return cmd_restore(settings, args.file)
+    if args.cmd == "second":
+        return cmd_second(settings, args.pages, args.apply, args.minutes)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":
@@ -1087,7 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "bulk":
         return cmd_bulk(settings, args.folder, args.limit, args.store_files, not args.no_process, args.pattern, args.batch,
                         args.retry_empty, args.workers, not args.no_screen, args.db_limit_mb, args.harvest,
-                        retry_no_llm=args.retry_no_llm, retry_suspect=args.retry_suspect)
+                        retry_no_llm=args.retry_no_llm, retry_suspect=args.retry_suspect, retry_old=args.retry_old)
     return 1
 
 

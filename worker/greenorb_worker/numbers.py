@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from datetime import date
 
 NULL_TOKENS = {
     "-", "–", "—", "−", "--", "na", "n/a", "n.a.", "n.a", "nil", "none", "not applicable", "notapplicable",
@@ -69,7 +70,9 @@ def parse_number(raw: str | None, locale: str = "us") -> float | None:
         # "136,0162" is 136,016 with footnote 2 printed against it, not 136.0162: outside decimal-comma documents
         # a comma is never followed by four or five digits.
         s = s[: s.rindex(",") + 4]
-    if _SPACE.match(s):
+    if re.fullmatch(r"0[.,]\d+", s):
+        s = s.replace(",", ".")          # "0.464 million t": a group of thousands never begins with a nought
+    elif _SPACE.match(s):
         s = re.sub(r"[    ]", "", s)
         s = s.replace(",", ".")
     elif _IN.match(s) or _US.match(s):
@@ -207,8 +210,12 @@ _GOAL_BEFORE = re.compile(r"(?:\bby|\btargets?|\bgoals?|\bambitions?|\btowards|\
 _GOAL_AFTER = re.compile(r"^\W{0,3}(?:targets?|goals?|ambitions?|commitments?|vision|roadmap|strategy|agenda)\b", re.I)
 
 
+# "Companies Act, 2013", "Rules 2016", "ISO 14001:2015", "GRI Standards 2021": the year of a law or a standard.
+_LAW_BEFORE = re.compile(r"\b(?:acts?|rules?|regulations?|bills?|amendments?|orders?|standards?|directives?|guidelines?|iso(?:/iec)?\s*\d+(?:-\d+)?|gri|sa\s*8000|ohsas\s*\d+|©|copyright|since|founded(?:\s+in)?|established(?:\s+in)?|incorporated(?:\s+in)?)\W{0,4}$", re.I)
+
+
 def _is_goal_year(text: str, start: int, end: int) -> bool:
-    return bool(_GOAL_BEFORE.search(text[max(0, start - 40):start]) or _GOAL_AFTER.search(text[end:end + 24]))
+    return bool(_GOAL_BEFORE.search(text[max(0, start - 40):start]) or _GOAL_AFTER.search(text[end:end + 24]) or _LAW_BEFORE.search(text[max(0, start - 40):start]))
 
 
 def detect_report_year(pages_text: list[str], hint: int | None = None) -> tuple[int | None, str | None, str]:
@@ -216,21 +223,24 @@ def detect_report_year(pages_text: list[str], hint: int | None = None) -> tuple[
 
     In order: the BRSR statement of the reporting year, the report's own title ("Sustainability Report
     2024"), a "year ended 31 March 2025" statement, then the year named most often on the first pages,
-    leaving out years named as targets ("by 2030", "2025 goals")."""
+    leaving out years named as targets ("by 2030", "2025 goals") and the years of laws and standards ("Companies Act,
+    2013"). A year still to come is never the year of a report."""
+    latest = date.today().year
+    real = lambda y: 1995 <= y <= latest  # noqa: E731
     joined = "\n".join(pages_text[:40])
     m = _BRSR_YEAR.search(joined)
     if m:
         p = parse_period(f"{m.group(1)}-{m.group(2)}")
-        if p:
+        if p and real(p[0]):
             return p[0], p[1], "brsr_statement"
     front = "\n".join(pages_text[:3])
     for m in _TITLE_YEAR.finditer(front):
         token = m.group(1)
         p = parse_period(token if re.search(r"(?:19|20)\d{2}|F\.?Y", token, re.I) else f"FY{token}")
-        if p and not _is_goal_year(front, m.start(1), m.end(1)):
+        if p and real(p[0]) and not _is_goal_year(front, m.start(1), m.end(1)):
             return p[0], p[1], "title"
     m = _YEAR_ENDED.search("\n".join(pages_text[:6]))
-    if m:
+    if m and real(int(m.group(1))):
         return int(m.group(1)), m.group(0).strip()[:60], "year_ended"
     counts: Counter[int] = Counter()
     labels: dict[int, str] = {}
@@ -238,11 +248,11 @@ def detect_report_year(pages_text: list[str], hint: int | None = None) -> tuple[
         for pat in (_SHORT_RANGE, *_PERIOD_PATTERNS[:2]):
             for pm in pat.finditer(t):
                 p = parse_period(pm.group(0))
-                if p and not _is_goal_year(t, pm.start(), pm.end()):
+                if p and real(p[0]) and not _is_goal_year(t, pm.start(), pm.end()):
                     counts[p[0]] += 1
                     labels.setdefault(p[0], p[1])
         for ym in re.finditer(r"\b(20[12]\d)\b", t):
-            if not _is_goal_year(t, ym.start(), ym.end()):
+            if real(int(ym.group(1))) and not _is_goal_year(t, ym.start(), ym.end()):
                 counts[int(ym.group(1))] += 0.5
     if counts:
         year = max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]

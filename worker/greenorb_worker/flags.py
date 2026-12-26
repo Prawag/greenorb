@@ -7,15 +7,16 @@ something about a company:
               not equal its parts, a figure restated between reports, a zero market-based Scope 2, a
               carbon-neutral claim that rests on offsets, a distant net-zero pledge with no nearer milestone.
               Public. Raised only on evidence printed in the report, never on something GreenOrb failed to find.
-  disclosure  A plain fact about what the report covers (no Scope 3 total, no external assurance). Public as
-              coverage, never counted as a flag.
-  reader      A note on GreenOrb's own reading (no figures found, two readings disagree, a unit looks wrong).
+              Those about numbers are worked out from the figures that passed the checks (number_signals.py).
+  disclosure  What the report says about itself: that nobody outside checked its data. Public, never counted as a flag.
+  reader      A note on GreenOrb's own reading (no figures or no Scope 3 found, two readings disagree, a unit looks wrong).
               For reviewers only: a reading problem is ours, not the company's.
 
 Every rule is deterministic and attaches the evidence (pages, quotes, numbers) a reviewer needs.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from .signals import Assurance, Claims
@@ -30,11 +31,13 @@ SCOPE2_KEYS = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 # 4: a signal needs figures that pass the cross-checks (audit.py): not held, and under a row label that reads as
 #    the metric. A restatement is a signal from 25%, not 5%.
 # 5: the row label checks also cover part rows (one source, place or business), running text and index pages.
-RULES_VERSION = 5
+# 6: a neutrality claim has to be about the company as a whole; "nil" has to be what the row prints; signals about numbers
+#    are worked out from the checked figures (number_signals.py).
+RULES_VERSION = 6
 
 SIGNALS = frozenset({"YOY_SWING", "SCOPE_SUM_MISMATCH", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL",
                      "NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"})
-DISCLOSURE = frozenset({"SCOPE3_NOT_REPORTED", "NO_ASSURANCE"})
+DISCLOSURE = frozenset({"NO_ASSURANCE"})
 
 # A real year-on-year change or restatement stays within these; beyond them one of the two figures was misread
 # (a dropped "thousand", a ratio read as a total), which is a reader note, not a finding about the company.
@@ -42,48 +45,20 @@ SPIKE_MIN = 0.5          # +50% or -50% over the last year
 SPIKE_MAX_RATIO = 5.0    # more than five-fold either way is a reading problem until a reviewer says otherwise
 # Under a quarter, two reports differing is the ordinary correction of a method or a boundary, not a finding.
 RESTATED_MIN, RESTATED_MAX_RATIO = 0.25, 1.5
-SUM_TOLERANCE, SUM_MAX_RATIO = 0.02, 1.5
+SUM_TOLERANCE = 0.02
 NET_ZERO_DISTANT = 2040  # a pledge for an earlier year is itself a near-term target
 MIN_PAGES_FOR_ABSENCE = 20
 
 
+def prints_nil(quote: str | None) -> bool:
+    """The figures of a row are dashes or "nil", every one: "Total Scope 1 emissions | tCO2e | - -". Not "Scope 1 | 274 4 279 4
+    272 4 -1%" (Blackstone's 272 t with the number of a note beside it), and not "N/A", which says that it is not given."""
+    cells = (quote or "").rsplit("|", 1)
+    return len(cells) == 2 and bool(re.fullmatch(r"\s*(?:(?:[-–—]+|nil)(?:\s+|$))+", cells[1], re.I))
+
+
 def audience(code: str) -> str:
     return "signal" if code in SIGNALS else "disclosure" if code in DISCLOSURE else "reader"
-
-
-def power_of_ten(ratio: float) -> bool:
-    """True when two figures differ by about 10, 100, 1,000 ... times: the mark of a unit or scale read wrongly."""
-    r = max(ratio, 1 / ratio) if ratio > 0 else 0
-    return any(abs(r / t - 1) <= 0.03 for t in (10, 100, 1000, 1e4, 1e5, 1e6))
-
-
-def spike_ok(metric: str, before: float, after: float, *, same_table: bool) -> bool:
-    """A year-on-year change worth showing: both years printed side by side in one table, at least 1,000 t,
-    up or down by half or more, and not so large that a misread unit is the likelier explanation."""
-    if not same_table or min(before, after) <= 0 or max(before, after) < 1000 or metric == "ghg_scope3":
-        return False            # Scope 3 jumps when categories are added, which is better disclosure
-    ratio = after / before
-    if max(ratio, 1 / ratio) >= SPIKE_MAX_RATIO or power_of_ten(ratio):
-        return False
-    change = ratio - 1
-    if metric == "ghg_scope2_market" and change < 0:
-        return False            # market-based Scope 2 falls when certificates are bought; rule 8 covers the zero case
-    return abs(change) >= SPIKE_MIN
-
-
-def sum_mismatch_ok(total: float, parts: float, *, same_table: bool) -> bool:
-    """A printed Scope 1 + 2 total that is close to its parts but not equal to them."""
-    if not same_table or total <= 0 or parts <= 0:
-        return False
-    ratio = total / parts
-    return abs(ratio - 1) > SUM_TOLERANCE and 1 / SUM_MAX_RATIO <= ratio <= SUM_MAX_RATIO
-
-
-def restatement_ok(now: float, earlier: float, *, both_tables: bool) -> bool:
-    if not both_tables or min(now, earlier) <= 0:
-        return False
-    ratio = max(now, earlier) / min(now, earlier)
-    return 1 + RESTATED_MIN < ratio <= RESTATED_MAX_RATIO
 
 
 def net_zero_gap(claims: Claims) -> bool:
@@ -174,7 +149,7 @@ def evaluate(
     #    A Scope 1 that was simply not found is a reader note.
     for y in years[:1]:
         s2 = next((best[(k, y)] for k in SCOPE2_KEYS if (k, y) in best), None)
-        nil_s1 = next((c for c in cands if c.metric == "ghg_scope1" and c.fiscal_year == y and c.value is None), None)
+        nil_s1 = next((c for c in cands if c.metric == "ghg_scope1" and c.fiscal_year == y and c.value is None and prints_nil(c.quote)), None)
         if s2 and not has("ghg_scope1", y):
             if nil_s1:
                 flags.append(Flag("SCOPE1_NIL", "low", "Scope 1 emissions printed as nil",
@@ -186,15 +161,13 @@ def evaluate(
                                   f"Scope 2 was read for FY{y} ({_fmt(s2.value)}) but no Scope 1 figure was.",
                                   {"page": s2.page, "quote": s2.quote}))
 
-    # 4. Scope 3 not reported.
+    # 4. No Scope 3 read. That is about our reading: the total may stand in a chart or in another document.
     if latest and has("ghg_scope1") and not has("ghg_scope3"):
-        flags.append(Flag("SCOPE3_NOT_REPORTED", "info", "Scope 3 emissions not reported",
-                          f"Scope 1 and 2 are disclosed for FY{latest} but no Scope 3 total was found. For most sectors "
-                          "Scope 3 is the largest share of the footprint."))
+        flags.append(Flag("SCOPE3_NOT_REPORTED", "info", "Scope 3 emissions not found",
+                          f"Scope 1 was read for FY{latest} but no Scope 3 total was. It may stand in a chart or in another document."))
 
-    # 5. A printed Scope 1 + 2 total that does not equal its parts. Counted against the company only when all
-    #    three figures come from one table and the gap is one a real total could have; a total far from its
-    #    parts was read from the wrong row or unit.
+    # 5. A printed Scope 1 + 2 total that does not equal its parts: a note. Whether it is one about the company is decided
+    #    when the figures have been checked (number_signals.py), like the jumps and restatements below.
     for (m, y), tot in best.items():
         if m != "ghg_scope12_total" or not has("ghg_scope1", y) or not tot.value:
             continue
@@ -203,72 +176,38 @@ def evaluate(
         if not options or any(abs(tot.value - (s1.value + o.value)) <= SUM_TOLERANCE * tot.value for o in options):
             continue
         s2 = min(options, key=lambda o: abs(tot.value - (s1.value + o.value)))
-        same_table = all(c.page == tot.page and c.method == "table" for c in (tot, s1, s2))
-        detail = (f"Reported total {_fmt(tot.value)} vs Scope 1 {_fmt(s1.value)} + Scope 2 "
-                  + " / ".join(_fmt(o.value) for o in options) + ".")
-        if sum_mismatch_ok(tot.value, s1.value + s2.value, same_table=same_table):
-            flags.append(Flag("SCOPE_SUM_MISMATCH", "low", f"Scope 1 + 2 total does not add up (FY{y})", detail,
-                              {"page": tot.page, "quote": tot.quote, "total": tot.value, "parts": s1.value + s2.value}, (m, y)))
-        else:
-            flags.append(Flag("READING_CHECK", "info", f"Scope 1 + 2 total and its parts need checking (FY{y})",
-                              detail + " They were read from different places, or differ by more than a real total would.",
-                              {"page": tot.page, "quote": tot.quote, "total": tot.value, "parts": s1.value + s2.value}, (m, y)))
+        flags.append(Flag("READING_CHECK", "info", f"Scope 1 + 2 total and its parts need checking (FY{y})",
+                          f"Reported total {_fmt(tot.value)} vs Scope 1 {_fmt(s1.value)} + Scope 2 " + " / ".join(_fmt(o.value) for o in options) + ".",
+                          {"page": tot.page, "quote": tot.quote, "total": tot.value, "parts": s1.value + s2.value}, (m, y)))
 
-    # 6. A jump over the last year: the report's latest year against the one before, as its own table prints them.
-    for metric in ("ghg_scope1", *SCOPE2_KEYS, "ghg_scope3", "ghg_scope12_total"):
+    # 6. Two years that differ by more than a company changes in one, or read from different places.
+    for metric in ("ghg_scope1", *SCOPE2_KEYS, "ghg_scope12_total"):
         series = sorted(((y, best[(metric, y)]) for (m, y) in best if m == metric), key=lambda t: t[0])
         for (y0, a), (y1, b) in zip(series, series[1:]):
             if y1 - y0 != 1 or not a.value or not b.value or max(a.value, b.value) < 1000 or min(a.value, b.value) <= 0:
                 continue
             change = (b.value - a.value) / a.value
-            if abs(change) < SPIKE_MIN:
-                continue
-            name = metric.replace("ghg_", "").replace("_", " ")
             same_table = a.page == b.page and a.method == "table" and b.method == "table"
-            evidence = {"page": b.page, "quote": b.quote, "from": a.value, "to": b.value, "from_page": a.page}
-            if y1 == series[-1][0] and spike_ok(metric, a.value, b.value, same_table=same_table):
-                flags.append(Flag("YOY_SWING", "medium" if change >= 1 else "low",
-                                  f"{'Increase' if change > 0 else 'Drop'} of {abs(change):.0%} in {name} (FY{y0}→FY{y1})",
-                                  f"FY{y0}: {_fmt(a.value)} → FY{y1}: {_fmt(b.value)}, both as printed on page {b.page}. A change this large "
-                                  "usually comes with a note on a boundary change, an acquisition or a change of method; check the report's notes.",
-                                  evidence, (metric, y1)))
-            elif metric != "ghg_scope3" and (max(b.value / a.value, a.value / b.value) >= SPIKE_MAX_RATIO or not same_table):
+            if abs(change) >= SPIKE_MIN and (max(b.value / a.value, a.value / b.value) >= SPIKE_MAX_RATIO or not same_table):
+                name = metric.replace("ghg_", "").replace("_", " ")
                 flags.append(Flag("READING_CHECK", "info", f"{name.capitalize()} changes {abs(change):.0%} between FY{y0} and FY{y1}",
                                   f"FY{y0}: {_fmt(a.value)} (p.{a.page}) → FY{y1}: {_fmt(b.value)} (p.{b.page}). The two figures were read from "
                                   "different places or differ by more than a company changes in a year; one may be in another unit.",
-                                  evidence, (metric, y1)))
+                                  {"page": b.page, "quote": b.quote, "from": a.value, "to": b.value, "from_page": a.page}, (metric, y1)))
 
-    # 7. A figure that differs from what an earlier report printed for the same year. Between 5% and 50% apart it
-    #    is a restatement; further apart, one of the two readings is in another unit.
+    # 7. A figure too far from what an earlier report printed for the same year to be a restatement.
     for (m, y), c in best.items():
         prev = history.get((m, y))
-        if not prev or not prev.get("value") or not c.value:
+        if not prev or not prev.get("value") or not c.value or min(prev["value"], c.value) <= 0:
             continue
-        hi, lo = max(prev["value"], c.value), min(prev["value"], c.value)
-        if lo <= 0 or hi / lo <= 1 + RESTATED_MIN:
-            continue
-        name = m.replace("ghg_", "").replace("_", " ").title()
-        evidence = {"page": c.page, "previous_report_id": prev["report_id"], "previous_value": prev["value"], "value": c.value}
-        both_tables = c.method == "table" and prev.get("method", "table") == "table"
-        if restatement_ok(c.value, prev["value"], both_tables=both_tables):
-            flags.append(Flag("RESTATEMENT", "low", f"{name} for FY{y} differs from an earlier report",
-                              f"This report: {_fmt(c.value, c.unit)} (p.{c.page}). Earlier report #{prev['report_id']}: "
-                              f"{_fmt(prev['value'], c.unit)}. Restatements should be explained in the report.", evidence, (m, y)))
-        elif hi / lo > RESTATED_MAX_RATIO:
+        if max(prev["value"], c.value) / min(prev["value"], c.value) > RESTATED_MAX_RATIO:
+            name = m.replace("ghg_", "").replace("_", " ").title()
             flags.append(Flag("READING_CHECK", "info", f"{name} for FY{y} is read differently in two reports",
                               f"This report: {_fmt(c.value, c.unit)} (p.{c.page}). Earlier report #{prev['report_id']}: "
                               f"{_fmt(prev['value'], c.unit)}. Too far apart for a restatement; one reading is probably in another unit.",
-                              evidence, (m, y)))
+                              {"page": c.page, "previous_report_id": prev["report_id"], "previous_value": prev["value"], "value": c.value}, (m, y)))
 
-    # 8. Market-based Scope 2 of zero.
-    for y in years[:1]:
-        mk, loc = best.get(("ghg_scope2_market", y)), best.get(("ghg_scope2_location", y))
-        if mk and mk.value == 0 and loc and loc.value > 0:
-            flags.append(Flag("MARKET_SCOPE2_ZERO", "low", "Market-based Scope 2 reported as zero",
-                              f"Location-based Scope 2 is {_fmt(loc.value)}. A zero market-based figure relies on renewable "
-                              "certificates or PPAs; check their quality and additionality.", {"page": mk.page}, ("ghg_scope2_market", y)))
-
-    # 9. The company's own net-zero pledge for 2040 or later with no nearer target anywhere in the document.
+    # 8. The company's own net-zero pledge for 2040 or later with no nearer target anywhere in the document.
     if net_zero_gap(claims):
         flags.append(Flag("NET_ZERO_NO_INTERIM", "low", f"Net-zero by {claims.net_zero_year} without an interim target",
                           "The report commits the company to net zero, and no nearer milestone was found anywhere in it: no "
@@ -276,14 +215,14 @@ def evaluate(
                           "Long-dated pledges without milestones are a common greenwashing pattern.",
                           {"page": claims.net_zero_page, "quote": claims.net_zero_quote, "pages_read": claims.pages_with_text}))
 
-    # 10. The company says it is carbon or climate neutral, and the same passage names offsets, credits or certificates.
+    # 9. The company says it is carbon or climate neutral, and the same passage names offsets, credits or certificates.
     if claims.carbon_neutral_claim and claims.offsets_mentioned:
         flags.append(Flag("NEUTRALITY_VIA_OFFSETS", "low", "Carbon-neutral claim that rests on offsets or certificates",
                           "The report says the company is carbon or climate neutral, and the same passage names offsets, carbon "
                           "credits or renewable energy certificates. Check how much of the claim depends on them.",
                           {"page": claims.neutral_page, "quote": claims.neutral_quote}))
 
-    # 11. Ambiguous units.
+    # 10. Ambiguous units.
     amb = [c for c in best.values() if c.unit_ambiguous]
     if amb:
         c = amb[0]
@@ -292,7 +231,7 @@ def evaluate(
                           f"(e.g. {c.metric} FY{c.fiscal_year} = {_fmt(c.value)}). Verify against the report.",
                           {"page": c.page, "quote": c.quote}, (c.metric, c.fiscal_year)))
 
-    # 12. A company-wide total too small to be one: usually a dropped scale word or a ratio read as a total.
+    # 11. A company-wide total too small to be one: usually a dropped scale word or a ratio read as a total.
     small = [c for (m, y), c in sorted(best.items(), key=lambda kv: -kv[0][1]) if suspiciously_small(m, c.value)]
     for c in small[:3]:
         flags.append(Flag("UNIT_SCALE_SUSPECT", "info", f"{c.metric.replace('_', ' ')} for FY{c.fiscal_year} looks too small",
@@ -300,7 +239,7 @@ def evaluate(
                           "its figures in thousands, lakh, crore or millions, or this row may be a ratio. Check the unit on the page.",
                           {"page": c.page, "quote": c.quote, "value": c.value}, (c.metric, c.fiscal_year)))
 
-    # 12b. Too small for the workforce the same report states: a person drinks about 0.75 m3 of water a year
+    # 11b. Too small for the workforce the same report states: a person drinks about 0.75 m3 of water a year
     # and an office uses about 1 MWh of energy per employee, so a whole company below these misread its unit.
     per_head = {"water_withdrawal": (1.0, "m³"), "water_consumption": (1.0, "m³"), "energy_total": (0.2, "MWh")}
     flagged = {c.metric for c in small}
@@ -316,7 +255,7 @@ def evaluate(
                               "its figures in lakh, thousands or millions. Check the unit on the page.",
                               {"page": c.page, "quote": c.quote, "value": c.value, "employees": staff.value}, (m, y)))
 
-    # 13. Table parser and LLM disagree.
+    # 12. Table parser and LLM disagree.
     for cf in conflicts[:5]:
         flags.append(Flag("EXTRACTION_CONFLICT", "info", f"Two readings disagree for {cf['metric']} FY{cf['fiscal_year']}",
                           f"Table parser: {_fmt(cf['table_value'], cf['unit'])} (p.{cf['table_page']}); "

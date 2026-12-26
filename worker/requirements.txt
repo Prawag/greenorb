@@ -2,6 +2,7 @@
 pymupdf>=1.28.2,<2.0
 psycopg[binary]>=3.3.10,<4
 httpx>=0.29.0,<1
+certifi>=2026.11.20
 # Optional OCR for scanned pages (also needs the tesseract binary):
 pytesseract>=0.3.13
 pillow>=13.0.0

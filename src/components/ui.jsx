@@ -91,8 +91,8 @@ export function FlagName({ code }) {
 }
 
 export function StatusTag({ status }) {
-  const tone = { processed: 'ok', succeeded: 'ok', failed: 'high', legacy: 'medium', queued: 'info', processing: 'info', running: 'info' }[status] || 'quiet';
-  const label = { processed: 'Processed', succeeded: 'Done', failed: 'Failed', legacy: 'Imported (v3)', queued: 'Queued', processing: 'Processing', running: 'Processing' }[status] || status;
+  const tone = { processed: 'ok', succeeded: 'ok', failed: 'high', legacy: 'medium', misfiled: 'medium', queued: 'info', processing: 'info', running: 'info' }[status] || 'quiet';
+  const label = { processed: 'Processed', succeeded: 'Done', failed: 'Failed', legacy: 'Imported (v3)', misfiled: 'Another company’s', queued: 'Queued', processing: 'Processing', running: 'Processing' }[status] || status;
   return <span className={`tag tag-${tone}`}>{label}</span>;
 }
 
@@ -137,7 +137,7 @@ export function Assurance({ level, provider }) {
   if (level === 'reasonable') return <span className="tag tag-ok"><CheckCircle2 size={13} aria-hidden /> Reasonable assurance{provider ? `, ${provider}` : ''}</span>;
   if (level === 'limited') return <span className="tag tag-ok"><CheckCircle2 size={13} aria-hidden /> Limited assurance{provider ? `, ${provider}` : ''}</span>;
   if (level === 'none') return <span className="tag tag-high">Not externally assured</span>;
-  return <span className="tag tag-quiet">{provider ? `Assured by ${provider}, level not stated` : 'Assurance not found'}</span>;
+  return <span className="tag tag-quiet">{provider ? `Assured by ${provider}, level not confirmed` : 'Assurance not found'}</span>;
 }
 
 export function Pager({ page, totalPages, total, limit, onChange }) {

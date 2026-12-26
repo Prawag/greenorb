@@ -1,0 +1,57 @@
+# Figures somebody has read on their page and found not to be the whole company's, where no rule could tell.
+# report and file as in report_owners.csv (both must match); page: one, or a range such as 117-124; metric: one measure, or *
+# for every measure on the page; year: only that column of the row (left out: every year).
+report,file,page,metric,what_it_is,year
+81,"2025_q-1,2_sustainability_report_2023.pdf",40,ghg_scope2_market,its operations in the EU only
+81,"2025_q-1,2_sustainability_report_2023.pdf",41,*,its operations in the EU only
+230,acciona_sustainability_report_2021.pdf,115-126,*,one of its divisions
+231,acciona_sustainability_report_2022.pdf,176-186,*,one of its divisions
+232,acciona_sustainability_report_2023.pdf,293-306,*,one of its divisions
+416,agility_sustainability_report_2020.pdf,23,*,its aviation business (Menzies) only
+416,agility_sustainability_report_2020.pdf,31,*,its warehouses (Agility Logistics Parks) only
+1057,banco_de_sabadell_sustainability_report_2021.pdf,125,*,Spain and the United Kingdom only
+1058,banco_de_sabadell_sustainability_report_2022.pdf,36-37,*,"Spain on one page, its British bank on the other"
+1111,bank_of_chongqing_sustainability_report_2021.pdf,21,*,the head office only
+1394,bmw_group_sustainability_report_2024.pdf,7,energy_renewable_pct,a value printed against the wrong row (the next row says that nuclear energy is 5813743 %)
+1462,brigade_enterprises_ltd._sustainability_report_2021.pdf,9,energy_renewable_pct,a number that could as well be the emission intensity printed beside it
+1876,china_merchants_shekou_industrial_zone_holdings_sustainability_report_2020.pdf,31,*,"the offices, a hotel and serviced apartments in Hong Kong only"
+1877,china_merchants_shekou_industrial_zone_holdings_sustainability_report_2022.pdf,56,*,"the offices, a hotel and serviced apartments in Hong Kong only"
+2071,citic_sustainability_report_2021.pdf,9,*,one of its businesses (Advanced Intelligent Manufacturing)
+2085,cj_cheiljedang_sustainability_report_2020.pdf,44,*,its Korean plants under the emissions trading act
+2225,conocophillips_sustainability_report_2024.pdf,83,ghg_scope1,the template of the American producers' council: emissions reportable in the United States
+2318,crh_plc_sustainability_report_2023.pdf,99,*,its cement plants only (the indicators of the Global Cement and Concrete Association)
+2345,csn_sustainability_report_2024.pdf,16,ghg_scope2_market,its cement business only
+2529,dexus_sustainability_report_2021.pdf,94,*,its own offices and not the buildings it runs
+2529,dexus_sustainability_report_2021.pdf,109,energy_total,its own offices and not the buildings it runs
+2685,ecopetrol_sustainability_report_2022.pdf,40,*,Ecopetrol S.A. without the other companies of the group
+2685,ecopetrol_sustainability_report_2022.pdf,41,*,Ecopetrol S.A. without the other companies of the group
+2920,evraz_group_sustainability_report_2021.pdf,133,*,one of its segments (steel or coal)
+2929,exor_sustainability_report_2020.pdf,10-60,*,one of the companies it holds shares in
+3068,firstrand_sustainability_report_2021.pdf,110,*,its South African operations only
+3270,generali_group_sustainability_report_2022.pdf,28,energy_renewable_pct,the target and not what was reached
+848,assa_abloy_sustainability_report_2023.pdf,48,ghg_scope1,the gases of its industrial processes only
+211,abu_dhabi_commercial_bank_sustainability_report_2020.pdf,38,ghg_scope2,nine of its branches only,2019
+1848,china_longyuan_power_sustainability_report_2022.pdf,52,ghg_scope2,its two coal-fired power companies only
+1264,beiersdorf_sustainability_report_2020.pdf,64,*,the parent company (Beiersdorf AG) without the group,
+1265,beiersdorf_sustainability_report_2021.pdf,27,*,the parent company (Beiersdorf AG) without the group,
+436,aia_engineering_ltd_sustainability_report_2022.pdf,31,ghg_scope1,"two of its plants only (M1 and K1); the next year covers all of them",2021
+436,aia_engineering_ltd_sustainability_report_2022.pdf,31,ghg_scope2,"two of its plants only (M1 and K1); the next year covers all of them",2021
+436,aia_engineering_ltd_sustainability_report_2022.pdf,31,ghg_scope12_total,"two of its plants only (M1 and K1); the next year covers all of them",2021
+208,abu_dhabi_commercial_bank_(adcb)_egypt_sustainability_report_2020.pdf,45,*,its branches without the headquarters,
+208,abu_dhabi_commercial_bank_(adcb)_egypt_sustainability_report_2020.pdf,97,*,its headquarters and its branches in columns of their own; no total,
+209,abu_dhabi_commercial_bank_(adcb)_egypt_sustainability_report_2021.pdf,1-120,*,its head office building only (note on page 4),
+210,abu_dhabi_commercial_bank_(adcb)_egypt_sustainability_report_2022.pdf,1-120,*,its head office building only (as its report for 2023 says of 2021 and 2022),
+3067,firstrand_sustainability_report_2020.pdf,61,*,its South African operations only,
+3069,firstrand_sustainability_report_2022.pdf,77,*,its South African operations only,
+1542,caixabank_sustainability_report_2023.pdf,1-40,*,"CaixaBank, S.A. without its subsidiaries",
+3302,granules_india_ltd._sustainability_report_2024.pdf,113,*,the company without its subsidiaries (page 46 prints both),
+3302,granules_india_ltd._sustainability_report_2024.pdf,70,*,the company without its subsidiaries (page 46 prints both),
+86,360_one_wam_limited_(“company”_and_formerly_known_as_iifl_wealth_management_limited)_sustainability_report_2021.pdf,26,ghg_scope2,its corporate office only (as page 25 says of that year),2022
+1971,china_tower_corp._sustainability_report_2020.pdf,80,*,"its offices only, as the notes under the table say",
+3220,garden_reach_shipbuilders_and_engineers_ltd._sustainability_report_2022.pdf,4,revenue,"the turnover of the year before (FY 2021-22), which the CSR question asks for",
+3093,force_motors_ltd._sustainability_report_2022.pdf,4,revenue,"the turnover of the year before (FY 2021-22), which the CSR question asks for",
+457,airbus_sustainability_report_2024.pdf,183,ghg_scope12_total,"its main sites only (""on TCO scope""); the table gives the group's own totals above it",
+3094,force_motors_ltd._sustainability_report_2024.pdf,12,energy_renewable_pct,"the share of its electricity, as the remark beside it says",
+1047,banco_bradesco_sustainability_report_2021.pdf,49,energy_total,its stationary sources only; what moves is counted on the next page,
+1048,banco_bradesco_sustainability_report_2023.pdf,49,energy_total,its stationary sources only; what moves is counted on the next page,
+1048,banco_bradesco_sustainability_report_2023.pdf,50,energy_total,its vehicles only (mobile sources),

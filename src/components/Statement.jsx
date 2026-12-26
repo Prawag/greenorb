@@ -41,12 +41,13 @@ const ROWS = [
   { group: 'Energy, water and waste' },
   { label: 'Energy consumed', keys: ['energy_total'] },
   { label: 'Renewable share of energy', keys: ['energy_renewable_pct'], goodWhenUp: true },
+  { label: 'Renewable share of electricity', keys: ['electricity_renewable_pct'], optional: true, goodWhenUp: true },
   { label: 'Water withdrawn', keys: ['water_withdrawal'] },
   { label: 'Water consumed', keys: ['water_consumption'] },
   { label: 'Waste generated', keys: ['waste_generated'] },
   { group: 'Size of the business', optional: true },
   { label: 'Revenue (turnover)', keys: ['revenue'], optional: true, neutral: true },
-  { label: 'Employees', keys: ['employees_total'], optional: true, neutral: true },
+  { label: 'Employees (without workers)', keys: ['employees_total'], optional: true, neutral: true },
   { group: 'Intensity per revenue', optional: true },
   { label: 'Scope 1 + 2 per ₹ crore', keys: ['intensity_ghg_revenue', 'derived_ghg_intensity_revenue'], optional: true },
   { label: 'Energy per ₹ crore', keys: ['intensity_energy_revenue', 'derived_energy_intensity_revenue'], optional: true },
@@ -70,7 +71,7 @@ export function statementRows(series) {
  * The company's figures as a statement: one column per fiscal year, the change on the previous year
  * under the latest figure, a trend line, compound growth, and the page each figure was read from.
  */
-export default function Statement({ series, maxYears = 5 }) {
+export default function Statement({ series, maxYears = 5, held = {} }) {
   const narrow = useNarrow();
   if (!series) return <div className="panel-body"><Skel h={220} /></div>;
   const last = series.last_year;
@@ -104,7 +105,7 @@ export default function Statement({ series, maxYears = 5 }) {
                 <td>
                   <div className="metric">{r.label}</div>
                   <div className="sub">
-                    {m ? fmtUnit(m.unit) : 'Not found in reports'}
+                    {m ? fmtUnit(m.unit) : r.keys.some((k) => k in held) ? 'Read, not proven yet' : 'Not found in reports'}
                     {m && r.notes?.[m.key] ? `, ${r.notes[m.key]}` : ''}
                     {m?.kind === 'derived' ? ', derived from sourced figures' : m?.kind === 'intensity' ? ', as reported' : ''}
                     {latest?.boundary ? `, ${latest.boundary}` : ''}

@@ -11,6 +11,7 @@ from . import db
 from .chunks import chunk_document, select_chunks
 from .config import Settings
 from .denominators import extract_denominators
+from .directory import aliases_of
 from .extract_llm import extract_with_llm
 from .fetch import FetchError, fetch_pdf
 from .geo import extract_hq
@@ -18,6 +19,7 @@ from .flags import evaluate
 from .llm import LLMClient
 from .metrics import METRICS
 from .numbers import detect_locale, detect_report_year
+from .owner import whose
 from .pdf import open_document
 from .products import extract_lca, extract_products
 from .prose import extract_prose
@@ -54,6 +56,11 @@ def _read_pages(doc, locale: str, year: int | None) -> list:
         out.extend(extract_page(p, locale=locale, doc_year=year, prev=tail))
         tail = table_tail(p, year, tail)
     return out
+
+
+# Raise when the table reader learns something that changes many readings: `bulk --retry-old` then reads the files again
+# that an earlier one read. 2: years by columns, totals by block, units in headings (December 2026).
+READER_VERSION = 2
 
 
 def read_tables(doc, year_hint: int | None = None) -> tuple[list, int | None, str | None, str, str]:
@@ -113,6 +120,8 @@ def analyse(
     history: dict | None = None,
     country_hint: str | None = None,
     company_name: str | None = None,
+    aliases: list[str] | None = None,
+    directory: list[tuple[str, str]] | None = None,
     progress: Callable[[str, str, int], None] = lambda *_: None,
 ) -> dict:
     """Pure analysis (no database): returns candidates, flags, chunks and report metadata."""
@@ -211,6 +220,7 @@ def analyse(
     lap("index")
     environmental = [c for c in kept if METRICS[c.metric].kind != "denominator"]
     stats = {
+        "reader": READER_VERSION,
         "llm_status": llm_status,
         "zero_reason": zero_reason(doc, table, llm_status) if not environmental else None,
         "pages_read": len(doc.pages),
@@ -231,7 +241,11 @@ def analyse(
         "llm_notes": llm_notes,
     }
     title = (doc.metadata.get("title") or "").strip() or None
+    owner = whose(company_name, [p.text for p in doc.pages], directory, aliases=aliases, title=title) if company_name and directory else None
+    if owner and not owner.theirs:
+        progress("validate", f"Whose report this is: {owner.reason()}", 90)
     return {
+        "owner": owner,
         "candidates": candidates,
         "flags": flags,
         "chunks": chunks,
@@ -296,6 +310,7 @@ def process_job(conn, job: dict, settings: Settings, llm: LLMClient) -> str:
         result = analyse(
             data, settings=settings, llm=llm, year_hint=report.get("fiscal_year"),
             history=db.history(conn, report["company_id"], report_id), company_name=report.get("company_name"), country_hint=report.get("company_country"), progress=progress,
+            aliases=[*(report.get("company_aliases") or []), *aliases_of(report.get("company_name") or "")], directory=db.directory_names(conn) if db.checks_ready(conn) else None,
         )
         result["final_url"] = final_url if final_url and final_url != report.get("source_url") else None
         result["provenance"] = prov.build(

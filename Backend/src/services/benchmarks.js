@@ -9,22 +9,16 @@
  */
 export const MIN_PEERS = 5;
 
-/** One spelling per sector: "IT", "Information Technology" and "information technology " are the same peer group. */
-const ALIASES = {
-  it: 'information technology', 'it services': 'information technology', software: 'information technology',
-  fmcg: 'fast moving consumer goods', 'consumer staples': 'fast moving consumer goods',
-  'oil and gas': 'oil gas and consumable fuels', 'oil gas': 'oil gas and consumable fuels', energy: 'oil gas and consumable fuels',
-  pharma: 'healthcare', pharmaceuticals: 'healthcare', 'health care': 'healthcare',
-  banking: 'financial services', banks: 'financial services', financials: 'financial services', nbfc: 'financial services',
-  telecom: 'telecommunication', telecommunications: 'telecommunication',
-  auto: 'automobile and auto components', automobile: 'automobile and auto components', automobiles: 'automobile and auto components',
-  metals: 'metals and mining', mining: 'metals and mining', steel: 'metals and mining',
-  cement: 'construction materials', utilities: 'power',
-};
-
+/** "Metals & Mining" and "metals and mining " are one sector. Different names for one sector are put right in the
+ *  database (esg.sector_name, migration 022). */
 export function sectorKey(name) {
-  const k = String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
-  return ALIASES[k] || k;
+  return String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+
+/** The sector a visitor asks for, by the name it has now: an old link can still say "Banking". */
+export async function sectorAsked(db, name) {
+  if (!name) return null;
+  return (await db.one(`SELECT coalesce(esg.sector_name($1), $1) AS sector`, [name])).sector;
 }
 
 function quantile(sorted, q) {

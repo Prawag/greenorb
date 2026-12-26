@@ -6,9 +6,10 @@ import re
 import socket
 from urllib.parse import urljoin, urlparse
 
+import httpcore
 import httpx
 
-UA = "Mozilla/5.0 (compatible; GreenOrbBot/4.0; +https://github.com/Prawag/greenorb)"
+UA = "Mozilla/5.0 (compatible; GreenOrbBot/4.0; +https://greenorb-gilt.vercel.app)"
 
 
 class FetchError(RuntimeError):
@@ -29,20 +30,57 @@ def http_error(status: int) -> FetchError:
     return FetchError(f"Download failed: HTTP {status}.", code="fetch_transient" if transient else "fetch_http", transient=transient)
 
 
+def _is_public(address: str) -> bool:
+    """An address on the open internet. Everything reserved is refused, including the carrier-grade range
+    (100.64.0.0/10), cloud metadata (169.254.169.254) and IPv4 addresses written inside IPv6 ones."""
+    ip = ipaddress.ip_address(address.split("%")[0])
+    for inner in (getattr(ip, "ipv4_mapped", None), getattr(ip, "sixtofour", None)):
+        if inner is not None:
+            ip = inner
+            break
+    return ip.is_global and not ip.is_multicast
+
+
+def public_address(host: str, port: int) -> str:
+    """The address to connect to for `host`. Refused when any address the name resolves to is not public."""
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise FetchError(f"Could not resolve {host}.", code="fetch_transient", transient=True) from exc
+    addresses = [str(info[4][0]) for info in infos]
+    if not addresses or not all(_is_public(a) for a in addresses):
+        raise FetchError("URL resolves to a private or reserved address.")
+    return addresses[0]
+
+
 def assert_public(url: str) -> None:
     u = urlparse(url)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise FetchError("Only http(s) URLs are allowed.")
     if u.username or u.password:
         raise FetchError("URLs with credentials are not allowed.")
-    try:
-        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-    except socket.gaierror as exc:
-        raise FetchError(f"Could not resolve {u.hostname}.", code="fetch_transient", transient=True) from exc
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise FetchError("URL resolves to a private or reserved address.")
+    if u.port not in (None, 80, 443, 8080, 8443):
+        raise FetchError("Only the usual web ports are allowed.")
+    public_address(u.hostname, u.port or (443 if u.scheme == "https" else 80))
+
+
+class PublicOnly(httpcore.SyncBackend):
+    """Connects only to the address that was checked.
+
+    Checking a name and then letting the HTTP library look it up again leaves a gap: a hostile name server can give a
+    public address the first time and 127.0.0.1 or the cloud's metadata service the second. Here the lookup, the check
+    and the connection are one step. The certificate is still checked against the name in the URL."""
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        return super().connect_tcp(public_address(host, port), port, timeout, local_address, socket_options)
+
+
+def _client(timeout: httpx.Timeout) -> httpx.Client:
+    client = httpx.Client(timeout=timeout, headers={"user-agent": UA}, follow_redirects=False)
+    proxied = any(m is not None for m in client._mounts.values())
+    if not proxied:                              # behind a proxy the proxy makes the connection, and assert_public stands alone
+        client._transport._pool._network_backend = PublicOnly()
+    return client
 
 
 def _get(client: httpx.Client, url: str, max_bytes: int, info: dict | None = None) -> tuple[bytes, str, str]:
@@ -93,7 +131,7 @@ def fetch_pdf(url: str, *, max_mb: int = 80, timeout_s: int = 90, info: dict | N
 
     Pass `info={}` to receive the delivering response's headers in `info["headers"]` (provenance)."""
     max_bytes = max_mb * 1_048_576
-    with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=15), headers={"user-agent": UA}, follow_redirects=False) as client:
+    with _client(httpx.Timeout(timeout_s, connect=15)) as client:
         data, ctype, final = _get(client, url, max_bytes, info)
         if b"%PDF-" in data[:1024]:
             return data, final

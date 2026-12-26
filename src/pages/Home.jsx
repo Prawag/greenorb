@@ -17,7 +17,7 @@ const Earth = lazy(() => import('../components/Earth.jsx'));
 // (a flag is raised only on evidence in the company's own numbers or claims).
 const LAYERS = [
   { id: 'emissions', label: 'Emissions' },
-  { id: 'disclosure', label: 'Disclosure' },
+  { id: 'disclosure', label: 'Coverage' },
   { id: 'assurance', label: 'Assurance' },
   { id: 'flags', label: 'Flags' },
 ];
@@ -127,8 +127,8 @@ export function clusterPlaces(places, cell) {
 
 const LEGENDS = {
   flags: [[C.red, 'Medium or high flags'], [C.amber, 'Low flags only'], [C.lime, 'No open flags']],
-  disclosure: [[C.lime, '70 and above'], [C.amber, '40 to 69'], [C.red, 'Below 40']],
-  assurance: [[C.lime, 'Half or more assured'], [C.amber, 'Some assured'], [C.red, 'None assured']],
+  disclosure: [[C.lime, '70 and above'], [C.amber, '40 to 69'], [C.white, 'Below 40']],
+  assurance: [[C.lime, 'Half or more assured'], [C.amber, 'Some assured'], [C.white, 'No assurance found']],
   emissions: [[C.white, 'Marker size shows the measure chosen']],
 };
 
@@ -210,7 +210,7 @@ function PlaceCard({ place, layer, sector, onClose }) {
 }
 
 /* ── At a glance ───────────────────────────────────────────────────── */
-/** Rows of the coverage table: how many of the companies with figures disclose each item in their latest year. */
+/** Rows of the coverage table: for how many of the companies with figures each item is shown for their latest year. */
 export function coverageRows(c) {
   if (!c?.companies) return [];
   const row = (label, n) => ({ label, n, pct: Math.round((n / c.companies) * 100) });
@@ -220,13 +220,12 @@ export function coverageRows(c) {
 function Overview({ stats, delay }) {
   const t = stats?.totals;
   const cov = stats?.coverage;
-  const traced = t?.metrics_extracted ? Math.round((t.metrics_grounded / t.metrics_extracted) * 100) : null;
   const facts = t ? [
     ['Companies with figures', fmtCompact(t.companies_with_data), `of ${fmtCompact(t.companies)} tracked`, '/companies'],
     ['Reports read', fmtCompact(t.reports_processed), Number(t.reports_pending) ? `${t.reports_pending} waiting` : 'none waiting', null],
-    ['Figures traced to a page', fmtCompact(t.metrics_grounded), traced != null ? `${traced}% of all figures` : '', null],
+    ['Figures shown', fmtCompact(t.metrics_public ?? t.metrics_grounded), Number(t.metrics_held) ? `${fmtCompact(t.metrics_held)} held until proven` : 'each with its page', null],
     ['Checked by a reviewer', fmtCompact(t.metrics_verified), Number(t.open_flags) ? `${t.open_flags} flags open` : 'no flags open', '/review'],
-    ['Median disclosure score', cov?.median_disclosure ?? '–', 'out of 100, latest year', '/companies?sort=disclosure'],
+    ['Median data coverage', cov?.median_disclosure ?? '–', 'out of 100, latest year', '/companies?sort=disclosure'],
   ] : [];
   return (
     <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
@@ -248,8 +247,8 @@ function Overview({ stats, delay }) {
             </tbody>
           </table>
           {cov?.companies > 0 && (
-            <table className="table dense glance" aria-label="What companies disclose">
-              <thead><tr><th>Disclosed in the latest year</th><th className="num">Companies</th><th className="num">Share</th><th aria-hidden /></tr></thead>
+            <table className="table dense glance" aria-label="What GreenOrb can show">
+              <thead><tr><th>Shown for the latest year</th><th className="num">Companies</th><th className="num">Share</th><th aria-hidden /></tr></thead>
               <tbody>
                 {coverageRows(cov).map((r) => (
                   <tr key={r.label}>
@@ -275,7 +274,7 @@ function Movers({ stats, delay }) {
   return (
     <section className="panel reveal" style={{ animationDelay: `${delay}ms` }}>
       <div className="panel-head">
-        <div><h2>Largest changes in Scope 1</h2><div className="hint">On the previous year, same boundary. Jumps of five times or more are left to review.</div></div>
+        <div><h2>Largest changes in Scope 1</h2><div className="hint">On the previous year, both years printed in one row. Jumps of three times or more are left to review.</div></div>
       </div>
       {!stats ? <div className="panel-body"><Skel h={120} /></div> : (
         <table className="table dense glance">
@@ -341,6 +340,7 @@ function Activity({ stats, delay }) {
             {rows.map((r) => {
               const failed = r.status === 'failed';
               const busy = r.status === 'queued' || r.status === 'processing';
+              const n = Number(r.metric_count);
               return (
                 <li key={r.id}>
                   <Link to={`/reports/${r.id}`}>
@@ -348,7 +348,7 @@ function Activity({ stats, delay }) {
                     <span style={{ minWidth: 0 }}>
                       <span className="t" style={{ display: 'block' }}>{r.company_name}</span>
                       <span className="d" style={{ display: 'block' }}>
-                        {failed ? 'Could not be read' : busy ? 'Being read now' : `${r.metric_count} figure${Number(r.metric_count) === 1 ? '' : 's'} read${r.fiscal_year ? ` for FY${r.fiscal_year}` : ''}`}
+                        {failed ? 'Could not be read' : busy ? 'Being read now' : n ? `${n} figure${n === 1 ? '' : 's'}${r.fiscal_year ? ` for FY${r.fiscal_year}` : ''}` : 'Read, no figure proven yet'}
                       </span>
                     </span>
                     <time dateTime={r.processed_at || r.created_at}>{timeAgo(r.processed_at || r.created_at).replace(' ago', '')}</time>
@@ -510,7 +510,7 @@ function PlaceTable({ places, measure, fy, selectedKey, onSelect }) {
       </div>
       <div className="table-wrap place-table-scroll">
         <table className="table dense">
-          <thead><tr>{head('place', 'Place')}{head('companies', 'Companies', true)}{head('measure', `${m.label} (${m.unit})`, true)}{head('flags', 'Open flags', true)}{head('disclosure', 'Disclosure', true)}{head('assured', 'Assured', true)}</tr></thead>
+          <thead><tr>{head('place', 'Place')}{head('companies', 'Companies', true)}{head('measure', `${m.label} (${m.unit})`, true)}{head('flags', 'Open flags', true)}{head('disclosure', 'Coverage', true)}{head('assured', 'Assured', true)}</tr></thead>
           <tbody>
             {rows.map((p) => (
               <tr key={p.key} className={p.key === selectedKey ? 'selected' : ''}>

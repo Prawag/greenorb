@@ -2,8 +2,9 @@ import express from 'express';
 import compression from 'compression';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
-import { HttpError, errorHandler } from './http.js';
+import { microCache } from './cache.js';
+import { HttpError, errorHandler, isAdmin } from './http.js';
+import { limits, originGuard } from './security.js';
 import { benchmarksRouter, companiesRouter, globeRouter, productsRouter } from './routes/companies.js';
 import { metricsRouter, reportsRouter } from './routes/reports.js';
 import { flagsRouter } from './routes/flags.js';
@@ -34,24 +35,18 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
   );
 
   app.use(compression());
+  // Before anything is read or parsed: did this come through our website, and is this visitor within bounds?
+  app.use('/api', originGuard(config, isAdmin));
+  app.use('/api', ...limits(config, isAdmin));
   app.use(express.json({ limit: '256kb' }));
-  // Says which address the rate limit counted (not the address itself), so a shared key is easy to spot.
+  app.use('/api', cachePolicy);
+  const cache = microCache({ ttlMs: config.CACHE_TTL_MS });
   app.use('/api', (req, res, next) => {
-    res.set('X-RateLimit-Key', keySource(req)[0]);
+    // A reviewer's change must show at once, so the kept answers go as soon as one succeeds.
+    if (req.method !== 'GET' && req.get('authorization')) res.on('finish', () => res.statusCode < 400 && cache.clear());
     next();
   });
-  app.use(
-    '/api',
-    rateLimit({
-      windowMs: 60 * 1000,
-      limit: config.RATE_LIMIT_PER_MIN,
-      standardHeaders: 'draft-7',
-      legacyHeaders: false,
-      keyGenerator: clientKey,
-      message: { error: 'Too many requests. Please slow down.' },
-    }),
-  );
-  app.use('/api', cachePolicy);
+  app.use('/api', cache);
 
   app.use('/api/health', healthRouter(deps));
   app.use('/api/auth', authRouter(deps));
@@ -73,26 +68,6 @@ export function createApp({ db, config, llm, features = { vector: false } }) {
   app.use((req, _res, next) => next(new HttpError(404, `No route for ${req.method} ${req.path}`)));
   app.use(errorHandler(config));
   return app;
-}
-
-/**
- * Where a request's rate-limit key comes from. Public reads reach us through the web host's proxy
- * (vercel.json), so the connecting address is a proxy's that many visitors share; Vercel puts the
- * visitor's own address in x-vercel-forwarded-for (and x-real-ip). Only GETs trust those: writes
- * and sign-in checks are always keyed on the real connection.
- */
-export function keySource(req) {
-  if (req.method === 'GET') {
-    const vercel = String(req.get('x-vercel-forwarded-for') || '').split(',')[0].trim();
-    if (vercel) return ['visitor', vercel];
-    const real = String(req.get('x-real-ip') || '').trim();
-    if (real) return ['real-ip', real];
-  }
-  return ['connection', req.ip || ''];
-}
-
-export function clientKey(req) {
-  return ipKeyGenerator(keySource(req)[1]);
 }
 
 /**

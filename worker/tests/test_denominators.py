@@ -70,3 +70,12 @@ def test_the_largest_employee_total_wins_over_the_differently_abled_table():
     for pages in ([allstaff + abled], [abled, allstaff], [abled + allstaff]):
         doc = open_document(make_pdf([[(40, 80, "Business Responsibility and Sustainability Report, a cover page")]] + pages))
         assert next(c for c in extract_denominators(doc, 2025) if c.metric == "employees_total").value == 35820.0
+
+
+def test_a_number_that_belongs_to_the_next_item():
+    from greenorb_worker.denominators import read_turnover
+    page = "CSR\nINR 109,713.50 Crore INR 152667.14 Crore INR 26,952.95 Crore\nNet Revenue From Operations Turnover (consolidated) EBITDA*\nINR 43124.14 Crore\n"
+    assert read_turnover(page) is None                                                      # Coal India: 43,124 is the EBITDA
+    page = "22. (i) Whether CSR is applicable as per section 135 of Companies Act, 2013\nWORKERS (ii) Turnover (in Rs.)\n4. Permanent (F) 1204 1102 91.53 102 8.47 3,190 Crore\n"
+    assert read_turnover(page) is None                                                      # Cochin Shipyard: 1,204 are its permanent workers
+    assert read_turnover("(i) Whether CSR is applicable: Yes\n(ii) Turnover (in Rs.) 1,305.56 crore\n(iii) Net worth (in Rs.) 2,808.64 crore")[0] == 1305.56

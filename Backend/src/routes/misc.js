@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { HttpError, isAdmin, notFound, parse, requireAdmin } from '../http.js';
 import { answerQuestion } from '../services/ask.js';
 import { MAX_COMPANIES, compareCompanies } from '../services/askCompare.js';
-import { sectorKey } from '../services/benchmarks.js';
+import { sectorAsked, sectorKey } from '../services/benchmarks.js';
+import { issueSession, visitorKey } from '../security.js';
 import { findCompany } from './companies.js';
 
 export function statsRouter({ db }) {
@@ -13,7 +14,7 @@ export function statsRouter({ db }) {
     const [totals, sectors, recentFlags, recentReports, flagCodes, coverage, movers] = await Promise.all([
       db.one(`SELECT
           (SELECT count(*) FROM esg.companies) AS companies,
-          (SELECT count(DISTINCT company_id) FROM esg.metrics WHERE status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL) AS companies_with_data,
+          (SELECT count(*) FROM esg.public_metrics) AS metrics_public,
           (SELECT count(*) FROM esg.reports WHERE status = 'processed') AS reports_processed,
           (SELECT count(*) FROM esg.reports WHERE status IN ('queued','processing')) AS reports_pending,
           (SELECT count(*) FROM esg.reports WHERE status = 'failed') AS reports_failed,
@@ -35,31 +36,32 @@ export function statsRouter({ db }) {
                  LIMIT 8`),
       db.query(`SELECT r.id, r.title, r.file_name, r.fiscal_year, r.status, r.processed_at, r.created_at, r.assurance_level,
                        c.slug AS company_slug, c.name AS company_name,
-                       (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count
+                       (SELECT count(*) FROM esg.public_metrics m WHERE m.report_id = r.id) AS metric_count
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
-                 WHERE r.status <> 'legacy'
+                 WHERE r.status NOT IN ('legacy', 'misfiled')
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
       db.query(`SELECT code, count(*)::int AS n FROM esg.public_flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
-      // What the companies with figures disclose in their latest year.
+      // What GreenOrb can show of the companies with figures, for their latest year.
       db.one(`SELECT count(*)::int AS companies,
                      count(scope1)::int AS scope1, count(scope2)::int AS scope2, count(scope3)::int AS scope3,
                      count(energy_mwh)::int AS energy, count(water_m3)::int AS water, count(waste_t)::int AS waste,
                      count(*) FILTER (WHERE assurance_level IN ('limited', 'reasonable'))::int AS assured,
                      (percentile_cont(0.5) WITHIN GROUP (ORDER BY disclosure_score))::int AS median_disclosure
                 FROM esg.company_summary WHERE latest_year IS NOT NULL`),
-      // Largest changes in Scope 1 between a company's two latest consecutive years. Left out: a change of
-      // boundary between the years, a base under 1,000 t, and jumps of five times or more, which are far
-      // more often a reading or unit problem (flagged for review) than a real change.
+      // Largest changes in Scope 1 between a company's two latest consecutive years. A list of extremes finds every
+      // mistake there is, so both years must stand in the same printed row. Left out: a change of boundary between the
+      // years, a base under 1,000 t, and jumps of three times or more.
       db.query(`WITH s AS (
-                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary, report_id
+                  SELECT DISTINCT ON (company_id, fiscal_year) company_id, fiscal_year, value, boundary, report_id, page, quote
                     FROM esg.public_metrics WHERE metric = 'ghg_scope1'
                    ORDER BY company_id, fiscal_year, is_primary DESC, (status = 'verified') DESC, confidence DESC, id DESC
                 ), pair AS (
                   SELECT a.company_id, a.fiscal_year, a.value AS now, b.value AS prev, round(((a.value - b.value) / b.value * 100)::numeric, 1)::float AS pct
                     -- both years as one report prints them, so the boundary and the method are the same
-                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1 AND b.report_id = a.report_id
+                    FROM s a JOIN s b ON b.company_id = a.company_id AND b.fiscal_year = a.fiscal_year - 1
+                         AND b.report_id = a.report_id AND b.page IS NOT DISTINCT FROM a.page AND b.quote IS NOT DISTINCT FROM a.quote
                    WHERE a.fiscal_year = (SELECT max(x.fiscal_year) FROM s x WHERE x.company_id = a.company_id)
-                     AND b.value >= 1000 AND a.value > 0 AND a.value < 5 * b.value AND b.value < 5 * a.value
+                     AND b.value >= 1000 AND a.value > 0 AND a.value < 3 * b.value AND b.value < 3 * a.value
                      AND NOT (a.boundary IS NOT NULL AND b.boundary IS NOT NULL AND lower(a.boundary) <> lower(b.boundary))
                 ), ranked AS (
                   SELECT p.*, row_number() OVER (ORDER BY p.pct) AS down, row_number() OVER (ORDER BY p.pct DESC) AS up FROM pair p WHERE abs(p.pct) >= 0.5
@@ -68,6 +70,7 @@ export function statsRouter({ db }) {
                   FROM ranked r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.down <= 4 OR r.up <= 4 ORDER BY r.pct`),
     ]);
+    totals.companies_with_data = coverage.companies; // the companies the directory lists as having figures
     res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes, coverage, movers });
   });
   return r;
@@ -130,15 +133,17 @@ export function pipelineRouter({ db, config }) {
 
 export function askRouter({ db, config, llm, features }) {
   const r = Router();
-  const limiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: config.ASK_RATE_LIMIT_PER_MIN,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    skip: (req) => isAdmin(req, config),
-    message: { error: 'Too many questions. Please wait a minute.' },
-  });
-  r.post('/', limiter, async (req, res) => {
+  const skip = (req) => isAdmin(req, config);
+  const limit = (windowMs, n, error, keyGenerator = visitorKey(config)) =>
+    rateLimit({ windowMs, limit: n, keyGenerator, standardHeaders: 'draft-7', legacyHeaders: false, skip, message: { error } });
+  const DAY = 24 * 60 * 60 * 1000;
+  // Each question uses the site's free AI allowance, which one visitor must not be able to spend for everyone.
+  const limiter = [
+    limit(60 * 1000, config.ASK_RATE_LIMIT_PER_MIN, 'Too many questions. Please wait a minute.'),
+    limit(DAY, config.ASK_DAILY_LIMIT, 'You have asked a lot of questions today. Please come back tomorrow.'),
+    limit(DAY, config.ASK_DAILY_TOTAL, 'GreenOrb has answered all the questions it can today. Please come back tomorrow.', () => 'site'),
+  ];
+  r.post('/', ...limiter, async (req, res) => {
     const b = parse(
       z.object({
         company: z.string().trim().min(1).max(120),
@@ -158,7 +163,7 @@ export function askRouter({ db, config, llm, features }) {
     }
   });
   // The same question put to several companies: named ones (2 to 8), or the companies of a sector with the most figures.
-  r.post('/compare', limiter, async (req, res) => {
+  r.post('/compare', ...limiter, async (req, res) => {
     const b = parse(
       z.object({
         question: z.string().trim().min(3).max(500),
@@ -177,7 +182,8 @@ export function askRouter({ db, config, llm, features }) {
         `SELECT c.id, c.slug, c.name, c.sector, (SELECT count(*) FROM esg.public_metrics m WHERE m.company_id = c.id) AS figures
            FROM esg.companies c WHERE c.sector IS NOT NULL`,
       );
-      companies = all.filter((c) => sectorKey(c.sector) === sectorKey(b.sector) && Number(c.figures) > 0).sort((x, y) => y.figures - x.figures || x.name.localeCompare(y.name)).slice(0, MAX_COMPANIES);
+      const wanted = sectorKey(await sectorAsked(db, b.sector));
+      companies = all.filter((c) => sectorKey(c.sector) === wanted && Number(c.figures) > 0).sort((x, y) => y.figures - x.figures || x.name.localeCompare(y.name)).slice(0, MAX_COMPANIES);
     }
     if (companies.length < 2) throw new HttpError(404, 'Fewer than two companies with figures match.');
     try {
@@ -192,7 +198,9 @@ export function askRouter({ db, config, llm, features }) {
 
 export function healthRouter({ db, config, llm, features }) {
   const r = Router();
-  r.get('/', async (_req, res) => {
+  r.get('/', async (req, res) => {
+    // Which AI services and how large the database is are details for a reviewer, not for everyone.
+    const reviewer = isAdmin(req, config);
     let dbOk = false;
     try {
       await db.one('SELECT 1 AS ok');
@@ -203,7 +211,7 @@ export function healthRouter({ db, config, llm, features }) {
     let worker = null;
     let dbSizeMb = null;
     if (dbOk) {
-      dbSizeMb = await db
+      if (reviewer) dbSizeMb = await db
         .one(`SELECT round(pg_database_size(current_database()) / 1048576.0)::int AS mb`)
         .then((x) => x.mb)
         .catch(() => null);
@@ -221,12 +229,11 @@ export function healthRouter({ db, config, llm, features }) {
     res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'ok' : 'degraded',
       database: dbOk,
-      database_size_mb: dbSizeMb,
+      ...(reviewer ? { database_size_mb: dbSizeMb } : {}),
       version: '4.0.0',
       features: {
-        llm: llm.providers,
-        embeddings: llm.embeddingsProvider,
-        vector_search: features.vector,
+        ai_answers: llm.providers.length > 0,
+        ...(reviewer ? { llm: llm.providers, embeddings: llm.embeddingsProvider, vector_search: features.vector } : {}),
         public_ingest: config.PUBLIC_INGEST,
         reviewer_enabled: Boolean(config.ADMIN_TOKEN),
         max_upload_mb: config.MAX_UPLOAD_MB,
@@ -247,18 +254,13 @@ export function healthRouter({ db, config, llm, features }) {
 
 export function authRouter({ config }) {
   const r = Router();
-  // Token guesses: a handful per IP every 15 minutes is plenty for someone pasting their own.
-  const guesses = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 20,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    skip: (req) => !req.get('authorization'),
-    message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' },
-  });
-  // Lets the UI check a pasted reviewer token without performing an action.
-  r.get('/check', guesses, (req, res) => {
+  // Wrong tokens are counted for every endpoint in security.js (10 per 15 minutes).
+  r.get('/check', (req, res) => {
     res.json({ reviewer: isAdmin(req, config), enabled: Boolean(config.ADMIN_TOKEN) });
+  });
+  // The browser swaps the reviewer token for a session that expires, and keeps only the session.
+  r.post('/session', requireAdmin(config), (_req, res) => {
+    res.json(issueSession(config));
   });
   return r;
 }

@@ -29,6 +29,14 @@ _STREETISH = re.compile(r"^\s*(?:road|rd|marg|street|st|lane|nagar|complex|tower
 _PIN = re.compile(r"(?<!\d)([1-8]\d{2})\s?(\d{3})(?!\d)")
 
 
+# The first two digits of an Indian PIN code name the state: "Gorakhpur 273209" is in Uttar Pradesh, not in Haryana.
+_PIN_STATES = {11: "Delhi", 12: "Haryana", 13: "Haryana", 14: "Punjab", 15: "Punjab", 16: "Chandigarh", 17: "Himachal Pradesh", 18: "Jammu and Kashmir", 19: "Jammu and Kashmir",
+               **dict.fromkeys(range(20, 29), "Uttar Pradesh"), **dict.fromkeys(range(30, 35), "Rajasthan"), **dict.fromkeys(range(36, 40), "Gujarat"),
+               **dict.fromkeys(range(40, 45), "Maharashtra"), **dict.fromkeys(range(45, 49), "Madhya Pradesh"), 49: "Chhattisgarh", 50: "Telangana",
+               51: "Andhra Pradesh", 52: "Andhra Pradesh", 53: "Andhra Pradesh", **dict.fromkeys(range(56, 60), "Karnataka"), **dict.fromkeys(range(60, 65), "Tamil Nadu"),
+               67: "Kerala", 68: "Kerala", 69: "Kerala", **dict.fromkeys(range(70, 75), "West Bengal"), 75: "Odisha", 76: "Odisha", 77: "Odisha", 78: "Assam"}
+
+
 def _norm(s: str) -> str:
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", " ", s).strip()
@@ -80,6 +88,8 @@ def locate(address: str, country_hint: str | None = None) -> Place | None:
         cc = max(named)[2]
     if _PIN.search(address) and (cc is None or cc == "IN"):
         cc = "IN"
+    pins = _PIN.findall(address) if cc == "IN" else []
+    pin_state = _PIN_STATES.get(int(pins[-1][0][:2])) if pins else None
     candidates: list[tuple[tuple, City, str]] = []
     for i in range(len(words)):
         for n in range(min(longest, len(words) - i), 0, -1):
@@ -95,7 +105,7 @@ def locate(address: str, country_hint: str | None = None) -> Place | None:
                 if not cc and c.population < 1_000_000:
                     continue  # no country known: only a city too large to be mistaken
                 state_named = bool(c.state) and f" {_norm(c.state)} " in f" {text} "
-                candidates.append(((state_named, i, c.population), c, phrase))
+                candidates.append(((state_named, pin_state is not None and c.state == pin_state, i, c.population), c, phrase))
             break
     if not candidates:
         return None

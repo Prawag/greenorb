@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
-import { readUrl } from '../api.js';
+import { download } from '../api.js';
+import { companiesCsv, saveFile } from '../csv.js';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import { Assurance, Empty, ErrorNotice, PageHead, Pager, Panel, SkelRows } from '../components/ui.jsx';
 import { Sparkline, Delta } from '../components/Statement.jsx';
 import CompareAsk from '../components/CompareAsk.jsx';
+import { useReviewer } from '../components/Reviewer.jsx';
 import { fmtCompact } from '../format.js';
 
 // Every column the directory can show. `sort` is the API sort key; `fixed` columns cannot be hidden;
@@ -20,7 +22,7 @@ export const COLS = [
   { key: 'intensity', label: 'Intensity', sort: 'intensity', num: true, title: 'Scope 1 + 2 per ₹ crore of revenue, as the report prints it' },
   { key: 'peers', label: 'Among peers', title: 'Where Scope 1 sits among companies of the same sector with a figure (five or more)' },
   { key: 'trend', label: 'Scope 1 trend', title: 'Scope 1 over the last six fiscal years, and the change on the previous year' },
-  { key: 'disclosure', label: 'Disclosure', sort: 'disclosure', num: true },
+  { key: 'disclosure', label: 'Coverage', sort: 'disclosure', num: true },
   { key: 'flags', label: 'Open flags', sort: 'flags', num: true },
   { key: 'assurance', label: 'Assurance' },
   { key: 'place', label: 'Based in', off: true },
@@ -107,7 +109,7 @@ export default function Directory() {
     setHidden([...off]);
     saveHidden([...off]);
   };
-  useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, disclosure scores and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
+  useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, data coverage and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const q = params.get('q') || '';
@@ -143,6 +145,24 @@ export default function Directory() {
   const { data, error, loading, reload } = useApi(`/companies?${qs}`);
   const exportQs = new URLSearchParams([...qs].filter(([k]) => !['page', 'limit'].includes(k)));
   const facets = useApi('/companies/facets').data;
+  const reviewer = useReviewer();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  // A visitor saves the rows they are looking at. The whole directory in one file is for reviewers.
+  const save = async () => {
+    const name = `greenorb-companies-${new Date().toISOString().slice(0, 10)}.csv`;
+    setSaveError(null);
+    if (!reviewer.isReviewer) return saveFile(name, new Blob([companiesCsv(data.data, window.location.origin)], { type: 'text/csv;charset=utf-8' }));
+    setSaving(true);
+    try {
+      saveFile(name, await download(`/companies/export.csv?${exportQs}`));
+    } catch (err) {
+      setSaveError(err);
+    } finally {
+      setSaving(false);
+    }
+    return undefined;
+  };
 
   const dir = (key) => order || (key === 'name' ? 'asc' : 'desc');
   const clickSort = (key) => (sort === key ? update({ order: dir(key) === 'asc' ? 'desc' : 'asc' }) : update({ sort: key, order: '' }));
@@ -152,11 +172,15 @@ export default function Directory() {
     <div className="content">
       <PageHead
         title="Companies"
-        actions={<a className="btn" href={readUrl(`/companies/export.csv?${exportQs}`)} download><Download aria-hidden /> Download CSV</a>}
+        actions={
+          <button className="btn" onClick={save} disabled={saving || !data?.data?.length} title={reviewer.isReviewer ? 'Every matching company, with all its columns' : 'The companies on this page'}>
+            <Download aria-hidden /> {saving ? 'Preparing…' : reviewer.isReviewer ? 'Download all (CSV)' : 'Save this page (CSV)'}
+          </button>
+        }
       >
-        Latest reported figures per company. Emissions are in tonnes of CO₂-equivalent; open a company to see the source page for each figure.
+        Latest reported figures per company, in tonnes of CO₂-equivalent. This list shows them rounded; open a company for the exact figure and the page it was printed on.
       </PageHead>
-      <ErrorNotice error={error} onRetry={reload} />
+      <ErrorNotice error={error || saveError} onRetry={error ? reload : undefined} />
 
       <Panel flush>
         <div className="toolbar">

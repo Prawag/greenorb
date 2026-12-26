@@ -35,7 +35,6 @@ export default function Ingest() {
   const navigate = useNavigate();
   const reviewer = useReviewer();
   const health = useApi('/health').data;
-  const recent = useApi('/jobs?limit=8', { poll: 5000 });
   const [mode, setMode] = useState('upload');
   const [file, setFile] = useState(null);
   const [url, setUrl] = useState('');
@@ -56,6 +55,7 @@ export default function Ingest() {
 
   const maxMb = health?.features?.max_upload_mb || 40;
   const canSubmit = reviewer.isReviewer || health?.features?.public_ingest;
+  const recent = useApi(canSubmit ? '/jobs?limit=8' : null, { poll: 5000 });
   const pickFile = (f) => {
     setError(null);
     if (!f) return;
@@ -164,12 +164,12 @@ export default function Ingest() {
           <Panel title="What happens next">
             <ol className="steps">
               <li><div><b>Read.</b> Pages are rebuilt into rows and columns so each number stays with its year heading.</div></li>
-              <li><div><b>Extract.</b> Scope 1, 2 and 3, energy, water and waste are read from the tables.{health?.features?.llm?.length ? ' An AI model reads the key pages too.' : ''}</div></li>
+              <li><div><b>Extract.</b> Scope 1, 2 and 3, energy, water and waste are read from the tables.{health?.features?.ai_answers ? ' An AI model reads the key pages too.' : ''}</div></li>
               <li><div><b>Check.</b> Every AI reading must appear word-for-word on its page, or it’s rejected. Units are converted by fixed rules.</div></li>
-              <li><div><b>Flag.</b> A jump over the last year, a total that does not add up, a restated figure or a climate claim that rests on offsets is raised with its page. Figures we could not read are notes for reviewers, not flags.</div></li>
+              <li><div><b>Flag.</b> A jump over the last year, a restated figure or a climate claim that rests on offsets is raised with its page. Figures we could not read are notes for reviewers, not flags.</div></li>
             </ol>
           </Panel>
-          <Panel title="Recent activity" flush>
+          {canSubmit && <Panel title="Recent activity" flush>
             {recent.data?.data?.length ? (
               <table className="table">
                 <tbody>
@@ -185,7 +185,7 @@ export default function Ingest() {
                 </tbody>
               </table>
             ) : <Empty>No reports added yet.</Empty>}
-          </Panel>
+          </Panel>}
         </div>
       </div>
     </div>

@@ -55,7 +55,7 @@ export async function retrieve(db, { companyId, reportId = null, question, embed
          SELECT c.id, c.report_id, c.page, c.content, r.fiscal_year, ts_rank_cd(c.tsv, q, 32) AS rank,
                 row_number() OVER (PARTITION BY c.report_id ORDER BY ts_rank_cd(c.tsv, q, 32) DESC, c.id) AS rn
            FROM esg.chunks c JOIN esg.reports r ON r.id = c.report_id, to_tsquery('english', $1) q
-          WHERE c.company_id = $2 AND ($3::bigint IS NULL OR c.report_id = $3) AND c.tsv @@ q
+          WHERE c.company_id = $2 AND ($3::bigint IS NULL OR c.report_id = $3) AND r.status <> 'misfiled' AND c.tsv @@ q
        ) x WHERE rn <= 6 ORDER BY rank DESC LIMIT 40`,
       [tsq, companyId, reportId],
     );
@@ -65,7 +65,7 @@ export async function retrieve(db, { companyId, reportId = null, question, embed
     const rows = await db.query(
       `SELECT c.id, c.report_id, c.page, c.content, r.fiscal_year
          FROM esg.chunks c JOIN esg.reports r ON r.id = c.report_id
-        WHERE c.company_id = $1 AND ($2::bigint IS NULL OR c.report_id = $2) AND c.embedding IS NOT NULL
+        WHERE c.company_id = $1 AND ($2::bigint IS NULL OR c.report_id = $2) AND r.status <> 'misfiled' AND c.embedding IS NOT NULL
         ORDER BY c.embedding <=> $3::vector
         LIMIT 20`,
       [companyId, reportId, `[${embedding.join(',')}]`],

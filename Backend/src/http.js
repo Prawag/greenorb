@@ -1,5 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { safeEqual, sessionValid } from './security.js';
 
 export class HttpError extends Error {
   constructor(status, message, details) {
@@ -11,8 +11,12 @@ export class HttpError extends Error {
 
 export const notFound = (what = 'Resource') => new HttpError(404, `${what} not found`);
 
+/** Postgres text cannot hold a NUL character: a request with one is refused here, not by a failed query. */
+const hasNul = (v) => (typeof v === 'string' ? v.includes('\u0000') : v && typeof v === 'object' ? Object.values(v).some(hasNul) : false);
+
 /** Parse req.query / req.body / req.params with a zod schema or throw a 400. */
 export function parse(schema, data) {
+  if (hasNul(data)) throw new HttpError(400, 'Invalid request');
   const r = schema.safeParse(data ?? {});
   if (!r.success) {
     throw new HttpError(
@@ -31,23 +35,18 @@ export const pageQuery = z.object({
 
 export const idParam = z.object({ id: z.coerce.number().int().positive() });
 
-function safeEqual(a, b) {
-  const ab = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  return ab.length === bb.length && timingSafeEqual(ab, bb);
-}
-
 export function tokenFrom(req) {
   const h = req.get('authorization') || '';
   return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
 }
 
+/** A reviewer: the token itself (scripts) or a session it was exchanged for (browsers). */
 export function isAdmin(req, config) {
   const token = tokenFrom(req);
-  return Boolean(config.ADMIN_TOKEN) && Boolean(token) && safeEqual(token, config.ADMIN_TOKEN);
+  return Boolean(config.ADMIN_TOKEN) && Boolean(token) && (safeEqual(token, config.ADMIN_TOKEN) || sessionValid(token, config));
 }
 
-/** Middleware: require the reviewer/admin bearer token. */
+/** Middleware: require the reviewer/admin bearer token or a session. */
 export function requireAdmin(config) {
   return (req, _res, next) => {
     if (!config.ADMIN_TOKEN) {
@@ -94,4 +93,17 @@ export function nameKey(name) {
   return slugify(name)
     .replace(/-(ltd|limited|inc|incorporated|corp|corporation|plc|llc|ag|sa|nv|co|company|group|holdings?)$/g, '')
     .replace(/-(ltd|limited|inc|corp|plc)$/g, '');
+}
+
+/**
+ * A figure to three significant digits. Lists and the map carry hundreds of companies in one answer; what they need is
+ * the size of a figure. The exact number is on the company's page, beside the page of the report it was read from.
+ */
+export const rough = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? v : Number(Number(v).toPrecision(3)));
+const ROUGH = ['scope1', 'scope2', 'scope3', 'intensity_ghg'];
+export function roughRow(row) {
+  const out = { ...row };
+  for (const k of ROUGH) if (k in out) out[k] = rough(out[k]);
+  if (Array.isArray(out.scope1_trend)) out.scope1_trend = out.scope1_trend.map(([year, v]) => [year, rough(v)]);
+  return out;
 }
