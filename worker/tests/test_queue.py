@@ -388,7 +388,7 @@ def _held(conn, *ids):
 def test_only_checked_signals_about_the_company_are_public(conn):
     from greenorb_worker.flags import RULES_VERSION, Flag
     c, r = _report(conn, "Public Flags Co", status="processed", fiscal_year=2025)
-    old_signal = _flag(conn, c, r, "YOY_SWING")                        # raised under the old rules: hidden until re-checked
+    old_signal = _flag(conn, c, r, "NET_ZERO_NO_INTERIM")              # raised under the old rules: hidden until re-checked
     _flag(conn, c, r, "NO_GHG_DATA", severity="medium")                # a note on our reading: never public
     _flag(conn, c, r, "SCOPE3_NOT_REPORTED")                           # a disclosure fact: never counted as a flag
     reviewed = _flag(conn, c, r, "RESTATEMENT", status="confirmed")    # a reviewer decided: stays
@@ -401,27 +401,68 @@ def test_only_checked_signals_about_the_company_are_public(conn):
     assert reviewed
 
 
-def test_reflag_keeps_real_signals_and_files_the_rest_as_reader_notes(conn):
+def test_reflag_files_a_claim_that_is_not_the_companys(conn):
     from greenorb_worker.__main__ import cmd_reflag
     from greenorb_worker.config import Settings
     from greenorb_worker.flags import RULES_VERSION
     c, r = _report(conn, "Reflag Co", status="processed", fiscal_year=2025)
-    _metric(conn, c, r, "ghg_scope1", 2024, 45_606)
-    spike = _flag(conn, c, r, "YOY_SWING", metric_id=_metric(conn, c, r, "ghg_scope1", 2025, 92_466), evidence={"from": 45_606, "to": 92_466})
-    _metric(conn, c, r, "ghg_scope2", 2025, 209_007)
-    misread = _flag(conn, c, r, "SCOPE_SUM_MISMATCH", severity="medium", metric_id=_metric(conn, c, r, "ghg_scope12_total", 2025, 2.0))
     europe = _flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence={"page": 7, "quote": "Europe sets the goal of becoming the first carbon-neutral continent by 2050"})
-    _passed(conn, c)
+    own = _flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence={"page": 8, "quote": "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis."})
     settings = Settings(database_url=URL, worker_id="t")
-    assert cmd_reflag(settings, None, apply=False) == 0
-    assert conn.execute("SELECT count(*) AS n FROM esg.public_flags WHERE company_id = %s", (c,)).fetchone()["n"] == 0      # a dry run
-    assert cmd_reflag(settings, None, apply=True) == 0
-    got = {x["id"]: (x["code"], x["severity"], x["rules_version"]) for x in conn.execute("SELECT * FROM esg.flags WHERE company_id = %s", (c,)).fetchall()}
-    assert got[spike] == ("YOY_SWING", "medium", RULES_VERSION)
-    assert got[misread] == ("READING_CHECK", "info", RULES_VERSION)
-    assert got[europe] == ("CLAIM_UNCONFIRMED", "info", RULES_VERSION)
-    assert [x["code"] for x in conn.execute("SELECT code FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == ["YOY_SWING"]
+    public = lambda: [x["id"] for x in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()]  # noqa: E731
+    assert cmd_reflag(settings, None, apply=False) == 0 and public() == []                    # a dry run
+    assert cmd_reflag(settings, None, apply=True) == 0 and public() == [own]
+    got = conn.execute("SELECT code, severity, rules_version FROM esg.flags WHERE id = %s", (europe,)).fetchone()
+    assert (got["code"], got["severity"], got["rules_version"]) == ("CLAIM_UNCONFIRMED", "info", RULES_VERSION)
     assert [f for f in db.stored_signals(conn, RULES_VERSION) if f["company_id"] == c] == []          # nothing left to check
+
+
+def test_a_claim_printed_every_year_is_one_signal(conn):
+    from greenorb_worker.__main__ import cmd_reflag
+    from greenorb_worker.config import Settings
+    c, r1 = _report(conn, "Every Year Co", status="processed", fiscal_year=2023)
+    r2 = conn.execute("INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES (%s, 'url', 'processed', 2024) RETURNING id", (c,)).fetchone()["id"]
+    said = {"page": 8, "quote": "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis."}
+    first, second = (_flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence=said) for r in (r1, r2))
+    assert cmd_reflag(Settings(database_url=URL, worker_id="t"), None, apply=True) == 0
+    assert [x["id"] for x in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == [second]
+    assert conn.execute("SELECT code FROM esg.flags WHERE id = %s", (first,)).fetchone()["code"] == "CLAIM_REPEATED"
+
+
+def test_a_nil_scope_1_stays_public_under_newer_rules_only_when_the_row_prints_it(conn):
+    from greenorb_worker.flags import RULES_VERSION
+    c, r = _report(conn, "Nil Co", status="processed", fiscal_year=2025)
+    _page(conn, c, r, 10, "GHG emissions (tonnes CO2e) 2024 2025\nScope 2 emissions 45,606 45,466")
+    _from_table(conn, c, r, "ghg_scope2", "Scope 2 emissions", (2024, 2025), (45_606, 45_466))
+    s1 = conn.execute("INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, unit, method, page) VALUES (%s, %s, 'ghg_scope1', 2025, 'tCO2e', 'table', 10) RETURNING id", (c, r)).fetchone()["id"]
+    nil = _flag(conn, c, r, "SCOPE1_NIL", metric_id=s1, evidence={"page": 10, "quote": "Scope 1 emissions | tCO2e | - -"}, version=RULES_VERSION - 1)
+    db.audit_company(conn, c)
+    assert [(x["id"], x["rules_version"]) for x in conn.execute("SELECT id, rules_version FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == [(nil, RULES_VERSION)]
+    conn.execute("UPDATE esg.flags SET evidence = %s WHERE id = %s", (db.Jsonb({"page": 10, "quote": "Scope 1 emissions | 274 4 272 4 -1%"}), nil))
+    db.audit_company(conn, c)
+    assert conn.execute("SELECT code FROM esg.flags WHERE id = %s", (nil,)).fetchone()["code"] == "READING_CHECK"
+
+
+def test_stored_signals_follow_the_figures(conn):
+    """BHP: "Location-based Scope 2 is 5.00 tCO2e" stood beside a figure that had been corrected to five million."""
+    from greenorb_worker.flags import RULES_VERSION
+    c, r = _report(conn, "Follow Co", status="processed", fiscal_year=2025)
+    _page(conn, c, r, 10, "GHG emissions (tonnes CO2e) 2024 2025\nScope 1 emissions 45,606 92,466")
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1 emissions", (2024, 2025), (45_606, 92_466))
+    stale = _flag(conn, c, r, "YOY_SWING", metric_id=ids[2025], version=1)
+    gone = _flag(conn, c, r, "RESTATEMENT", metric_id=ids[2024], version=RULES_VERSION)
+    dry = db.audit_company(conn, c, apply=False)
+    assert dry["signals"] == 0
+    assert db.audit_company(conn, c)["signals"] == 2
+    rows = {f["id"]: f for f in conn.execute("SELECT * FROM esg.flags WHERE company_id = %s", (c,)).fetchall()}
+    assert rows[stale]["title"].startswith("Scope 1 rose by 103%") and rows[stale]["rules_version"] == RULES_VERSION and rows[stale]["severity"] == "medium"
+    assert (rows[gone]["code"], rows[gone]["severity"]) == ("READING_CHECK", "info")
+    assert [f["id"] for f in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == [stale]
+    assert db.audit_company(conn, c)["signals"] == 0                                                        # stable
+    conn.execute("UPDATE esg.flags SET status = 'dismissed' WHERE id = %s", (stale,))
+    assert db.audit_company(conn, c)["signals"] == 0                                                        # a reviewer's word is not raised again
+    conn.execute("DELETE FROM esg.flags WHERE company_id = %s", (c,))
+    assert db.audit_company(conn, c)["signals"] == 1 and conn.execute("SELECT count(*) AS n FROM esg.public_flags WHERE company_id = %s", (c,)).fetchone()["n"] == 1
 
 
 def test_claim_flags_are_replaced_from_the_full_document_but_reviewed_ones_stay(conn):
@@ -482,9 +523,7 @@ def test_stored_figures_are_corrected_held_by_their_label_and_take_their_signals
     assert "delivered" in _held(conn, delivered)[0] and signal not in public_flags()    # the signal leaves with its figure
     again = db.audit_company(conn, c)
     assert again["fixes"] == [] and again["changes"] == []                              # corrected once, then stable
-    conn.execute("UPDATE esg.metrics SET status = 'verified' WHERE id = %s", (delivered,))
-    conn.execute("UPDATE esg.flags SET rules_version = %s WHERE id = %s", (RULES_VERSION, signal))
-    assert signal in public_flags()                                                     # a reviewer's figure carries its signal
+    assert _row(conn, "flags", signal)["code"] == "READING_CHECK"                       # kept for reviewers
 
 
 def test_an_older_worker_cannot_publish_what_the_checks_hold(conn):
@@ -619,6 +658,54 @@ def test_a_report_is_not_moved_to_a_company_that_has_it(conn):
     conn.execute("UPDATE esg.reports SET file_sha256 = 'same' WHERE id = ANY(%s)", ([r, x],))
     assert conn.execute("SELECT esg.move_report(%s, %s) AS moved", (r, b)).fetchone()["moved"] is False
     assert _row(conn, "reports", r)["company_id"] == a
+
+
+def test_which_pages_a_second_reader_is_shown(conn):
+    from greenorb_worker import second
+    before = {(p["report_id"], p["page"]) for p in db.pages_to_read_again(conn, 1000)}
+    c, r = _report(conn, "Second Look Co", status="processed", fiscal_year=2024)
+    shown = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2023, 2024), (1_100, 1_200), page=11)
+    waits = _from_table(conn, c, r, "ghg_scope3", "Scope 3", (2024,), (9_000,), page=12)
+    other = _from_table(conn, c, r, "energy_total", "Total energy", (2024,), (5_000,), page=13)
+    with conn.transaction():
+        conn.execute("SELECT set_config('esg.checks', 'test', true)")
+        conn.execute("UPDATE esg.metrics SET held_reason = NULL WHERE id = ANY(%s)", (list(shown.values()),))
+        conn.execute("UPDATE esg.metrics SET held_reason = 'Not shown until it is confirmed: the year is not printed over it.' WHERE id = ANY(%s)", (list(waits.values()),))
+        conn.execute("UPDATE esg.metrics SET held_reason = 'Not shown until it is confirmed: 4 rows of the page carry this label, and nothing says this one is the whole company''s.' WHERE id = ANY(%s)", (list(other.values()),))
+    asked = lambda: {p["page"] for p in db.pages_to_read_again(conn, 1000) if p["report_id"] == r}  # noqa: E731
+    assert asked() == {11, 12} and (r, 11) not in before
+    db.save_second(conn, {i: {"v": second.VERSION, "by": "t", "figures": []} for i in shown.values()})
+    assert asked() == {12}                                                              # read once, not asked again
+
+
+def test_what_waits_is_read_before_what_is_shown(conn):
+    c, r = _report(conn, "Two To One Co", status="processed", fiscal_year=2090)
+    ids = {page: _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2090,), (1_000 + page,), page=page)[2090] for page in range(1, 7)}
+    with conn.transaction():
+        conn.execute("SELECT set_config('esg.checks', 'test', true)")
+        conn.execute("UPDATE esg.metrics SET held_reason = NULL WHERE id = ANY(%s)", ([ids[1], ids[2]],))
+        conn.execute("UPDATE esg.metrics SET held_reason = 'Not shown until it is confirmed: the year is not printed over it.' WHERE id = ANY(%s)", ([ids[p] for p in (3, 4, 5, 6)],))
+    assert [p["page"] for p in db.pages_to_read_again(conn, 1000) if p["report_id"] == r] == [3, 4, 1, 5, 6, 2]
+    conn.execute("DELETE FROM esg.reports WHERE id = %s", (r,))
+
+
+def test_a_report_read_again_keeps_what_the_second_reader_said(conn):
+    from types import SimpleNamespace
+
+    from greenorb_worker.pipeline import READER_VERSION
+    from greenorb_worker.tables import Candidate
+    c, r = _report(conn, "Read Again Co", status="processed", fiscal_year=2024, file_sha256="a1" * 32)
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2023, 2024), (1_100, 1_200), page=11)
+    raws = {y: _row(conn, "metrics", i)["raw_value"] for y, i in ids.items()}
+    db.save_second(conn, {ids[2024]: {"v": 1, "by": "t", "figures": []}})
+    assert db.report_with_sha(conn, "a1" * 32)["reader"] == 1                            # read before readers were numbered
+    read = lambda y, raw: Candidate("ghg_scope1", y, float(raw.replace(",", "")), "tCO2e", raw, "tonnes", 11, f"Scope 1 | {raw}")  # noqa: E731
+    result = {"candidates": [read(2024, raws[2024]), read(2023, "999")], "flags": [], "chunks": [], "assurance": SimpleNamespace(level="none", provider=None, page=None), "page_count": 20, "fiscal_year": 2024,
+              "period_label": "2024", "frameworks": [], "stats": {"reader": READER_VERSION, "llm_status": "used"}}
+    db.save_results(conn, report=db.load_report(conn, r), result=result)
+    now = {m["raw_value"]: m["second_read"] for m in conn.execute("SELECT raw_value, second_read FROM esg.metrics WHERE report_id = %s", (r,)).fetchall()}
+    assert now[raws[2024]] == {"v": 1, "by": "t", "figures": []} and now["999"] is None   # another number, another question
+    assert db.report_with_sha(conn, "a1" * 32)["reader"] == READER_VERSION
 
 
 def test_history_holds_only_earlier_reports(conn):

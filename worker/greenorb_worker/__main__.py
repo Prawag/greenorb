@@ -202,7 +202,8 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
         (kept if verdict == KEEP else filed)[f["code"]] += 1
         if apply:
             db.settle_flag(conn, f["id"], RULES_VERSION, **change)
-    print(f"Stored signals checked against rules v{RULES_VERSION}: {len(rows)}")
+    repeated = db.repeated_claims(conn) if apply else 0
+    print(f"Stored signals checked against rules v{RULES_VERSION}: {len(rows)}" + (f"; {repeated} repeated in a later report" if repeated else ""))
     for code in sorted(set(kept) | set(filed)):
         print(f"  {code:24} still a signal: {kept[code]:>5}    filed as a reader note: {filed[code]:>5}")
     if folder:
@@ -236,6 +237,8 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
                     db.replace_claim_flags(conn, r, flags)
                 if seen % 100 == 0:
                     log.info("Claims: %d reports read in full, %d claim signals.", seen, found)
+        if apply:
+            db.repeated_claims(conn)
         print(f"Claims recomputed from the full text of {seen} report(s) in {folder}: {found} signal(s).")
     if not apply:
         print("\nNothing was changed. Add --apply to save these decisions.")

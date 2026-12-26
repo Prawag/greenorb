@@ -14,7 +14,6 @@ export function statsRouter({ db }) {
     const [totals, sectors, recentFlags, recentReports, flagCodes, coverage, movers] = await Promise.all([
       db.one(`SELECT
           (SELECT count(*) FROM esg.companies) AS companies,
-          (SELECT count(DISTINCT company_id) FROM esg.public_metrics) AS companies_with_data,
           (SELECT count(*) FROM esg.public_metrics) AS metrics_public,
           (SELECT count(*) FROM esg.reports WHERE status = 'processed') AS reports_processed,
           (SELECT count(*) FROM esg.reports WHERE status IN ('queued','processing')) AS reports_pending,
@@ -37,12 +36,12 @@ export function statsRouter({ db }) {
                  LIMIT 8`),
       db.query(`SELECT r.id, r.title, r.file_name, r.fiscal_year, r.status, r.processed_at, r.created_at, r.assurance_level,
                        c.slug AS company_slug, c.name AS company_name,
-                       (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count
+                       (SELECT count(*) FROM esg.public_metrics m WHERE m.report_id = r.id) AS metric_count
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.status NOT IN ('legacy', 'misfiled')
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
       db.query(`SELECT code, count(*)::int AS n FROM esg.public_flags WHERE status = 'open' GROUP BY code ORDER BY n DESC`),
-      // What the companies with figures disclose in their latest year.
+      // What GreenOrb can show of the companies with figures, for their latest year.
       db.one(`SELECT count(*)::int AS companies,
                      count(scope1)::int AS scope1, count(scope2)::int AS scope2, count(scope3)::int AS scope3,
                      count(energy_mwh)::int AS energy, count(water_m3)::int AS water, count(waste_t)::int AS waste,
@@ -71,6 +70,7 @@ export function statsRouter({ db }) {
                   FROM ranked r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.down <= 4 OR r.up <= 4 ORDER BY r.pct`),
     ]);
+    totals.companies_with_data = coverage.companies; // the companies the directory lists as having figures
     res.json({ totals, sectors, recent_flags: recentFlags, recent_reports: recentReports, open_flags_by_code: flagCodes, coverage, movers });
   });
   return r;

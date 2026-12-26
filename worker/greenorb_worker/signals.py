@@ -149,13 +149,49 @@ _NOT_OWN = re.compile(
 _COMMIT = re.compile(
     r"\b(?:commit\w*|pledg\w*|target\w*|aim\w*|aspir\w*|ambition\w*|goal\w*|plans?|planning|strive|striving|roadmap|intend\w*|"
     r"become|becoming|achieve|achieving|reach|reaching|attain|attaining)\b", re.I)
-# Neutrality the company says it has: reached, kept or certified, not aimed at.
-_CLAIMED = re.compile(
-    r"\b(?:(?:has|have)\s+(?:been|become|remained|achieved|attained|maintained)|is|are|was|were|became|remain(?:s|ed)?|"
-    r"achieved|attained|maintained|maintains|retained|reached|certified(?:\s+as)?)\s+"
-    r"(?:(?:fully|a|an|now|again|officially|certified|100\s?%|completely)\s+){0,2}(?:carbon|climate)[\s-]?neutral(?:ity)?\b|"
-    r"\b(?:carbon|climate)[\s-]?neutral(?:ity)?\s+(?:status|certification|since\s+(?:19|20)\d\d|for\s+the\s+\w+\s+(?:consecutive\s+)?year)", re.I)
-_MODAL_BEFORE = re.compile(r"\b(?:will|would|shall|could|may|might|to)\s+$", re.I)
+# Neutrality the company says it has: reached, kept or certified, not aimed at, and of the company as a whole. Read on 26 Dec,
+# half of the public ones were about a product (ARM & HAMMER Baking Soda), a building (PetroChina's head office), a plant, one
+# country, a subsidiary, a printed brochure, "40%" of the way, or a goal. So the sentence has to say who: "we", "the Group",
+# the company's name, or its operations.
+_WHOLE = r"(?:(?:own|global|entire|whole|overall|corporate|business|direct|internal|operational|worldwide)\s+){0,3}(?:operations?|emissions|organi[sz]ation|company|group|bank|business|footprint)"
+_FIRM = r"the\s+(?:company|group|bank|firm|organi[sz]ation|corporation|business)"
+_STATE = r"(?:carbon|climate)[\s-]?neutral(?:ity)?\b"
+_HAS = (r"(?:(?:have|has|had|['’]ve|also|now|again|already|successfully|been|proudly|officially|first)\s+){0,4}"
+        r"(?:been|become|became|remain(?:s|ed)?|stayed|achieved|attained|maintain(?:s|ed)|reached|retained|are|is|was|were|certified(?:\s+as)?)\s+")
+_FILL = r"(?:(?:a|an|our|its|the|full|fully|net|now|again|officially|company[\s-]?wide|group[\s-]?wide|certified|100\s?%|completely)\s+){0,3}"
+_KEPT = re.compile(rf"\bmaintain(?:s|ed|ing)?\s+(?:(?:our|its|the)\s+)?{_STATE}\s+(?:status|certifi\w+)", re.I)
+_REACHED = re.compile(rf"\b(?:achieved|attained|reached|maintain(?:s|ed|ing)?)\s+{_FILL}{_STATE}(?:\s+status)?\s+(?:in|for|across|of)\s+"
+                      rf"(?:(?:our|its|{_FIRM}['’]s?)\s+{_WHOLE}|(?:our\s+)?scopes?\s*1)", re.I)
+_PART = re.compile(
+    r"\b(?:products?|brands?|labels?|buildings?|headquarters|head\s+office|plants?|factor(?:y|ies)|facilit(?:y|ies)|sites?|branch(?:es)?|"
+    r"data\s+cent(?:er|re)s?|warehouses?|hotels?|stores?|shops?|airports?|publications?|reports?|events?|conferences?|meetings?|flights?|cargo(?:es)?|"
+    r"shipments?|deliver(?:y|ies)|funds?|bonds?|cards?|subsidiar\w+|mill(?:s|ing)?|cloud|websites?|fleets?|vehicles?|packaging|travel|sales)\b", re.I)
+_A_PLACE = re.compile(r"\bin\s+(?:the\s+)?(?!Scopes?\b|FY|Q\d|[A-Z][a-z]+\s+(?:19|20)\d\d)[A-Z][A-Za-z]+")
+_CLAUSE_END = re.compile(r"\b(?:by|through|via|thanks|with|since|which|that|and|as|under|because|while|where|when|has|have|is|are)\b|[;:,()]|\.(?=\s+[A-Z][a-z]|\s*$)")      # not the point in "U.S. flour milling"
+_MODAL_BEFORE = re.compile(r"\b(?:will|would|shall|could|may|might|to|once|when|if)\s+(?:(?:we|also|then|be|have)\s+)*$", re.I)
+
+
+def _whole_company(text: str, a: int, b: int, name_re: re.Pattern | None) -> bool:
+    """The sentence text[a:b] says that the company as a whole is carbon or climate neutral."""
+    who = "|".join([r"we", _FIRM, rf"our\s+{_WHOLE}", rf"{_FIRM}['’]s?\s+{_WHOLE}", *([name_re.pattern + rf"(?:\s+(?:group|bank|holdings?|inc|ltd|limited|plc|corp(?:oration)?|company|financial|management|mellon)\.?)*(?:['’]s?(?:\s+{_WHOLE})?|\s+operations)?"] if name_re else [])])
+    says = re.compile(rf"(?<![\w’'-])(?:{who})\s*{_HAS}{_FILL}{_STATE}", re.I)
+    sentence = text[a:b]
+    for how in (says, _REACHED, _KEPT):
+        for m in how.finditer(sentence):
+            if how is not _KEPT and _MODAL_BEFORE.search(sentence[max(0, m.start() - 24):m.start()]):
+                continue                                        # "will be carbon neutral", "once we have achieved"
+            rest = text[a + m.end():a + m.end() + 110]
+            if re.search(r"\bby\s+(?:FY\s?|the\s+end\s+of\s+)?20(?:2[7-9]|[3-9]\d)\b", rest[:60], re.I) or re.match(r"\W*(?:(?:of|at|to|status)\s+)?\d{1,3}\s?%", rest):
+                continue                                        # "is carbon neutral by 2040" is a target, "carbon neutrality of 40%" a part of the way
+            end = _CLAUSE_END.search(rest)
+            what = rest[: end.start() if end else 90]
+            whole = how is _REACHED or re.search(rf"\b(?:our|its)\s+{_WHOLE}|\bscopes?\s*1\b|\bacross\s+(?:all\s+(?:of\s+)?)?(?:our|its)\b", what, re.I)
+            if not whole and (_PART.search(what) or _A_PLACE.search(what)):
+                continue                                        # "at the Amadeus Data Center", "for our U.S. flour milling operations", "a carbon neutral facility"
+            return True
+    return False
+
+
 _INTERIM = re.compile(
     r"(?:reduc\w*|cut|lower\w*|decreas\w*|halv\w*)\s[^.]{0,100}?\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-3]\d)\b|"
     r"\b(?:by|until|till|before)\s+(?:FY\s?)?(20[2-3]\d)\b[^.]{0,100}?(?:reduc\w*|cut|lower\w*|decreas\w*|halv\w*)|"
@@ -199,7 +235,8 @@ def _name_pattern(company_name: str | None) -> re.Pattern | None:
     generic = {"the", "bank", "group", "india", "indian", "china", "limited", "ltd", "corporation", "company", "international", "national", "global", "first", "new", "united"}
     for word in re.findall(r"[A-Za-z][A-Za-z&]{3,}", company_name or ""):
         if word.lower() not in generic:
-            return re.compile(r"\b" + re.escape(word) + r"\b", re.I)
+            others = "|".join(re.escape(w) for w in re.findall(r"[A-Za-z&]{2,}", company_name) if w != word)
+            return re.compile(r"\b" + re.escape(word) + r"\b" + (rf"(?:\s+(?:{others})\b)*" if others else ""), re.I)
     return None
 
 
@@ -235,15 +272,10 @@ def detect_claims(doc: Document, company_name: str | None = None) -> Claims:
             if _is_own(sentence, name_re) and _COMMIT.search(sentence):
                 own_years += [(y, p.number, _snippet(t, a, b, 0)) for y in _net_zero_years(sentence)]
         if not c.carbon_neutral_claim:
-            for m in _CLAIMED.finditer(t):
-                if _MODAL_BEFORE.search(t[max(0, m.start() - 12):m.start()]):
-                    continue                                    # "will be carbon neutral", "to remain carbon neutral"
+            for m in _NEUTRAL.finditer(t):
                 a, b = _sentence(t, m.start(), m.end())
-                sentence = t[a:b]
-                if not _is_own(sentence, name_re):
+                if not _is_own(t[a:b], name_re) or not _whole_company(t, a, b, name_re):
                     continue
-                if re.search(r"\bby\s+(?:FY\s?|the\s+end\s+of\s+)?20(?:2[7-9]|[3-9]\d)\b", t[m.end():m.end() + 60], re.I):
-                    continue                                    # "is carbon neutral by 2040" is a target
                 pa, _ = _sentence(t, max(0, a - 2), max(0, a - 1)) if a > 2 else (a, a)
                 _, nb = _sentence(t, min(len(t), b + 1), min(len(t), b + 2)) if b + 2 < len(t) else (b, b)
                 off = _OFFSETS.search(t, pa, nb)               # the sentence itself, the one before or the one after

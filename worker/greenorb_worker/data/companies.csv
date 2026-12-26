@@ -1,7 +1,7 @@
 # Facts about companies in the directory that no report states outright.
 # name: how the company writes itself, where the entry has a file name or is all in small letters.
 # country: where the company is based, for entries that had none or a wrong one (applied over what is stored).
-# sector: only for entries that had none; one of the names esg.sector_name gives (migration 022).
+# sector: for entries that had none or a wrong one (the old import called everything "Technology"); one of the names esg.sector_name gives (migration 022).
 # city: where the company is run from, for entries whose city was read wrongly.
 # also_known_as: short, former and local names it prints in its own reports; used to recognise its reports and by search.
 # same_as: this entry is the same organisation as another one; its reports and figures are moved there.
@@ -12,7 +12,7 @@ company,name,country,city,sector,also_known_as,same_as
 360 ONE PRIME LIMITED,,,,Financial services,,
 3I Group,,United Kingdom,,Financial services,,
 3i Infrastructure,,United Kingdom,,,,
-3M Company,,United States,,,,
+3M Company,,United States,,Capital goods,,
 3M Science,,,,,,3M Company
 77 Bank Group,,Japan,,Banks,,
 a2a,,,,,,A2A S.p.A.
@@ -149,7 +149,7 @@ Apollo Global Management,,United States,,Financial services,,
 Apple,,United States,,Technology hardware and semiconductors,,
 Applied Materials,,United States,,Technology hardware and semiconductors,,
 Aptiv,,Ireland,,Automobiles and components,,
-Aramco,,Saudi Arabia,,,,
+Aramco,,,,,,Saudi Arabian Oil Company (Saudi Aramco)
 Archer Daniels Midland,,,,,ADM,
 Ares Management,,United States,,,,
 Arista Networks,,,,Technology hardware and semiconductors,,
@@ -176,7 +176,7 @@ Bank of New York Mellon,,,,,BNY; BNY Mellon,
 Bank of Nova Scotia,,,,,Scotiabank,
 BASF SE,,,,,,BASF
 Bausch Health Companies,,,,,Bausch Health,
-Bayer,,Germany,,,,
+Bayer,,Germany,,Healthcare and pharmaceuticals,,
 BBVA-Banco Bilbao Vizcaya,,,,,BBVA,
 BDO Unibank,,,,,BDO,
 Becton Dickinson,,,,Healthcare and pharmaceuticals,BD,
@@ -226,6 +226,7 @@ Chow Tai Fook Jewellery,,,,,Chow Tai Fook,
 Ciena,,United States,,,,
 Cincinnati Financial,,United States,,,,
 Cintas,,United States,,Business services,,
+Cisco Systems,,,,Technology hardware and semiconductors,,
 Citigroup,,,,,Citi,
 CME Group,,United States,,,,
 CNH Industrial,,,,,CNH,
@@ -302,7 +303,7 @@ Expand Energy,,United States,,,,
 Expedia Group,,United States,,Travel and leisure,,
 Expeditors International,,,,Transport and logistics,,
 Extra Space Storage,,United States,,,,
-Exxaro,,South Africa,,,,
+Exxaro,,South Africa,,"Metals, mining and materials",,
 FactSet,,,,Financial services,,
 Fair Isaac,,United States,,,,
 Fairfax Financial,,,,,FFHC,
@@ -460,7 +461,7 @@ Nestle S.A.,,,,,,Nestlé
 NextEra Energy,,United States,,,,
 Nike,,United States,,,,
 NiSource,,United States,,,,
-Norsk Hydro,,Norway,,,,
+Norsk Hydro,,Norway,,"Metals, mining and materials",,
 Northern Trust,,United States,,,,
 NortonLifeLock,,,,,,Gen Digital
 Norwegian Cruise Line,,United States,,,,
@@ -475,9 +476,11 @@ Omnicom,,United States,,,,
 P&G,,,,,,Procter & Gamble
 Paramount Skydance,,United States,,,,
 Paychex,,United States,,,,
+Petroleum Development Corporation of Nigeria,,Nigeria,,Oil and gas,,
 Pfizer India,,,,,,Pfizer Ltd.
 Philip Morris International,,United States,,,,
 Phillips 66,,United States,,,,
+Power Grid,,,,,,Power Grid Corporation of India Ltd.
 Power Grid of India,,,,,,Power Grid Corporation of India Ltd.
 PPG,,,,,,PPG Industries
 PPG Industries,,United States,,,,
@@ -493,20 +496,22 @@ Raytheon Technologies,,,,,,RTX Corporation
 Realty Income,,United States,,,,
 Regency Centers,,United States,,,,
 Republic Services,,United States,,,,
-Rio Tinto,,United Kingdom,,,,
+Rio Tinto,,United Kingdom,,"Metals, mining and materials",,
 Rockwell Automation,,United States,,,,
 Roper Technologies,,United States,,,,
 Royal Ahold Delhaize N.V.,,,,,Ahold Delhaize,
 Royal Dutch Shell,,,,,,Shell
 S&P Global,,United States,,,,
+SAIL,,,,,,Steel Authority of India Ltd.
 Sandisk,,United States,,,,
 Santander US,,,,,,"Santander Holdings USA, Inc."
 SAP SE,,,,,,SAP
+Saudi Arabian Oil Company (Saudi Aramco),Saudi Aramco,Saudi Arabia,,,Aramco; Saudi Arabian Oil Company,
 SBA Communications,,United States,,,,
 Schlumberger,,United States,,,,
 Sempra,,United States,,,,
 Sherwin-Williams,,United States,,,,
-Siemens,,Germany,,,,
+Siemens,,Germany,,Capital goods,,
 sify technologies,Sify Technologies,,,,,
 Simon Property Group,,United States,,,,
 Skyworks Solutions,,United States,,,,

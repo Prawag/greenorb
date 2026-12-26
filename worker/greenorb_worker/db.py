@@ -809,7 +809,7 @@ def settle_flag(conn: psycopg.Connection, flag_id: int, version: int, *, code: s
 
 def replace_claim_flags(conn: psycopg.Connection, report: dict, flags: list) -> int:
     """Replace a report's open claim flags with the ones the full document supports. Reviewed flags are kept."""
-    codes = ["NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS", "CLAIM_UNCONFIRMED"]
+    codes = ["NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS", "CLAIM_UNCONFIRMED", "CLAIM_REPEATED"]
     with conn.transaction():
         reviewed = {r["code"] for r in conn.execute(
             "SELECT code FROM esg.flags WHERE report_id = %s AND status <> 'open' AND code = ANY(%s)", (report["id"], codes)).fetchall()}
@@ -1077,7 +1077,7 @@ def _renew_signals(conn: psycopg.Connection, ids: list[int], settled: dict[int, 
     if not has_column(conn, "flags", "rules_version"):
         return 0
     stored: dict[int, list[dict]] = {}
-    for f in conn.execute("""SELECT f.id, f.company_id, f.code, f.status, f.severity, f.title, f.detail, f.metric_id, f.report_id, f.rules_version, m.metric, m.fiscal_year
+    for f in conn.execute("""SELECT f.id, f.company_id, f.code, f.status, f.severity, f.title, f.detail, f.metric_id, f.report_id, f.rules_version, f.evidence, m.metric, m.fiscal_year
                                FROM esg.flags f LEFT JOIN esg.metrics m ON m.id = f.metric_id
                               WHERE f.company_id = ANY(%s) AND f.code = ANY(%s) ORDER BY f.id""", (ids, list(CODES))).fetchall():
         stored.setdefault(f["company_id"], []).append(f)
@@ -1104,11 +1104,29 @@ def _renew_signals(conn: psycopg.Connection, ids: list[int], settled: dict[int, 
                 conn.execute("""UPDATE esg.flags SET severity = %s, title = %s, detail = %s, evidence = %s, metric_id = %s, report_id = %s, rules_version = %s WHERE id = %s""",
                              (s.severity, s.title, s.detail, Jsonb(s.evidence), s.metric_id, s.report_id, RULES_VERSION, f["id"]))
                 changed += 1
-        gone = [f["id"] for fs in have.values() for f in fs if f["status"] == "open" and f["id"] not in kept and not (f["code"] == "SCOPE1_NIL" and still_nil(f, rows, holds))]
+        nil = [f for fs in have.values() for f in fs if f["status"] == "open" and f["code"] == "SCOPE1_NIL" and still_nil(f, rows, holds)]
+        kept.update(f["id"] for f in nil)
+        if old := [f["id"] for f in nil if f["rules_version"] < RULES_VERSION]:
+            conn.execute("UPDATE esg.flags SET rules_version = %s WHERE id = ANY(%s)", (RULES_VERSION, old))
+            changed += len(old)
+        gone = [f["id"] for fs in have.values() for f in fs if f["status"] == "open" and f["id"] not in kept]
         if gone:
             conn.execute("UPDATE esg.flags SET code = 'READING_CHECK', severity = 'info', rules_version = %s WHERE id = ANY(%s)", (RULES_VERSION, gone))
             changed += len(gone)
-    return changed
+    return changed + repeated_claims(conn, ids)
+
+
+def repeated_claims(conn: psycopg.Connection, ids: list[int] | None = None) -> int:
+    """A claim that a company prints in every report is one signal, on its latest report. The others become notes."""
+    from .flags import RULES_VERSION
+    from .reflag import CLAIMS
+    return conn.execute(
+        """UPDATE esg.flags f SET code = 'CLAIM_REPEATED', severity = 'info'
+             FROM (SELECT x.id, row_number() OVER (PARTITION BY x.company_id, x.code ORDER BY coalesce(r.fiscal_year, 0) DESC, r.id DESC, x.id DESC) AS n
+                     FROM esg.flags x JOIN esg.reports r ON r.id = x.report_id
+                    WHERE x.status = 'open' AND x.code = ANY(%s) AND x.rules_version >= %s AND r.status <> 'misfiled'
+                      AND (%s::bigint[] IS NULL OR x.company_id = ANY(%s))) o
+            WHERE o.id = f.id AND o.n > 1""", (list(CLAIMS), RULES_VERSION, ids, ids)).rowcount
 
 
 def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:

@@ -131,3 +131,15 @@ def test_the_parent_its_subsidiaries_and_their_sum():
                  (40, 128, "Total Scope 1 emissions"), *zip(xs, [128] * 6, ("56,265", "1,551", "57,816", "56,254", "2,001", "58,254")),
                  (40, 142, "Total Scope 3 emissions"), *zip(xs, [142] * 6, ("6,14,113", "11,123", "6,25,236", "6,33,837", "32,857", "6,66,694"))], 2024)
     assert got == {("ghg_scope1", 2023): 57816, ("ghg_scope1", 2024): 58254, ("ghg_scope3", 2023): 625236, ("ghg_scope3", 2024): 666694}
+
+
+def test_a_bare_total_belongs_to_the_block_above_it():
+    """Evonik: "Total 4,381" closes Scope 1; the line under it, "Scope 2", begins the next block."""
+    xs = (300, 380, 460)
+    got = _read([(40, 86, "in thousand metric tons CO2e"), (300, 100, "2021"), (380, 100, "2022"), (460, 100, "2023"),
+                 (40, 114, "Scope 1"), (40, 128, "Gas"), *zip(xs, [128] * 3, ("1,881", "1,892", "1,871")), (40, 142, "Coal"), *zip(xs, [142] * 3, ("2,500", "2,329", "1,971")),
+                 (40, 156, "Total"), *zip(xs, [156] * 3, ("4,381", "4,221", "3,842")),
+                 (40, 170, "Scope 2"), (40, 184, "Purchased electricity"), *zip(xs, [184] * 3, ("979", "905", "801")), (40, 198, "Purchased steam"), *zip(xs, [198] * 3, ("937", "852", "736")),
+                 (40, 212, "Total"), *zip(xs, [212] * 3, ("1,916", "1,757", "1,537"))], 2023)
+    assert {y: v for (m, y), v in got.items() if m == "ghg_scope1"} == {2021: 4_381_000, 2022: 4_221_000, 2023: 3_842_000}
+    assert {y: v for (m, y), v in got.items() if m == "ghg_scope2"} == {2021: 1_916_000, 2022: 1_757_000, 2023: 1_537_000}

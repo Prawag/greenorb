@@ -63,8 +63,32 @@ def test_columns_of_change_and_targets_are_not_counted_as_years():
 
 def test_a_heading_further_up_that_fits_as_well():
     lines = ["Electricity consumption (MWh) 2021 2020", "Total 1,599 1,137", "2021 share of total EQT Exeter 2020 2019", "sources 1,596 1,036", "Renewable electricity share ~100% 91%"]
-    assert place(lines, 4, ["~100%", "91%"], 1, 2020).year == 2020
+    p = place(lines, 4, ["~100%", "91%"], 1, 2020)           # another table's heading stands nearer and says 2019: the page alone cannot tell
+    assert (p.kind, p.year) == ("names", None)
     assert place(["Like-for-Like Goal:", "Progress From 2015 to 2025", "Total Portfolio", "Scope 1 64,731 69,093"], 3, ["64,731", "69,093"], 0, 2019).kind == "none"
+
+
+def test_the_second_heading_of_a_table():
+    """Avnet: company data by fiscal year, then energy and emissions by calendar year. The table reader kept the first heading."""
+    lines = ["DESCRIPTION UNIT FY21 FY22 FY23 FOOTNOTES", "Percent of sites certified - Not reported 50% 62% -", "DESCRIPTION UNIT CY20 CY21 CY22 FOOTNOTES", "Energy",
+             "Total energy consumed MWh 108,137 113,406 108,360 2,3", "Scope 1 GHG emissions mtCO2e 6,866 6,556 8,219 4", "Scope 3 emissions mtCO2e 43,864 49,705 55,218"]
+    assert place(lines, 5, "6,866 6,556 8,219 4".split(), 1, 2022).year == 2021
+    assert place(lines, 4, "108,137 113,406 108,360 2,3".split(), 0, 2021).year == 2020
+    assert place(lines, 6, "43,864 49,705 55,218".split(), 2, 2023).year == 2022
+    assert place(lines, 6, "43,864 49,705 55,218".split(), 2, 2022).kind == "exact"
+
+
+def test_targets_beside_the_years_and_headings_cut_up():
+    from greenorb_worker.columns import years_in
+    assert years_in("Metric Target 2021 2020 2019") == [2021, 2020, 2019]              # Scotiabank: a column "Target", then three years
+    assert years_in("Target 2025 2024 2023") == [2024, 2023] and years_in("2024 2023 Target 2030") == [2024, 2023]
+    lines = ["Metric 2021 2020 2019", "a", "Metric Target 2021 2020 2019", "Scope 1 12,433 12,783 15,221"]
+    assert place(lines, 3, "12,433 12,783 15,221".split(), 0, 2021).year == 2021
+    lines = ["FY2014 FY2015 FY2016", "(2015/3) (2016/3) (2017/3)", "(1) Total energy consumed 683,021 685,503 735,810"]                       # Advantest: the year and the month it ends in
+    assert place(lines, 2, "683,021 685,503 735,810".split(), 0, 2014).year == 2014
+    lines = ["Financials 2024 2023 2022 2021 2020 Ratios 2024 2023 2022 2021 2020", *["x"] * 6, "2023 2022 2021 2020Gross investment 2,092 2,030 1,514 1,180 1,121 Sustainability 2024",
+             "Total CO2 scope 1 ('000 tCO2e) 202 220 215 135 80"]                                                                              # DSV
+    assert [place(lines, 8, "202 220 215 135 80".split(), k, 2024 - k).year for k in range(5)] == [2024, 2023, 2022, 2021, 2020]
 
 
 def test_the_heading_of_the_table_next_door():
@@ -149,6 +173,37 @@ def test_a_climate_table_with_targets():
 def test_a_base_year_printed_apart_is_left_open():
     heading = "2022 Change vs. target /\n(target target baseline\n2024 2023 Change baseline) baseline 2025 2030 2050 year"
     assert _by_change(heading, "Scope 1 emissions | 20,844 21,779 (4%) 21,856", "21,856", 2022) is None
+
+
+def test_the_latest_year_stands_on_the_next_line():
+    """National Bank of Greece: the pair whose change is printed is 2023 and 2022 revised, not 2022 and 2021."""
+    heading = "Unit 2021 2022\nRevised*\n2023 (%) 2022R*\n-2023 delta"
+    row = "Scope 1 tCO2e | 2,381 2,544 1,597 -37%"
+    assert _by_change(heading, row, "1,597", 2023, 2023).year == 2023
+    assert _by_change(heading, row, "2,544", 2022, 2023).year == 2022
+    assert _by_change(heading, row, "2,381", 2021, 2023) is None
+
+
+def test_the_changes_say_which_figure_is_the_latest():
+    from greenorb_worker.columns import latest_by_changes
+    cells = "16,169 12,824 20,463 18,545 44.61% -9.38%".split()                        # Eurobank: 2021, 2022, 2022 recalculated, 2023
+    assert latest_by_changes([], 0, cells) == 3
+    assert latest_by_changes([], 0, "423.8 547.0 367.5 -22.5% 48.8%".split()) == 0     # each year against the one before
+    assert latest_by_changes([], 0, "151 221 -32%".split()) == 0
+    assert latest_by_changes([], 0, "151 221 12%".split()) is None and latest_by_changes([], 0, "151 221".split()) is None
+
+
+def test_a_heading_out_of_order_is_not_counted():
+    lines = ["Parameters FY 2022-23 (GJ) FY 2021-22 (GJ) FY 2023-24 (GJ)", "Total Energy Consumption 13,39,290 13,59,402 11,28,944"]          # Clean Science: the first column is FY 2023-24's
+    assert place(lines, 1, "13,39,290 13,59,402 11,28,944".split(), 0, 2023).kind == "names"
+    lines = ["Total GHG emissions unit 2019 2024 2023", "Gross scope 1 GHG emissions 4,539 1,480 1,945"]                                       # Aegon: a base year in front
+    assert place(lines, 1, "4,539 1,480 1,945".split(), 1, 2024).year == 2024
+
+
+def test_milestones_behind_the_years():
+    from greenorb_worker.columns import _out_of_order
+    assert not _out_of_order([2024, 2023, None, 2025, 2030, 2050]) and not _out_of_order([2023, 2022, 2019, 2030]) and not _out_of_order([2024, 2023, None, 2022, 2025, 2030])
+    assert _out_of_order([2023, 2022, 2024]) and _out_of_order([2023, 2022, 2021, 2020, 2024]) and not _out_of_order([2019, 2024, 2023])
 
 
 def test_two_years_and_their_change():
