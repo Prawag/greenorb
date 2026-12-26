@@ -191,6 +191,8 @@ def cmd_reflag(settings: Settings, folder: str | None, apply: bool) -> int:
     if not db.has_column(conn, "flags", "rules_version"):
         print("The API has not applied migration 017 yet; nothing to re-check.")
         return 0
+    if levels := db.recheck_assurance(conn, apply=apply):
+        print("Levels of assurance judged again: " + ", ".join(f"{n} {k}" for k, n in sorted(levels.items())))
     rows = db.stored_signals(conn, RULES_VERSION)
     kept, filed = Counter(), Counter()
     pages: dict[int, dict] = {}

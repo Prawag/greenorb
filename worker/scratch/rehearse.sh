@@ -15,7 +15,9 @@ for i in $(seq 1 90); do curl -sf localhost:5055/api/health >/dev/null && break;
 echo "API up after $(( $(date +%s) - T0 )) s"; grep -iE "migrat|error" /tmp/api.log | cut -c1-200 | head
 cd ../worker; python scratch/state.py "after migration 022"
 T0=$(date +%s); python -m greenorb_worker audit --apply; echo "audit took $(( $(date +%s) - T0 )) s"; python scratch/state.py "after the checks"
+python scratch/assure.py before
 T0=$(date +%s); python -m greenorb_worker reflag --apply; echo "reflag took $(( $(date +%s) - T0 )) s"
+python scratch/assure.py after
 T0=$(date +%s); python -m greenorb_worker audit --apply; echo "second run took $(( $(date +%s) - T0 )) s"
 echo "--- a full dry run now: nothing may change"; python scratch/diff_after.py
 python -m greenorb_worker second --pages 0 --apply || true

@@ -800,6 +800,46 @@ def report_pages(conn: psycopg.Connection, report_id: int) -> dict[int, str]:
     return {r["page"]: r["text"].translate(HYPHENS) for r in rows}
 
 
+ASSURANCE_RULES = 2      # raise this when signals.assurance_said changes: the stored levels are then judged again, once
+
+
+def recheck_assurance(conn: psycopg.Connection, *, apply: bool) -> dict[str, int] | None:
+    """Judge the stored levels of assurance again from the pages kept of each report: "limited" and "reasonable" have to be
+    what a page says was given. A level that no stored page supports becomes "unknown". None when that has been done."""
+    from .signals import ASSURER_RE, assurance_said
+    if conn.execute("SELECT to_regclass('esg.worker_state') IS NULL AS missing").fetchone()["missing"]:
+        return None
+    done = conn.execute("SELECT value FROM esg.worker_state WHERE key = 'assurance'").fetchone()
+    if done and done["value"] == {"rules": ASSURANCE_RULES} and apply:
+        return None
+    reports = conn.execute("SELECT id, assurance_level AS level, assurance_page AS page, assurance_provider AS provider FROM esg.reports WHERE assurance_level IN ('limited', 'reasonable') ORDER BY id").fetchall()
+    out: dict[str, int] = {}
+    for i in range(0, len(reports), 200):
+        batch = reports[i: i + 200]
+        pages: dict[int, list[tuple[int, str]]] = {}
+        for r in conn.execute(
+                r"""SELECT c.report_id, c.page, array_agg(c.content ORDER BY c.ord) AS parts FROM esg.chunks c
+                      JOIN (SELECT DISTINCT report_id, page FROM esg.chunks WHERE report_id = ANY(%s) AND content ~* '(reasonable|limited|moderate)\s+(level\s+of\s+)?assurance') w
+                        ON w.report_id = c.report_id AND w.page = c.page
+                     GROUP BY c.report_id, c.page ORDER BY c.report_id, c.page""", ([r["id"] for r in batch],)).fetchall():
+            pages.setdefault(r["report_id"], []).append((r["page"], stitch(r["parts"]).translate(HYPHENS)))
+        for r in batch:
+            found = [(said, page, text) for page, text in pages.get(r["id"], []) if (said := assurance_said(text))]
+            best = next((f for f in found if f[0][0] == "reasonable"), None) or (found[0] if found else None)
+            level, page, provider = "unknown", None, None
+            if best:
+                (level, a, b), page, text = best
+                near = ASSURER_RE.search(text[max(0, a - 600): b + 600])
+                provider = near.group(1) if near else r["provider"]
+            out[f"{r['level']} -> {level}"] = out.get(f"{r['level']} -> {level}", 0) + 1
+            if apply and (level, page, provider) != (r["level"], r["page"], r["provider"]):
+                conn.execute("UPDATE esg.reports SET assurance_level = %s, assurance_page = %s, assurance_provider = %s WHERE id = %s", (level, page, provider, r["id"]))
+    if apply:
+        conn.execute("""INSERT INTO esg.worker_state (key, value) VALUES ('assurance', %s)
+                        ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()""", (Jsonb({"rules": ASSURANCE_RULES}),))
+    return out
+
+
 def settle_flag(conn: psycopg.Connection, flag_id: int, version: int, *, code: str | None = None, severity: str | None = None,
                 title: str | None = None) -> None:
     """Record that a stored flag was checked under `version`, optionally filing it under another code."""

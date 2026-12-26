@@ -417,6 +417,23 @@ def test_reflag_files_a_claim_that_is_not_the_companys(conn):
     assert [f for f in db.stored_signals(conn, RULES_VERSION) if f["company_id"] == c] == []          # nothing left to check
 
 
+def test_stored_levels_of_assurance_are_judged_again_once(conn):
+    from test_flags import LIMITED as LIMITED_STATEMENT
+    conn.execute("DELETE FROM esg.worker_state WHERE key = 'assurance'")
+    c, ferrari = _report(conn, "Ferrari Like Co", status="processed", fiscal_year=2024)
+    _, without = _report(conn, "Trimmed Co", status="processed", fiscal_year=2024)
+    _, true = _report(conn, "Core Co", status="processed", fiscal_year=2024)
+    conn.execute("UPDATE esg.reports SET assurance_level = 'reasonable', assurance_page = 9, assurance_provider = 'KPMG' WHERE id = ANY(%s)", ([ferrari, without, true],))
+    _page(conn, c, ferrari, 9, LIMITED_STATEMENT + " Deloitte")
+    _page(conn, c, true, 9, LIMITED_STATEMENT)
+    _page(conn, c, true, 20, "15. Type of assurance obtained: Reasonable assurance for BRSR Core indicators, DNV")
+    level = lambda r: tuple(conn.execute("SELECT assurance_level, assurance_page, assurance_provider FROM esg.reports WHERE id = %s", (r,)).fetchone().values())  # noqa: E731
+    assert db.recheck_assurance(conn, apply=False)["reasonable -> limited"] >= 1 and level(ferrari)[0] == "reasonable"             # a dry run
+    assert db.recheck_assurance(conn, apply=True)
+    assert level(ferrari) == ("limited", 9, "Deloitte") and level(true) == ("reasonable", 20, "DNV") and level(without) == ("unknown", None, None)
+    assert db.recheck_assurance(conn, apply=True) is None                                                                            # once
+
+
 def test_a_claim_printed_every_year_is_one_signal(conn):
     from greenorb_worker.__main__ import cmd_reflag
     from greenorb_worker.config import Settings
