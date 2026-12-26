@@ -315,6 +315,12 @@ LIMITED = ("Independent practitioner’s limited assurance report on ESG metrics
     ("reasonable", "15. Type of assurance obtained: a. Reasonable assurance for BRSR Core indicators b. Limited assurance for other selected BRSR indicators"),
     ("reasonable", "We have performed a reasonable assurance engagement on the GHG statement of Acme for the year ended 31 March 2024."),
     (None, "15. Type of assurance obtained: the Company is not required to undertake reasonable assurance of the BRSR Core for the Financial Year 2024-25"),
+    (None, "Whether the company has undertaken reasonable assurance of the BRSR Core? No"),
+    ("reasonable", "Whether the company has undertaken reasonable assurance of the BRSR Core? (Yes/No) Yes"),
+    ("limited", "We obtained limited assurance on the ESG disclosures. All matters that might have been found if a reasonable assurance engagement had been performed"),
+    ("limited", "Our limited assurance procedures on the sustainability report do not give the same level of assurance as a conclusion based on reasonable assurance."),
+    ("limited", "We plan and perform the engagement to obtain limited or/and reasonable assurance on the sustainability report."),
+    (None, "Our reasonable assurance engagement on the ESEF Regulation was conducted in accordance with the standard. Sustainability is described elsewhere."),
     (None, "Our emissions fell. The Board has internal controls which provide reasonable assurance regarding the reliability of financial reporting and the safeguarding of assets."),
     (None, "Based on the limited assurance procedures conducted, nothing has come to Sustainalytics’ attention that causes us to believe that the proceeds of the Sustainability Bonds were not used as described."),
 ])
