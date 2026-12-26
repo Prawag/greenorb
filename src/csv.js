@@ -9,7 +9,7 @@ export function csvCell(v) {
 
 const COLUMNS = [
   ['Company', 'name'], ['Sector', 'sector'], ['Country', 'country'], ['Latest year', 'latest_year'], ['Scope 1 (tCO2e)', 'scope1'],
-  ['Scope 2 (tCO2e)', 'scope2'], ['Scope 3 (tCO2e)', 'scope3'], ['Disclosure score', 'disclosure_score'], ['Assurance', 'assurance_level'],
+  ['Scope 2 (tCO2e)', 'scope2'], ['Scope 3 (tCO2e)', 'scope3'], ['Data coverage (0-100)', 'disclosure_score'], ['Assurance', 'assurance_level'],
 ];
 
 /** The companies on the reader's screen, as a file they can open in a spreadsheet. */

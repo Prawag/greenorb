@@ -22,16 +22,17 @@ export const FLAG_LABELS = {
   SCOPE1_NIL: 'Scope 1 printed as nil',
   NET_ZERO_NO_INTERIM: 'Net zero, no interim target',
   NEUTRALITY_VIA_OFFSETS: 'Neutrality through offsets',
-  // Facts about what the report covers.
-  SCOPE3_NOT_REPORTED: 'No Scope 3 total',
+  // What the report says about itself.
   NO_ASSURANCE: 'Not assured',
   // Notes on our own reading, for reviewers.
   NO_GHG_DATA: 'No figures read',
   ASSURANCE_NOT_FOUND: 'No assurance statement read',
   SCOPE1_NOT_FOUND: 'Scope 1 not read',
+  SCOPE3_NOT_REPORTED: 'Scope 3 not read',
   SCOPE1_MISSING: 'Scope 1 not read',
   READING_CHECK: 'Readings to check',
   CLAIM_UNCONFIRMED: 'Claim not confirmed',
+  CLAIM_REPEATED: 'Claim repeated in a later report',
   RESTATED_LATER: 'Restated in a later report',
   FIGURES_IN_CHART: 'Figures in charts',
   UNIT_AMBIGUOUS: 'Ambiguous unit',
@@ -42,7 +43,7 @@ export const FLAG_LABELS = {
 
 /** The flag types that say something about a company; everything else is a coverage fact or a reader note. */
 export const SIGNAL_CODES = ['YOY_SWING', 'RESTATEMENT', 'MARKET_SCOPE2_ZERO', 'SCOPE1_NIL', 'NET_ZERO_NO_INTERIM', 'NEUTRALITY_VIA_OFFSETS'];
-export const READER_CODES = ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'SCOPE1_NOT_FOUND', 'READING_CHECK', 'CLAIM_UNCONFIRMED', 'RESTATED_LATER', 'FIGURES_IN_CHART', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT', 'EXTRACTION_CONFLICT'];
+export const READER_CODES = ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'SCOPE1_NOT_FOUND', 'SCOPE3_NOT_REPORTED', 'READING_CHECK', 'CLAIM_UNCONFIRMED', 'CLAIM_REPEATED', 'RESTATED_LATER', 'FIGURES_IN_CHART', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT', 'EXTRACTION_CONFLICT'];
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
 const full = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });

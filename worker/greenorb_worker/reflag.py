@@ -19,7 +19,7 @@ def _doc(pages: dict[int, str]):
     return SimpleNamespace(pages=[SimpleNamespace(number=n, text=t or "") for n, t in sorted(pages.items())])
 
 
-CLAIM_RULES = 3      # the rules version that last changed how climate claims are read (signals.py)
+CLAIM_RULES = {"NEUTRALITY_VIA_OFFSETS": 6, "NET_ZERO_NO_INTERIM": 3}      # the rules version that last changed how each claim is read (signals.py)
 
 
 def judge(flag: dict, pages: dict[int, str]) -> tuple[str, dict]:
@@ -27,7 +27,7 @@ def judge(flag: dict, pages: dict[int, str]) -> tuple[str, dict]:
     carry a new code, severity or title."""
     code, ev = flag["code"], flag.get("evidence") or {}
     unconfirmed = {"code": "CLAIM_UNCONFIRMED", "severity": "info"}
-    if (flag.get("rules_version") or 0) >= CLAIM_RULES:
+    if (flag.get("rules_version") or 0) >= CLAIM_RULES[code]:
         # Judged under the claim rules in force, perhaps from the full PDF. The stored pages can only know less:
         # on 22 Dec re-judging from them filed six confirmed net-zero signals that no rule had changed for.
         return KEEP, {}

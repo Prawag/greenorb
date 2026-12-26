@@ -417,6 +417,32 @@ def test_reflag_files_a_claim_that_is_not_the_companys(conn):
     assert [f for f in db.stored_signals(conn, RULES_VERSION) if f["company_id"] == c] == []          # nothing left to check
 
 
+def test_a_claim_printed_every_year_is_one_signal(conn):
+    from greenorb_worker.__main__ import cmd_reflag
+    from greenorb_worker.config import Settings
+    c, r1 = _report(conn, "Every Year Co", status="processed", fiscal_year=2023)
+    r2 = conn.execute("INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES (%s, 'url', 'processed', 2024) RETURNING id", (c,)).fetchone()["id"]
+    said = {"page": 8, "quote": "We have remained carbon neutral since 2020, retiring credits on a ton-for-ton basis."}
+    first, second = (_flag(conn, c, r, "NEUTRALITY_VIA_OFFSETS", evidence=said) for r in (r1, r2))
+    assert cmd_reflag(Settings(database_url=URL, worker_id="t"), None, apply=True) == 0
+    assert [x["id"] for x in conn.execute("SELECT id FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == [second]
+    assert conn.execute("SELECT code FROM esg.flags WHERE id = %s", (first,)).fetchone()["code"] == "CLAIM_REPEATED"
+
+
+def test_a_nil_scope_1_stays_public_under_newer_rules_only_when_the_row_prints_it(conn):
+    from greenorb_worker.flags import RULES_VERSION
+    c, r = _report(conn, "Nil Co", status="processed", fiscal_year=2025)
+    _page(conn, c, r, 10, "GHG emissions (tonnes CO2e) 2024 2025\nScope 2 emissions 45,606 45,466")
+    _from_table(conn, c, r, "ghg_scope2", "Scope 2 emissions", (2024, 2025), (45_606, 45_466))
+    s1 = conn.execute("INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, unit, method, page) VALUES (%s, %s, 'ghg_scope1', 2025, 'tCO2e', 'table', 10) RETURNING id", (c, r)).fetchone()["id"]
+    nil = _flag(conn, c, r, "SCOPE1_NIL", metric_id=s1, evidence={"page": 10, "quote": "Scope 1 emissions | tCO2e | - -"}, version=RULES_VERSION - 1)
+    db.audit_company(conn, c)
+    assert [(x["id"], x["rules_version"]) for x in conn.execute("SELECT id, rules_version FROM esg.public_flags WHERE company_id = %s", (c,)).fetchall()] == [(nil, RULES_VERSION)]
+    conn.execute("UPDATE esg.flags SET evidence = %s WHERE id = %s", (db.Jsonb({"page": 10, "quote": "Scope 1 emissions | 274 4 272 4 -1%"}), nil))
+    db.audit_company(conn, c)
+    assert conn.execute("SELECT code FROM esg.flags WHERE id = %s", (nil,)).fetchone()["code"] == "READING_CHECK"
+
+
 def test_stored_signals_follow_the_figures(conn):
     """BHP: "Location-based Scope 2 is 5.00 tCO2e" stood beside a figure that had been corrected to five million."""
     from greenorb_worker.flags import RULES_VERSION

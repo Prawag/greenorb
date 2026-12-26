@@ -77,4 +77,5 @@ def test_a_market_based_zero():
 def test_a_nil_scope_1_stands_until_a_figure_answers_it():
     flag = {"fiscal_year": 2024}
     two = fig("ghg_scope2", 2024, 5_000)
+    flag["evidence"] = {"page": 3, "quote": "Total Scope 1 emissions | tCO2e | - -"}
     assert still_nil(flag, [two], {}) and not still_nil(flag, [two, fig("ghg_scope1", 2024, 300)], {}) and not still_nil(flag, [two], {two["id"]: ("label", "a part")})

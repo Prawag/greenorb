@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .flags import _fmt, RESTATED_MAX_RATIO, RESTATED_MIN, SPIKE_MAX_RATIO, SPIKE_MIN
+from .flags import _fmt, prints_nil, RESTATED_MAX_RATIO, RESTATED_MIN, SPIKE_MAX_RATIO, SPIKE_MIN
 from .metrics import METRICS
 
 CODES = ("YOY_SWING", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL", "SCOPE_SUM_MISMATCH")
@@ -156,7 +156,10 @@ def _restated(metric: str, rows: list[dict], holds: dict[int, tuple[str, str]], 
 
 
 def still_nil(flag: dict, rows: list[dict], holds: dict[int, tuple[str, str]]) -> bool:
-    """Whether a "Scope 1 printed as nil" still stands: no figure is shown for Scope 1 in that year, and one is for Scope 2."""
+    """Whether a "Scope 1 printed as nil" still stands: the row prints it, no figure is shown for Scope 1 in that year, and
+    one is for Scope 2."""
+    if not prints_nil((flag.get("evidence") or {}).get("quote")):
+        return False
     year = flag.get("fiscal_year")
     shown = {r["metric"] for r in rows if r["id"] not in holds and r["fiscal_year"] == year}
     return year is not None and "ghg_scope1" not in shown and bool(shown & set(SCOPE2))

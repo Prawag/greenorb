@@ -351,9 +351,9 @@ def test_numbers_that_cannot_be_the_figure():
 
 
 def test_a_confirmed_climate_claim_is_not_filed_from_stored_pages():
-    from greenorb_worker.reflag import KEEP, READER, judge
+    from greenorb_worker.reflag import CLAIM_RULES, KEEP, READER, judge
     claim = {"code": "NET_ZERO_NO_INTERIM", "evidence": {}, "company": "X", "page_count": 100}
-    assert judge({**claim, "rules_version": 4}, {}) == (KEEP, {})
+    assert judge({**claim, "rules_version": CLAIM_RULES[claim["code"]]}, {}) == (KEEP, {})
     assert judge({**claim, "rules_version": 2}, {})[0] == READER
 
 

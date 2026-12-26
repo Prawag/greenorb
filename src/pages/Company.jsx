@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Check, Minus } from 'lucide-react';
+import { Check, Clock, Minus } from 'lucide-react';
 import { useApi } from '../hooks/useApi.js';
 import { useCrumbs } from '../components/Frame.jsx';
 import AskPanel from '../components/AskPanel.jsx';
@@ -8,17 +8,25 @@ import Statement from '../components/Statement.jsx';
 import FlagItem from '../components/FlagItem.jsx';
 import { ProductsPanel } from '../components/Products.jsx';
 import { Assurance, Empty, ErrorNotice, Notice, Panel, Skel, StatusTag } from '../components/ui.jsx';
-import { FLAG_LABELS, fmtCompact, fmtDate, fmtFull } from '../format.js';
+import { fmtDate } from '../format.js';
 
 const CHECKS = [
-  ['Scope 1', (s) => s.scope1 != null, 20],
-  ['Scope 2', (s) => s.scope2 != null, 20],
-  ['Scope 3', (s) => s.scope3 != null, 15],
-  ['Energy', (s) => s.energy_mwh != null, 10],
-  ['Water', (s) => s.water_m3 != null, 10],
-  ['Waste', (s) => s.waste_t != null, 10],
+  ['Scope 1', (s) => s.scope1 != null, 20, /^ghg_scope1$/],
+  ['Scope 2', (s) => s.scope2 != null, 20, /^ghg_scope2/],
+  ['Scope 3', (s) => s.scope3 != null, 15, /^ghg_scope3$/],
+  ['Energy', (s) => s.energy_mwh != null, 10, /^energy_total$/],
+  ['Water', (s) => s.water_m3 != null, 10, /^water_/],
+  ['Waste', (s) => s.waste_t != null, 10, /^waste_generated$/],
   ['External assurance', (s) => ['limited', 'reasonable'].includes(s.assurance_level), 15],
 ];
+
+/**
+ * What GreenOrb can show for the company's latest year. A gap has two causes that must not look alike: the figure was read
+ * but its page does not prove it yet, or none was found. Neither says that the company leaves it out of its report.
+ */
+export const coverageChecks = (summary, held = {}) => CHECKS.map(([label, ok, pts, keys]) => ({
+  label, pts, state: ok(summary) ? 'shown' : keys && Object.entries(held).some(([k, year]) => keys.test(k) && year >= (summary.latest_year ?? 0)) ? 'held' : 'none',
+}));
 
 export default function Company() {
   const { slug } = useParams();
@@ -32,7 +40,8 @@ export default function Company() {
     description: `${cname}${data.company.country ? ` (${data.company.country})` : ''}: Scope 1, 2 and 3 emissions, energy, water, waste and products sold, read from its sustainability reports. Every figure links to the page it came from.`,
   } : {});
 
-  const latest = data?.summary?.latest_year;
+  // A company of which only an intensity or its turnover is proven has no year in the directory, but it has a table to show.
+  const latest = data?.summary?.latest_year ?? series.data?.last_year ?? null;
 
   if (loading && !data) {
     return <div className="content"><Skel h={28} w="35%" /><Skel w="50%" style={{ marginTop: 12 }} /><Skel h={320} style={{ marginTop: 24 }} /></div>;
@@ -72,6 +81,11 @@ export default function Company() {
         <Panel>
           {reports.some((r) => ['queued', 'processing'].includes(r.status)) ? (
             <Empty title="This company’s report is being read">Figures appear here once reading finishes. This usually takes under a minute after the worker picks it up.</Empty>
+          ) : data.held_figures > 0 ? (
+            <Empty title="No proven figures yet" action={<Link to={`/ingest?company=${company.slug}`} className="btn">Add another report</Link>}>
+              GreenOrb read {data.held_figures.toLocaleString()} figure{data.held_figures === 1 ? '' : 's'} in this company’s reports, but nothing proves {data.held_figures === 1 ? 'it' : 'them'} yet.
+              A figure appears here as soon as its page or a second reading confirms it.
+            </Empty>
           ) : reports.some((r) => r.status === 'processed') ? (
             <Empty title="No figures found in these reports" action={<Link to={`/ingest?company=${company.slug}`} className="btn">Add another report</Link>}>
               GreenOrb read {reports.filter((r) => r.status === 'processed').length === 1 ? 'this company’s report' : 'this company’s reports'} but found no emissions, energy, water or waste tables.
@@ -87,14 +101,14 @@ export default function Company() {
         <div className="grid grid-main">
           <Panel
             title="Key figures"
-            hint={`As reported, FY${series.data ? Math.max(series.data.first_year, latest - 4) : latest} to FY${latest}. Each figure links to the page it was read from.`}
+            hint={`As reported, FY${series.data ? Math.max(series.data.first_year, series.data.last_year - 4) : latest} to FY${series.data?.last_year ?? latest}. Each figure links to the page it was read from.`}
             flush
           >
-            <Statement series={series.data} />
+            <Statement series={series.data} held={data.held_metrics} />
           </Panel>
 
           <div style={{ display: 'grid', gap: 20, alignContent: 'start' }}>
-            <Panel title="Disclosure completeness" hint={`What FY${latest} covers`}>
+            {summary?.disclosure_score != null && <Panel title="Data coverage" hint={`What GreenOrb can show for FY${latest}`}>
               <div className="score">
                 <div className="score-value">{summary.disclosure_score}</div>
                 <div style={{ flex: 1 }}>
@@ -103,19 +117,18 @@ export default function Company() {
                 </div>
               </div>
               <ul className="checklist" style={{ marginTop: 14 }}>
-                {CHECKS.map(([label, ok, pts]) => {
-                  const yes = ok(summary);
-                  return (
-                    <li key={label}>
-                      {yes ? <Check size={15} className="yes" aria-label="Disclosed" /> : <Minus size={15} className="no" aria-label="Not disclosed" />}
-                      <span style={{ color: yes ? 'var(--ink)' : 'var(--muted)' }}>{label}</span>
-                      <span>{pts} pts</span>
-                    </li>
-                  );
-                })}
+                {coverageChecks(summary, data.held_metrics).map(({ label, pts, state }) => (
+                  <li key={label}>
+                    {state === 'shown' ? <Check size={15} className="yes" aria-label="Shown" />
+                      : state === 'held' ? <Clock size={15} className="no" aria-label="Read, not proven yet" />
+                      : <Minus size={15} className="no" aria-label="Not found" />}
+                    <span style={{ color: state === 'shown' ? 'var(--ink)' : 'var(--muted)' }}>{label}</span>
+                    <span>{state === 'held' ? 'not proven yet' : `${pts} pts`}</span>
+                  </li>
+                ))}
               </ul>
-              <p className="small muted" style={{ marginTop: 12 }}>This scores how complete the disclosure is, not how sustainable the company is.</p>
-            </Panel>
+              <p className="small muted" style={{ marginTop: 12 }}>This scores how much GreenOrb can show with proof, not how sustainable the company is. A gap does not mean that the company leaves it out.</p>
+            </Panel>}
             <Panel title="Assurance">
               <Assurance level={summary.assurance_level} />
               <p className="small muted" style={{ marginTop: 8 }}>Whether an independent firm checked the emissions data in the latest report.</p>
@@ -134,10 +147,10 @@ export default function Company() {
           action={flags.length > open.length && <button className="btn btn-sm btn-ghost" onClick={() => setShowReviewed((v) => !v)}>{showReviewed ? 'Hide reviewed' : `Show reviewed (${flags.length - open.length})`}</button>}
         >
           {shown.length ? shown.map((f) => <FlagItem key={f.id} flag={f} onChange={() => reload(true)} />) : <Empty>No {showReviewed ? '' : 'open '}flags. A flag is raised only for a jump over the last year, a restated figure or a climate claim that rests on offsets.</Empty>}
-          {(data.disclosure?.length > 0 || data.held_figures > 0) && (
+          {(data.disclosure?.length > 0 || (data.held_figures > 0 && latest)) && (
             <div className="small muted" style={{ padding: '10px 16px', borderTop: '1px solid var(--line)' }}>
-              {data.disclosure?.length > 0 && <div>Not in the latest report: {data.disclosure.map((d) => FLAG_LABELS[d.code] || d.title).join(', ').toLowerCase()}.</div>}
-              {data.held_figures > 0 && <div>{data.held_figures} figure{data.held_figures === 1 ? ' is' : 's are'} held back for checking because {data.held_figures === 1 ? 'it disagrees' : 'they disagree'} with this company’s other years.</div>}
+              {data.disclosure?.some((d) => d.code === 'NO_ASSURANCE') && <div>The latest report says that no outside firm checked its emissions data.</div>}
+              {data.held_figures > 0 && latest && <div>{data.held_figures.toLocaleString()} more figure{data.held_figures === 1 ? ' was' : 's were'} read from these reports and {data.held_figures === 1 ? 'is' : 'are'} not shown, because nothing proves {data.held_figures === 1 ? 'it' : 'them'} yet.</div>}
             </div>
           )}
         </Panel>

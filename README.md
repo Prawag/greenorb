@@ -77,9 +77,10 @@ Jobs retry with backoff (1, 4, 16 min), and stuck jobs are re-queued after 30 mi
    reviewer-verified > manual > extracted > legacy, then consolidated > standalone, then the latest
    report (restatements), then grounded and confidence.
 
-**Disclosure score (0–100)** for the latest year: Scope 1 (20), Scope 2 (20), Scope 3 (15), energy,
-water and waste (10 each), and external assurance (limited 10, reasonable 15). It measures how
-completely a company discloses, not how sustainable it is.
+**Data coverage (0–100)** for the latest year: Scope 1 (20), Scope 2 (20), Scope 3 (15), energy,
+water and waste (10 each), and external assurance (limited 10, reasonable 15). It measures how much
+GreenOrb can show with proof (the API calls it `disclosure_score`), not how sustainable a company is, and a
+gap does not mean that the company leaves the figure out.
 
 ---
 
@@ -159,8 +160,9 @@ means metric tonnes; a Scope 3 of 0 means the field was left empty. See `worker/
   later with no nearer milestone anywhere in a document read in full. A country's, region's or scenario's goal is
   never the company's claim. The signals about numbers are worked out from the figures that are public every time a
   company's figures are checked (`number_signals.py`), so that they always say what the page says.
-- *Disclosure facts* (no Scope 3 total, no external assurance) are shown as coverage, never counted as flags.
-- *Reader notes* are about GreenOrb's own reading (no figures read, two readings disagree, a unit to check, a
+- *Disclosure facts*, what a report says about itself (that no outside firm checked its data), are shown but never
+  counted as flags.
+- *Reader notes* are about GreenOrb's own reading (no figures or no Scope 3 read, two readings disagree, a unit to check, a
   change too large to be real). Reviewers see them on `/review?show=notes` and `/pipeline`.
 
 A signal about a claim that was raised under older rules is hidden until `reflag` has checked it (`flags.rules_version`).

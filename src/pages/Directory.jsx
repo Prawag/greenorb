@@ -22,7 +22,7 @@ export const COLS = [
   { key: 'intensity', label: 'Intensity', sort: 'intensity', num: true, title: 'Scope 1 + 2 per ₹ crore of revenue, as the report prints it' },
   { key: 'peers', label: 'Among peers', title: 'Where Scope 1 sits among companies of the same sector with a figure (five or more)' },
   { key: 'trend', label: 'Scope 1 trend', title: 'Scope 1 over the last six fiscal years, and the change on the previous year' },
-  { key: 'disclosure', label: 'Disclosure', sort: 'disclosure', num: true },
+  { key: 'disclosure', label: 'Coverage', sort: 'disclosure', num: true },
   { key: 'flags', label: 'Open flags', sort: 'flags', num: true },
   { key: 'assurance', label: 'Assurance' },
   { key: 'place', label: 'Based in', off: true },
@@ -109,7 +109,7 @@ export default function Directory() {
     setHidden([...off]);
     saveHidden([...off]);
   };
-  useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, disclosure scores and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
+  useCrumbs([{ label: 'Companies' }], { title: 'Company emissions and ESG data', description: 'Compare Scope 1, 2 and 3 emissions, data coverage and integrity flags across companies, read from their sustainability and BRSR reports. Download the table as CSV.' });
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const q = params.get('q') || '';

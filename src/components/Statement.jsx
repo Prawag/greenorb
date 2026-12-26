@@ -71,7 +71,7 @@ export function statementRows(series) {
  * The company's figures as a statement: one column per fiscal year, the change on the previous year
  * under the latest figure, a trend line, compound growth, and the page each figure was read from.
  */
-export default function Statement({ series, maxYears = 5 }) {
+export default function Statement({ series, maxYears = 5, held = {} }) {
   const narrow = useNarrow();
   if (!series) return <div className="panel-body"><Skel h={220} /></div>;
   const last = series.last_year;
@@ -105,7 +105,7 @@ export default function Statement({ series, maxYears = 5 }) {
                 <td>
                   <div className="metric">{r.label}</div>
                   <div className="sub">
-                    {m ? fmtUnit(m.unit) : 'Not found in reports'}
+                    {m ? fmtUnit(m.unit) : r.keys.some((k) => k in held) ? 'Read, not proven yet' : 'Not found in reports'}
                     {m && r.notes?.[m.key] ? `, ${r.notes[m.key]}` : ''}
                     {m?.kind === 'derived' ? ', derived from sourced figures' : m?.kind === 'intensity' ? ', as reported' : ''}
                     {latest?.boundary ? `, ${latest.boundary}` : ''}

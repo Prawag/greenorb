@@ -428,7 +428,7 @@ describe.skipIf(!url)('API (Postgres)', () => {
   it('reviews flags', async () => {
     const c = await db.one(`SELECT id FROM esg.companies WHERE slug = $1`, [companySlug]);
     const f = await db.one(
-      `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,'YOY_SWING','medium','x',4) RETURNING id`,
+      `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,'YOY_SWING','medium','x',6) RETURNING id`,
       [c.id, reportId],
     );
     const open = await request(app).get('/api/flags');
@@ -443,17 +443,18 @@ describe.skipIf(!url)('API (Postgres)', () => {
     const add = (code, severity, version) => db.one(
       `INSERT INTO esg.flags (company_id, report_id, code, severity, title, rules_version) VALUES ($1,$2,$3,$4,$3,$5) RETURNING id`,
       [c.id, reportId, code, severity, version]);
-    const signal = await add('RESTATEMENT', 'low', 4);
-    await add('NEUTRALITY_VIA_OFFSETS', 'low', 3);       // raised under older rules: hidden until re-checked
+    const signal = await add('RESTATEMENT', 'low', 6);
+    await add('NEUTRALITY_VIA_OFFSETS', 'low', 5);       // raised under older rules: hidden until re-checked
     // A signal about a held figure is not public (migration 021); it returns when the hold is lifted.
     const m = await db.one(
       `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, page, confidence, grounded, is_primary, status, held_reason)
        VALUES ($1,$2,'ghg_scope3',2019,5,'tCO2e','table',3,0.9,true,false,'extracted','held by a check') RETURNING id`, [c.id, reportId]);
-    await db.query(`INSERT INTO esg.flags (company_id, report_id, metric_id, code, severity, title, rules_version) VALUES ($1,$2,$3,'YOY_SWING','low','on a held figure',4)`,
+    await db.query(`INSERT INTO esg.flags (company_id, report_id, metric_id, code, severity, title, rules_version) VALUES ($1,$2,$3,'YOY_SWING','low','on a held figure',6)`,
       [c.id, reportId, m.id]);
     await add('NO_GHG_DATA', 'medium', 2);               // a note on our own reading
     await add('ASSURANCE_NOT_FOUND', 'low', 2);
-    await add('SCOPE3_NOT_REPORTED', 'low', 2);          // a disclosure fact
+    await add('SCOPE3_NOT_REPORTED', 'low', 2);          // not read: a note on our reading too, not a fact about the company
+    await add('NO_ASSURANCE', 'info', 2);                // the report says so itself: a disclosure fact
     const open = await request(app).get('/api/flags');
     expect(open.body.data.map((x) => x.id)).toEqual([signal.id]);
     expect(open.body.open_by_code).toEqual([{ code: 'RESTATEMENT', n: 1 }]);
@@ -465,13 +466,13 @@ describe.skipIf(!url)('API (Postgres)', () => {
     const company = (await request(app).get(`/api/companies/${companySlug}`)).body;
     expect(company.flags.filter((x) => x.status === 'open').map((x) => x.code)).toEqual(['RESTATEMENT']);
     expect(Number(company.summary.open_flags)).toBe(1);
-    expect(company.disclosure.map((x) => x.code)).toEqual(['SCOPE3_NOT_REPORTED']);
+    expect(company.disclosure.map((x) => x.code)).toEqual(['NO_ASSURANCE']);
     const listed = (await request(app).get('/api/companies?q=atul')).body.data[0];
     expect(Number(listed.open_flags)).toBe(1);
     // Reader notes are for reviewers.
     expect((await request(app).get('/api/flags?audience=reader')).status).toBe(401);
     const notes = await request(app).get('/api/flags?audience=reader').set(auth);
-    expect(notes.body.data.map((x) => x.code).sort()).toEqual(['ASSURANCE_NOT_FOUND', 'NO_GHG_DATA']);
+    expect(notes.body.data.map((x) => x.code).sort()).toEqual(['ASSURANCE_NOT_FOUND', 'NO_GHG_DATA', 'SCOPE3_NOT_REPORTED']);
     const report = (await request(app).get(`/api/reports/${reportId}`)).body;
     expect(report.flags.filter((x) => x.status === 'open').map((x) => x.code)).toEqual(['RESTATEMENT']);
     const reviewed = (await request(app).get(`/api/reports/${reportId}`).set(auth)).body;
@@ -510,6 +511,29 @@ describe.skipIf(!url)('API (Postgres)', () => {
     expect(Number(listed.metric_count)).toBe(shown.n);
     expect((await request(app).get('/api/pipeline').set(auth)).body.held_figures).toMatchObject({ figures: 1, companies: 1 });
     await db.query(`UPDATE esg.metrics SET held_reason = NULL WHERE id = $1`, [row.id]);
+  });
+
+  it('lists a company whose emissions are not proven yet by the figures that are', async () => {
+    const c = await db.one(`INSERT INTO esg.companies (slug, name, country) VALUES ('bottler', 'Bottler Co', 'India') RETURNING id`);
+    const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'upload', 'processed', 2024) RETURNING id`, [c.id]);
+    const add = (metric, year, value, unit, held = null) => db.query(
+      `INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method, confidence, grounded, is_primary, page, quote, held_reason)
+       VALUES ($1, $2, $3, $4, $5, $6, 'table', 0.9, true, true, 12, 'row', $7)`, [c.id, r.id, metric, year, value, unit, held]);
+    await add('revenue', 2024, 900, 'INR crore');
+    const page = async () => (await request(app).get('/api/companies/bottler')).body;
+    expect((await page()).summary.latest_year).toBe(null); // its turnover alone is no ESG figure
+    await add('water_withdrawal', 2024, 5000, 'm3');
+    await add('ghg_scope1', 2024, 700, 'tCO2e', 'The page does not say which year.');
+    await add('waste_generated', 2020, 70, 't', 'The page does not say which year.');
+    const now = await page();
+    expect(now.summary).toMatchObject({ latest_year: 2024, scope1: null, water_m3: 5000, disclosure_score: 10 });
+    expect(now).toMatchObject({ held_figures: 2, held_metrics: { ghg_scope1: 2024, waste_generated: 2020 } }); // read, not proven: not "left out"
+    expect((await request(app).get('/api/companies?q=Bottler')).body.data.map((x) => x.slug)).toEqual(['bottler']);
+    const stats = (await request(app).get('/api/stats')).body;
+    expect(Number(stats.totals.companies_with_data)).toBe(stats.coverage.companies);
+    await add('ghg_scope2', 2022, 300, 'tCO2e'); // with emissions proven, their latest year leads
+    expect((await page()).summary).toMatchObject({ latest_year: 2022, scope2: 300, water_m3: null });
+    await db.query(`DELETE FROM esg.companies WHERE id = $1`, [c.id]);
   });
 
   it('answers narrative questions with cited, verified passages', async () => {

@@ -8,15 +8,15 @@ something about a company:
               carbon-neutral claim that rests on offsets, a distant net-zero pledge with no nearer milestone.
               Public. Raised only on evidence printed in the report, never on something GreenOrb failed to find.
               Those about numbers are worked out from the figures that passed the checks (number_signals.py).
-  disclosure  A plain fact about what the report covers (no Scope 3 total, no external assurance). Public as
-              coverage, never counted as a flag.
-  reader      A note on GreenOrb's own reading (no figures found, two readings disagree, a unit looks wrong).
+  disclosure  What the report says about itself: that nobody outside checked its data. Public, never counted as a flag.
+  reader      A note on GreenOrb's own reading (no figures or no Scope 3 found, two readings disagree, a unit looks wrong).
               For reviewers only: a reading problem is ours, not the company's.
 
 Every rule is deterministic and attaches the evidence (pages, quotes, numbers) a reviewer needs.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from .signals import Assurance, Claims
@@ -31,11 +31,13 @@ SCOPE2_KEYS = ("ghg_scope2_market", "ghg_scope2_location", "ghg_scope2")
 # 4: a signal needs figures that pass the cross-checks (audit.py): not held, and under a row label that reads as
 #    the metric. A restatement is a signal from 25%, not 5%.
 # 5: the row label checks also cover part rows (one source, place or business), running text and index pages.
-RULES_VERSION = 5
+# 6: a neutrality claim has to be about the company as a whole; "nil" has to be what the row prints; signals about numbers
+#    are worked out from the checked figures (number_signals.py).
+RULES_VERSION = 6
 
 SIGNALS = frozenset({"YOY_SWING", "SCOPE_SUM_MISMATCH", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL",
                      "NET_ZERO_NO_INTERIM", "NEUTRALITY_VIA_OFFSETS"})
-DISCLOSURE = frozenset({"SCOPE3_NOT_REPORTED", "NO_ASSURANCE"})
+DISCLOSURE = frozenset({"NO_ASSURANCE"})
 
 # A real year-on-year change or restatement stays within these; beyond them one of the two figures was misread
 # (a dropped "thousand", a ratio read as a total), which is a reader note, not a finding about the company.
@@ -46,6 +48,13 @@ RESTATED_MIN, RESTATED_MAX_RATIO = 0.25, 1.5
 SUM_TOLERANCE = 0.02
 NET_ZERO_DISTANT = 2040  # a pledge for an earlier year is itself a near-term target
 MIN_PAGES_FOR_ABSENCE = 20
+
+
+def prints_nil(quote: str | None) -> bool:
+    """The figures of a row are dashes or "nil", every one: "Total Scope 1 emissions | tCO2e | - -". Not "Scope 1 | 274 4 279 4
+    272 4 -1%" (Blackstone's 272 t with the number of a note beside it), and not "N/A", which says that it is not given."""
+    cells = (quote or "").rsplit("|", 1)
+    return len(cells) == 2 and bool(re.fullmatch(r"\s*(?:(?:[-–—]+|nil)(?:\s+|$))+", cells[1], re.I))
 
 
 def audience(code: str) -> str:
@@ -140,7 +149,7 @@ def evaluate(
     #    A Scope 1 that was simply not found is a reader note.
     for y in years[:1]:
         s2 = next((best[(k, y)] for k in SCOPE2_KEYS if (k, y) in best), None)
-        nil_s1 = next((c for c in cands if c.metric == "ghg_scope1" and c.fiscal_year == y and c.value is None), None)
+        nil_s1 = next((c for c in cands if c.metric == "ghg_scope1" and c.fiscal_year == y and c.value is None and prints_nil(c.quote)), None)
         if s2 and not has("ghg_scope1", y):
             if nil_s1:
                 flags.append(Flag("SCOPE1_NIL", "low", "Scope 1 emissions printed as nil",
@@ -152,11 +161,10 @@ def evaluate(
                                   f"Scope 2 was read for FY{y} ({_fmt(s2.value)}) but no Scope 1 figure was.",
                                   {"page": s2.page, "quote": s2.quote}))
 
-    # 4. Scope 3 not reported.
+    # 4. No Scope 3 read. That is about our reading: the total may stand in a chart or in another document.
     if latest and has("ghg_scope1") and not has("ghg_scope3"):
-        flags.append(Flag("SCOPE3_NOT_REPORTED", "info", "Scope 3 emissions not reported",
-                          f"Scope 1 and 2 are disclosed for FY{latest} but no Scope 3 total was found. For most sectors "
-                          "Scope 3 is the largest share of the footprint."))
+        flags.append(Flag("SCOPE3_NOT_REPORTED", "info", "Scope 3 emissions not found",
+                          f"Scope 1 was read for FY{latest} but no Scope 3 total was. It may stand in a chart or in another document."))
 
     # 5. A printed Scope 1 + 2 total that does not equal its parts: a note. Whether it is one about the company is decided
     #    when the figures have been checked (number_signals.py), like the jumps and restatements below.

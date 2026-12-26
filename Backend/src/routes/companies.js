@@ -158,7 +158,7 @@ export function companiesRouter({ db, config }) {
       ['Company', (r) => r.name], ['Ticker', (r) => r.ticker], ['Sector', (r) => r.sector], ['Country', (r) => r.country],
       ['Latest year', (r) => r.latest_year], ['Scope 1 (tCO2e)', (r) => r.scope1], ['Scope 2 (tCO2e)', (r) => r.scope2],
       ['Scope 3 (tCO2e)', (r) => r.scope3], ['Scope 1+2 (tCO2e)', (r) => r.scope12], ['Energy (MWh)', (r) => r.energy_mwh],
-      ['Water withdrawn (m3)', (r) => r.water_withdrawal_m3], ['Water consumed (m3)', (r) => r.water_consumption_m3], ['Waste (t)', (r) => r.waste_t], ['Disclosure score', (r) => r.disclosure_score],
+      ['Water withdrawn (m3)', (r) => r.water_withdrawal_m3], ['Water consumed (m3)', (r) => r.water_consumption_m3], ['Waste (t)', (r) => r.waste_t], ['Data coverage (0-100)', (r) => r.disclosure_score],
       ['Assurance', (r) => r.assurance_level], ['Open flags', (r) => r.open_flags], ['Medium or high flags', (r) => r.open_material_flags],
       ['Reports', (r) => r.report_count], ['Products and services', (r) => r.products],
       ['GreenOrb page', (r) => `${web}/companies/${r.slug}`],
@@ -206,7 +206,7 @@ export function companiesRouter({ db, config }) {
           WHERE company_id = $1 AND lca IS NOT NULL AND status <> 'misfiled' ORDER BY fiscal_year DESC NULLS LAST, id DESC LIMIT 1`,
         [company.id],
       ),
-      // What the latest report does not cover, as facts about the disclosure (never counted as flags).
+      // What the latest report says about itself: that nobody outside checked its data (never counted as a flag).
       db.query(
         `SELECT f.code, f.title, f.detail, f.evidence, f.report_id FROM esg.flags f
           WHERE f.company_id = $1 AND f.status = 'open' AND esg.flag_audience(f.code) = 'disclosure'
@@ -215,9 +215,10 @@ export function companiesRouter({ db, config }) {
           ORDER BY f.code`,
         [company.id],
       ),
-      // Figures held back because nothing proves them or something contradicts them: counted, not shown.
-      db.one(`SELECT count(*)::int AS n FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
-               WHERE m.company_id = $1 AND m.held_reason IS NOT NULL AND m.status = 'extracted' AND r.status <> 'misfiled'`, [company.id]),
+      // Figures held back because nothing proves them or something contradicts them: counted per measure, not shown.
+      db.query(`SELECT m.metric, max(m.fiscal_year)::int AS year, count(*)::int AS n FROM esg.metrics m JOIN esg.reports r ON r.id = m.report_id
+                 WHERE m.company_id = $1 AND m.held_reason IS NOT NULL AND m.status = 'extracted' AND r.status <> 'misfiled'
+                 GROUP BY m.metric`, [company.id]),
     ]);
     const metrics = {};
     for (const row of series) {
@@ -226,7 +227,10 @@ export function companiesRouter({ db, config }) {
     // Why a report could not be read is for reviewers: the text can hold a file path from the reading computer.
     const shown = isAdmin(req, config) ? reports : reports.map(({ error, ...x }) => redactPaths({ ...x, unreadable: Boolean(error) && x.status === 'failed' }));
     res.json({
-      company, summary, reports: shown, flags, disclosure, held_figures: held?.n || 0, metrics: Object.values(metrics), products,
+      company, summary, reports: shown, flags, disclosure, metrics: Object.values(metrics), products,
+      held_figures: held.reduce((a, h) => a + h.n, 0),
+      // Read but not proven, with the newest year of each: the page must not say that the company leaves these out.
+      held_metrics: Object.fromEntries(held.map((h) => [h.metric, h.year])),
       lca: lca ? { report_id: lca.report_id, fiscal_year: lca.fiscal_year, ...lca.lca } : null,
     });
   });

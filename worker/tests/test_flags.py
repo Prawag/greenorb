@@ -33,8 +33,8 @@ def codes(flags, audience=None):
 
 def test_every_code_has_one_audience():
     assert fl.audience("YOY_SWING") == "signal" and fl.audience("NEUTRALITY_VIA_OFFSETS") == "signal"
-    assert fl.audience("SCOPE3_NOT_REPORTED") == "disclosure" and fl.audience("NO_ASSURANCE") == "disclosure"
-    for reader in ("NO_GHG_DATA", "ASSURANCE_NOT_FOUND", "EXTRACTION_CONFLICT", "UNIT_AMBIGUOUS", "UNIT_SCALE_SUSPECT",
+    assert fl.audience("NO_ASSURANCE") == "disclosure"          # the report says so itself
+    for reader in ("NO_GHG_DATA", "SCOPE3_NOT_REPORTED", "ASSURANCE_NOT_FOUND", "EXTRACTION_CONFLICT", "UNIT_AMBIGUOUS", "UNIT_SCALE_SUSPECT",
                    "SCOPE1_NOT_FOUND", "SCOPE1_MISSING", "READING_CHECK", "FIGURES_IN_CHART", "SOMETHING_NEW"):
         assert fl.audience(reader) == "reader"
 
@@ -230,11 +230,56 @@ def test_a_goal_a_label_or_a_garbled_line_is_not_a_neutrality_claim(text):
 @pytest.mark.parametrize("text,name", [
     ("Achieved carbon neutrality in our operations for the eighth consecutive year. Paper neutrality came via PrintReleaf, a certified offset program.", None),
     ("In addition to purchasing offset units to maintain carbon neutral status under the Climate Active standard, we offset business travel.", None),
-    ("Since 2019 the Amadeus Data Center is a carbon neutral facility thanks to the use of Guarantees of Origin of renewable energy.", "Amadeus IT Group"),
+    ("Unavoidable emissions will continue to be offset by the purchase of CO2 certificates so that the bank's operations remain climate neutral.", "Commerzbank"),
+    ("Exor achieved carbon neutrality for 2022 by offsetting its remaining emissions at holding level through a Ugandan reforestation project.", "EXOR"),
+    ("Booking Holdings achieved carbon neutrality in 2020 and has committed to continuing to be carbon neutral in its operations. In addition it created a carbon-offset strategy.", "Booking Holdings"),
+    ("We achieved CarbonNeutral® company certification again in 2024 through energy efficiency measures and high-impact carbon offsets.", "Cadence Design"),
+    ("In 2020, BlackRock achieved carbon neutrality in its operations by employing energy-efficiency strategies and by purchasing carbon credits.", "BlackRock"),
+    ("Since 2010, we have reduced our emissions by 62% and in 2019, we achieved carbon neutrality for our operations, one year ahead of our goal. We acquire a small number of carbon credits.", "Bank of America"),
+    ("As such, Ares’ operations have been carbon neutral since 2020, by taking steps to reduce our emissions then offsetting using high-quality credits.", "Ares Management"),
+    ("Since April 2020, we’ve achieved carbon neutrality for our corporate emissions by sourcing renewable electricity for Apple facilities, and securing carbon offsets.", "Apple"),
+    ("We power our operations with renewable electricity and maintained Carbon Neutral certified operations through renewable energy credits and carbon offsets.", "American Express"),
+    ("Since 2020, Aflac has achieved carbon neutrality in Scope 1 and 2 GHG emissions by purchasing renewable energy credits (RECs) and carbon offsets.", "Aflac"),
+    ("In 2019, we have become a carbon neutral company by offsetting all CO2 emissions from our activities since foundation.", "Adyen"),
+    ("– Maintaining carbon neutral certification under the Climate Active Carbon Neutral Standard via our participation. Purchasing accredited offsets.", "Dexus"),
 ])
 def test_a_status_the_company_states_with_offsets_beside_it_is_a_claim(text, name):
     c = detect_claims(doc(text), name)
     assert c.carbon_neutral_claim and c.offsets_mentioned
+
+
+@pytest.mark.parametrize("text,name", [
+    # Each was public on 26 Dec as a claim of the company's. It is about something smaller, or it is a goal.
+    ("We achieved carbon neutrality of 40% in FY 2023-24. Residual emissions will be offset through carbon credits.", "Hero MotoCorp Ltd."),
+    ("Once fully operational, the Cologne EV Center will be independently certified as carbon neutral. Our certification will be audited against purchasing carbon offsets.", "Ford Motor Company"),
+    ("www.compass-group.com Carbon Neutral© Publication Certificate This certificate verifies that: The stated subject is carbon neutral through offsets. All credits adhere to standards.", "Compass Group"),
+    ("5 Product is certified carbon neutral from paddock to shelf under Climate Active’s Carbon Neutral Standard. Coles offsets.", "Coles Group"),
+    ("For the third year in a row, achieved carbon neutrality for our ARM & HAMMER Baking Soda through verified carbon offsets.", "Church & Dwight"),
+    ("Our CEO has a performance target calling for achievement of carbon-neutral status as a corporation. We buy offsets.", "Church & Dwight"),
+    ("Our Headquarters Building was Certified as Carbon Neutral in March 2024. In 2023, our headquarters building neutralized emissions through offsets.", "PetroChina"),
+    ("In 2023, our Australian operations retired over 4,300 t of credits to earn a carbon neutral certification. We procure carbon offsets.", "CBRE"),
+    ("BOQ has previously relied on carbon credits. The Group has not sought to renew its Climate Active Carbon Neutral Certification beyond 2024.", "Bank of Queensland"),
+    ("During 2020 the Bank offset 100 percent of its GHG emissions from the head office building in Silom, achieving carbon neutral status as certified by TGO.", "Bangkok Bank"),
+    ("In 2021, we achieved net carbon neutral status for our U.S. flour milling operations through purchase of renewable energy certificates.", "Archer Daniels Midland"),
+    ("Our data center portfolio in France achieved carbon neutrality in 2020 and 2021. We made a commitment to offset 100% of the electricity.", "Digital Realty"),
+    ("OUR COMPANY: Purchases carbon offsets to achieve carbon (climate) neutrality for scope 1 and scope 2 Is Climate Neutral Certified Other We have not announced this goal yet.", "Dick's Sporting Goods"),
+    ("Since 2019 the Amadeus Data Center is a carbon neutral facility thanks to the use of Guarantees of Origin of renewable energy.", "Amadeus IT Group"),
+    ("In 2019 we achieved carbon neutrality at the Amadeus Data Center thanks to the use of Guarantees of Origin of renewable energy.", "Amadeus IT Group"),
+    ("With Workspace, all products in our Cloud are carbon neutral, meaning that the emissions have been reduced or offset.", "Alphabet"),
+    ("ALL AIRPORTS IN OUR NETWORK WILL HAVE REACHED CARBON NEUTRALITY WITH COMPENSATION FOR OUR INTERNAL EMISSIONS BY 2030 AT THE LATEST", "Aeroports de Paris"),
+    ("As in other ACCIONA businesses, Bodegas Palacio 1894 is a carbon-neutral company that has offset the emissions generated from its activity.", "Acciona"),
+    ("We achieved carbon neutrality in France and buy offsets.", None),
+    ("Once we have achieved carbon neutrality in our operations, we will buy offsets.", None),
+])
+def test_a_product_a_building_a_country_or_a_goal_is_not_the_company(text, name):
+    assert not detect_claims(doc(text), name).carbon_neutral_claim
+
+
+def test_nil_is_what_the_row_prints():
+    from greenorb_worker.flags import prints_nil
+    assert prints_nil("Total Scope 1 emissions (Break-up of the GHG into CO2, | Metric tonnes of CO2 equivalent | - -") and prints_nil("Total Scope 1 emissions | NIL NIL")
+    assert not prints_nil("Scope 1 | 274 4 279 4 272 4 -1%")                   # Blackstone's 272 t, with the number of a note
+    assert not prints_nil("Scope 1 – Direct | tCO2e | N/A N/A N/A") and not prints_nil("Scope 1 – nil") and not prints_nil(None)
 
 
 @pytest.mark.parametrize("text", [

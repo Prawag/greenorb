@@ -43,10 +43,10 @@ ALTER TABLE esg.reports ADD CONSTRAINT reports_status_check
 -- A figure becomes public only after the current checks have passed it. New figures wait for them, and only a worker that
 -- knows these checks may lift a hold (it sets esg.checks for its transaction). Without this, an older copy of the worker,
 -- on a laptop that has not been updated, would publish again what the new checks hold. A reviewer's decision (status
--- 'verified', method 'manual') is not touched.
+-- 'verified', method 'manual') is not touched, and a row the report prints as nil has no figure to hold.
 CREATE OR REPLACE FUNCTION esg.keep_until_checked() RETURNS trigger AS $$
 BEGIN
-  IF NEW.held_reason IS NULL AND NEW.status <> 'verified' AND NEW.method NOT IN ('legacy', 'manual')
+  IF NEW.held_reason IS NULL AND NEW.value IS NOT NULL AND NEW.status <> 'verified' AND NEW.method NOT IN ('legacy', 'manual')
      AND coalesce(current_setting('esg.checks', true), '') = '' THEN
     IF TG_OP = 'INSERT' THEN
       NEW.held_reason := 'Waiting for its check.';
@@ -98,6 +98,16 @@ SELECT m.*
 CREATE OR REPLACE VIEW esg.public_products AS
 SELECT p.* FROM esg.products p JOIN esg.reports r ON r.id = p.report_id WHERE r.status <> 'misfiled';
 
+-- "No Scope 3 total" meant that GreenOrb had not read one. That is a note on our reading, not a fact about the company's
+-- report; that a report says itself it was not assured stays one.
+CREATE OR REPLACE FUNCTION esg.flag_audience(code text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN code IN ('YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT', 'MARKET_SCOPE2_ZERO', 'SCOPE1_NIL',
+                  'NET_ZERO_NO_INTERIM', 'NEUTRALITY_VIA_OFFSETS') THEN 'signal'
+    WHEN code = 'NO_ASSURANCE' THEN 'disclosure'
+    ELSE 'reader' END
+$$;
+
 -- As in migration 021, without the signals of somebody else's report.
 CREATE OR REPLACE VIEW esg.public_flags AS
 SELECT f.*
@@ -105,7 +115,7 @@ SELECT f.*
  WHERE esg.flag_audience(f.code) = 'signal'
    AND NOT EXISTS (SELECT 1 FROM esg.reports r WHERE r.id = f.report_id AND r.status = 'misfiled')
    AND (f.status <> 'open'
-        OR (f.rules_version >= 4
+        OR (f.rules_version >= 6              -- an older one waits until the worker has judged it again
             AND NOT EXISTS (SELECT 1 FROM esg.metrics m
                              WHERE m.id = f.metric_id AND m.held_reason IS NOT NULL AND m.status <> 'verified')));
 
@@ -114,9 +124,11 @@ CREATE OR REPLACE VIEW esg.company_summary AS
 WITH latest_year AS (
   -- Only figures read from a report page count. v3 imports without sources stay on their report
   -- page (marked unverified) but no longer feed directory values, scores or the map.
-  SELECT company_id, max(fiscal_year) AS fiscal_year
+  -- The latest year with emissions. Where none of a company's emissions is proven yet, the latest with energy, water or
+  -- waste: without that, a company with proven figures (Coca-Cola, Micron) was shown as one without any.
+  SELECT company_id, coalesce(max(fiscal_year) FILTER (WHERE metric LIKE 'ghg_%'), max(fiscal_year)) AS fiscal_year
   FROM esg.public_metrics
-  WHERE metric LIKE 'ghg_%'
+  WHERE metric NOT LIKE 'intensity_%' AND metric NOT IN ('revenue', 'employees_total')
   GROUP BY company_id
 ),
 latest AS (
