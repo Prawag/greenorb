@@ -997,3 +997,13 @@ def test_units_that_stand_somewhere_else():
     assert not other.near                                                                # a total that is not their sum proves nothing
     basf = ["Our total energy consumption amounted to 75.6 million MWh in 2024."]
     assert see(basf, "Our total energy consumption amounted to 75.6 million MWh in 2024", "75.6", 2024, "energy_total", method="prose", factor=1e6).unit == "row"
+
+
+def test_a_remark_about_water_stress_in_the_first_table():
+    """Chambal Fertilisers: the question about all its water, then "located in a water stressed state"."""
+    row = "Total volume of water withdrawal (in kiloliters) | 1,48,93,599 1,50,03,822"
+    first = ["3. Provide details of the following disclosures related to water, in the following format:", "Since the Urea plants of the Company are located in a water stressed state, the Company has been mindful of its use",
+             "Parameter FY 2022-23 FY 2021-22", "Total volume of water withdrawal (in kiloliters) 1,48,93,599 1,50,03,822"]
+    assert see(first, row, "1,48,93,599", 2023, "water_withdrawal").label == "total"
+    second = ["3. Water withdrawal, consumption and discharge in areas of water stress (in kiloliters):", *first[2:]]
+    assert see(second, row, "1,48,93,599", 2023, "water_withdrawal").label == "part"

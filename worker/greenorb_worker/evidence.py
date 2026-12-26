@@ -482,6 +482,8 @@ def stands_under(lines: list[str], i: int, label: str, metric: str, page_text: s
             if u < i and re.search(r"total\s+volume.*\(\s*i\s*\+\s*ii\s*\+", lines[u], re.I):
                 break                     # the row before it: withdrawal (i + ii + iii + iv + v), then consumption
             if _STRESS.search(lines[u]):
+                if any(re.search(r"disclosures?\s+related\s+to\s+water", x, re.I) for x in lines[max(0, u - 6): u + 1]):
+                    break                 # the first table, with a remark: "the Urea plants are located in a water stressed state"
                 return "sites in water-stressed areas only"
             if u < i and _QUESTION.match(lines[u]):
                 break
