@@ -1075,7 +1075,7 @@ def test_a_unit_only_the_model_saw_is_no_unit():
     k = look(row, "\n".join(page))
     assert k.unit == "conflict" and not k.proven
     assert look({**row, "value": 71_305.0}, "\n".join(page)).proven                       # the page's unit fits
-    kt = ["Emissions (thousand tonnes CO2e) 2023 2024", page[1]]
+    kt = ["Emissions (thousand tonnes CO2e) 2023 2024", page[1], "Total Scope 3 emissions 1,912,400 1,840,250"]
     assert look(row, "\n".join(kt)).proven
 
 
