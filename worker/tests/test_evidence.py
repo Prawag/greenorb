@@ -1034,3 +1034,16 @@ def test_printed_hyphens_are_hyphens():
     assert not adds_to_a_total([f"Scope 2: {means} 11,100", f"Scope 2, restated: {means} 10,900"], 0, f"Scope 2: {means}", "11,100")
     parts = ["Scope 2 - electricity 70", "Scope 2 - district heating 1,200"]
     assert adds_to_a_total(parts, 0, "Scope 2 - electricity", "70")
+
+
+def test_the_title_of_the_table_says_how_scope_2_is_counted():
+    """Becton Dickinson: 441,696 (location-based) and 320,209 (market-based) for one year are no restatement."""
+    from greenorb_worker.evidence import method_above
+    first = ["GHG emissions – Scopes 1 and 2 (location-based)", "FY 2019 baseline FY 2020 FY 2021 FY 2022", "Metric tonnes CO2e, absolute emissions",
+             "Scope 1 148,088 144,999 155,403 150,534", "Scope 2 455,126 441,696 432,841 442,260"]
+    assert method_above(first, 4) == "location"
+    second = ["GHG emissions, by source – Scopes 1 and 2 (market-based)", "FY 2019 baseline FY 2020 FY 2021", "Metric tonnes CO2e, absolute emissions", "Total Scope 1 167,092 154,768 160,320",
+              "Diesel 2,579 3,120 2,630", "Fleet 31,542 27,019 30,235", "Total Scope 2 356,057 320,209 281,789"]
+    assert method_above(second, 6) == "market"
+    assert method_above(["Our Scope 2 is market-based since we buy certificates for all of our plants and offices.", "Energy use in our plants", "Scope 2 5,000 6,000"], 2) is None
+    assert method_above(["Scope 2 (market-based)", "Scope 1 emissions", "2023 2024", "Scope 2 5,000 6,000"], 3) is None
