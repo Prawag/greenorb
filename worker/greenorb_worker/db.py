@@ -781,36 +781,14 @@ def insert_flag(conn: psycopg.Connection, company_id: int, report_id: int | None
 
 
 def stored_signals(conn: psycopg.Connection, version: int) -> list[dict]:
-    """Open signals raised under older rules, with the figure each one is about."""
-    from .flags import SIGNALS
+    """Open signals about claims that were raised under older rules."""
+    from .reflag import CLAIMS
     if not has_column(conn, "flags", "rules_version"):
         return []
     return conn.execute(
-        """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company,
-                  f.rules_version, r.page_count, m.metric, m.fiscal_year, m.value, m.page, m.method, m.quote, m.raw_value, m.raw_unit,
-                  (m.held_reason IS NOT NULL AND m.status <> 'verified') AS held,
-                  r.fiscal_year AS report_fy, pr.fiscal_year AS previous_fy, pr.id AS previous_id
-             FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id
-             LEFT JOIN esg.reports r ON r.id = f.report_id
-             LEFT JOIN esg.metrics m ON m.id = f.metric_id
-             LEFT JOIN esg.reports pr ON pr.id = CASE WHEN f.evidence->>'previous_report_id' ~ '^[0-9]+$'
-                                                      THEN (f.evidence->>'previous_report_id')::bigint END
-            WHERE f.status = 'open' AND f.rules_version < %s AND f.code = ANY(%s)
-            ORDER BY f.id""",
-        (version, sorted(SIGNALS)),
-    ).fetchall()
-
-
-def report_figures(conn: psycopg.Connection, report_id: int) -> dict[tuple[str, int], dict]:
-    """A report's primary figures by (metric, year)."""
-    rows = conn.execute(
-        """SELECT DISTINCT ON (metric, fiscal_year) metric, fiscal_year, value, page, method, quote, raw_value, raw_unit,
-                  (held_reason IS NOT NULL AND status <> 'verified') AS held FROM esg.metrics
-            WHERE report_id = %s AND status <> 'rejected' AND method <> 'legacy' AND value IS NOT NULL
-            ORDER BY metric, fiscal_year, is_primary DESC, confidence DESC, id DESC""",
-        (report_id,),
-    ).fetchall()
-    return {(r["metric"], r["fiscal_year"]): r for r in rows}
+        """SELECT f.id, f.code, f.severity, f.title, f.evidence, f.report_id, f.company_id, c.name AS company, f.rules_version, r.page_count
+             FROM esg.flags f JOIN esg.companies c ON c.id = f.company_id LEFT JOIN esg.reports r ON r.id = f.report_id
+            WHERE f.status = 'open' AND f.rules_version < %s AND f.code = ANY(%s) ORDER BY f.id""", (version, list(CLAIMS))).fetchall()
 
 
 def report_pages(conn: psycopg.Connection, report_id: int) -> dict[int, str]:
@@ -973,7 +951,7 @@ def audit_company(conn: psycopg.Connection, company_id: int | list[int] | None =
     "changes": [(company_id, id, reason | None)], "fixes": [(company_id, id, old value, new value)], "misfiled": {report id: whose}}.
     A no-op until the API has applied migration 022."""
     out = {"checked": 0, "held": 0, "new": 0, "released": 0, "companies": 0, "by_rule": {}, "rule_of": {}, "changes": [], "fixes": [], "fixed": {},
-           "newly": {}, "misfiled": {}, "renamed": 0, "moved": 0, "years": 0}
+           "newly": {}, "misfiled": {}, "renamed": 0, "moved": 0, "years": 0, "signals": 0}
     if not checks_ready(conn):
         return out
     if company_id is None:
@@ -1004,7 +982,6 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
     from .audit import VERSION, settle
     from .directory import aliases_of
     from .evidence import look
-    from .flags import RULES_VERSION
     rows = audit_rows(conn, ids)
     texts = page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
     misfiled = misfiled_reports(rows)
@@ -1016,6 +993,7 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
     changes, fixed, named, moved, dated = [], [], [], [], []
     touched: set[int] = set()
     corrected: list[int] = []
+    settled: dict[int, tuple[list[dict], dict]] = {}
     for cid, rs in by_company.items():
         also = [*(rs[0].get("aliases") or []), *aliases_of(rs[0]["name"])]
 
@@ -1044,6 +1022,8 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
         for rid, (rule, _) in checks.items():
             out["by_rule"][rule] = out["by_rule"].get(rule, 0) + 1
             out["rule_of"][rid] = rule
+        settled[cid] = ([{**r, "value": float(fixes[r["id"]][0] if r["id"] in fixes else r["value"]), "metric": done.metrics.get(r["id"], r["metric"]),
+                          "fiscal_year": done.years.get(r["id"], r["fiscal_year"]), "report_year": done.reports.get(r["report_id"], r["report_year"])} for r in rs], checks)
         for r in rs:
             want = checks[r["id"]][1] if r["id"] in checks else None
             if want == r["held_reason"]:
@@ -1083,11 +1063,52 @@ def _audit_batch(conn: psycopg.Connection, ids: list[int], out: dict, apply: boo
                              WHERE (hq_source->>'report_id')::bigint = ANY(%s) AND location_precision IS DISTINCT FROM 'exact'""", (hidden,))
         if touched:
             conn.execute("SELECT esg.recompute_primary(id) FROM unnest(%s::bigint[]) AS t(id)", (sorted(touched),))
-            # A signal about a figure that was corrected, moved or held is judged again by the next reflag.
-            conn.execute("""UPDATE esg.flags SET rules_version = %s WHERE company_id = ANY(%s) AND status = 'open' AND rules_version >= %s
-                               AND code IN ('YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT')""", (RULES_VERSION - 1, sorted(touched), RULES_VERSION))
+        out["signals"] += _renew_signals(conn, ids, settled)
         conn.execute("UPDATE esg.companies SET audit_version = %s WHERE id = ANY(%s) AND audit_version <> %s", (VERSION, ids, VERSION))
     return corrected
+
+
+def _renew_signals(conn: psycopg.Connection, ids: list[int], settled: dict[int, tuple[list[dict], dict]]) -> int:
+    """Make the stored signals about these companies' numbers say what the figures say now (number_signals.py): write the new
+    ones, rewrite those that changed, and file the ones nothing supports any more as notes for reviewers. A signal that a
+    reviewer has settled stays as it is and is not raised again. Returns how many were written, rewritten or filed."""
+    from .flags import RULES_VERSION
+    from .number_signals import CODES, SCOPE2, from_figures, still_nil
+    if not has_column(conn, "flags", "rules_version"):
+        return 0
+    stored: dict[int, list[dict]] = {}
+    for f in conn.execute("""SELECT f.id, f.company_id, f.code, f.status, f.severity, f.title, f.detail, f.metric_id, f.report_id, f.rules_version, m.metric, m.fiscal_year
+                               FROM esg.flags f LEFT JOIN esg.metrics m ON m.id = f.metric_id
+                              WHERE f.company_id = ANY(%s) AND f.code = ANY(%s) ORDER BY f.id""", (ids, list(CODES))).fetchall():
+        stored.setdefault(f["company_id"], []).append(f)
+    changed = 0
+    for cid in sorted({*stored, *settled}):
+        rows, holds = settled.get(cid, ([], {}))
+        have: dict[tuple, list[dict]] = {}
+        for f in stored.get(cid, []):
+            have.setdefault((f["code"], "ghg_scope2" if f["metric"] in SCOPE2 else f["metric"], f["fiscal_year"]), []).append(f)
+        kept: set[int] = set()
+        for s in from_figures(rows, holds):
+            same = have.get(s.key, [])
+            if any(f["status"] != "open" for f in same):
+                kept.update(f["id"] for f in same if f["status"] != "open")
+                continue
+            if not same:
+                conn.execute("""INSERT INTO esg.flags (company_id, report_id, metric_id, code, severity, title, detail, evidence, rules_version)
+                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""", (cid, s.report_id, s.metric_id, s.code, s.severity, s.title, s.detail, Jsonb(s.evidence), RULES_VERSION))
+                changed += 1
+                continue
+            f = same[0]
+            kept.add(f["id"])
+            if (f["severity"], f["title"], f["detail"], f["metric_id"], f["report_id"], f["rules_version"]) != (s.severity, s.title, s.detail, s.metric_id, s.report_id, RULES_VERSION):
+                conn.execute("""UPDATE esg.flags SET severity = %s, title = %s, detail = %s, evidence = %s, metric_id = %s, report_id = %s, rules_version = %s WHERE id = %s""",
+                             (s.severity, s.title, s.detail, Jsonb(s.evidence), s.metric_id, s.report_id, RULES_VERSION, f["id"]))
+                changed += 1
+        gone = [f["id"] for fs in have.values() for f in fs if f["status"] == "open" and f["id"] not in kept and not (f["code"] == "SCOPE1_NIL" and still_nil(f, rows, holds))]
+        if gone:
+            conn.execute("UPDATE esg.flags SET code = 'READING_CHECK', severity = 'info', rules_version = %s WHERE id = ANY(%s)", (RULES_VERSION, gone))
+            changed += len(gone)
+    return changed
 
 
 def save_filing(conn: psycopg.Connection, filing, source: str) -> dict:
