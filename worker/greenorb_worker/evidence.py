@@ -277,7 +277,8 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
         there = _numbers([t for t, x in zip(tokens, kinds) if x == "n"])
         if not there or set(own) & set(there) or not n0 or not (1 / 300 < (there[0] or 1e-9) / n0 < 300):
             continue
-        if len(own) == len(there) >= 2 and own[0] and there[0] and any(all(b and abs(a / b / f - 1) < 0.02 or a and abs(b / a / f - 1) < 0.02 for a, b in zip(own, there) if a and b) for f in _SAME_IN_ANOTHER_UNIT):
+        # (The line of one of them can go on with the table beside it: the columns that both have are compared.)
+        if min(len(own), len(there)) >= 2 and own[0] and there[0] and any(all(b and abs(a / b / f - 1) < 0.02 or a and abs(b / a / f - 1) < 0.02 for a, b in zip(own, there) if a and b) for f in _SAME_IN_ANOTHER_UNIT):
             continue                   # the same row in another unit (gigajoules, then megawatt-hours)
         found += 1
     if found == 1 and metric.startswith("ghg_scope2") and re.search(r"location", " ".join(lines), re.I) and re.search(r"market", " ".join(lines), re.I):

@@ -698,6 +698,10 @@ def test_tons_that_are_short_tons():
     ad = [_line(5 + n, 20 + n, 25, "waste_generated", f"Total waste generated {n} | 1,850", {2019: (1850.0 * f, "1,850")}) for n, f in enumerate((1, 1, 0.907185))]
     assert {round(v) for v, _ in tons_or_tonnes([r for rs in ad for r in rs]).values()} == {1850}
     assert not tons_or_tonnes(ad[0] + ad[2])                                                               # one against one: nothing says which
+    # Once it is put right, the caption of that one page still says "short tons": the answer has to stay the same.
+    again = [{**r, "value": 1850.0} for rs in ad for r in rs]
+    page = {again[2]["id"]: 1850 * 0.90718474}
+    assert not tons_or_tonnes(again) and {round(v) for v, _ in tons_or_tonnes(again, page).values()} == {1850}
 
 
 def test_a_part_printed_under_the_total_of_the_next_page():

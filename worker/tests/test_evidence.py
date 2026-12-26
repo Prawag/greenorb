@@ -905,3 +905,14 @@ def test_fresh_water_under_the_total():
     assert contradiction("Total Water Withdrawn Freshwater", "water_withdrawal")                              # AES: 742.88 of 2,758.67 million m3
     assert not contradiction("Total water withdrawal (fresh water and sea water)", "water_withdrawal")
     assert not contradiction("Total water withdrawal", "water_withdrawal")
+
+
+def test_the_same_energy_in_two_units_beside_another_table():
+    """Aarti Industries: megawatt-hours above, gigajoules below, and the emissions to the right of the second table."""
+    page = ["Energy Consumption (in Mwh)", "Source FY 2020-21 FY 2021-22 FY 2022-23", "Coal 1475188 1620382 1863436", "Total Energy 1740643 1941577 2189064",
+            "Energy consumption (in GJ)", "Source FY 2020-21 FY 2021-22 FY 2022-23 Unit FY 2020-21 FY 2021-22 FY 2022-23", "Coal 53,10,678 58,33,376 67,08,371",
+            "Total Energy 62,66,316 69,89,677 7,880,630 Scope 1+2 Emission tCO2e 621,075 7,17,366 8,20,180"]
+    k = see(page, "Total Energy | 1740643 1941577 2189064", "2189064", 2023, "energy_total", factor=1.0)
+    assert k.whole, k.why
+    page[-1] = "Total Energy 22,66,316 19,89,677 4,880,630 Scope 1+2 Emission tCO2e 621,075 7,17,366 8,20,180"
+    assert not see(page, "Total Energy | 1740643 1941577 2189064", "2189064", 2023, "energy_total", factor=1.0).whole

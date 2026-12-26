@@ -71,7 +71,7 @@ def test_two_agree_against_a_third():
 def test_an_amount_whose_scale_was_lost_still_tells():
     """Coal India: 2,833.05 and 2,915.47 lakh kilolitres at 0.041 and 0.020: one is worked out from the water withdrawn."""
     q = "Water intensity per rupee of turnover (Total water consumption / Revenue from operations)"
-    rows = [row("water_consumption", 2024, 2833.05, 29), row("water_consumption", 2025, 2915.47, 29), row("intensity_water_revenue", 2024, 4100, 29, "0.041", quote=q),
+    rows = [row("water_consumption", 2024, 2833.05, 29), row("water_consumption", 2025, 2915.47, 29), row("intensity_water_revenue", 2024, 4100, 29, "0.041", quote=q), row("water_withdrawal", 2024, 585344300, 29),
             row("intensity_water_revenue", 2025, 2000, 29, "0.020", quote=q), row("revenue", 2025, 143369, 4), row("ghg_scope12_total", 2024, 34666203, 31), ghg(2024, 243.51, 31, "243.51")]
     assert held(rows, unsure=[rows[0]["id"], rows[1]["id"]]) == {("intensity_water_revenue", 2024)}
 
@@ -200,3 +200,14 @@ def test_a_report_dated_anew_stays_as_it_is():
         r["report_year"] = 2025
     two = settle(rows, country="India", today=2026, look_at=see_)
     assert (two.holds, two.reports, two.years, two.values) == ({}, {}, {}, {})
+
+
+def test_a_whole_report_in_the_wrong_unit():
+    """Dabur's form for 2021-22 heads 0.0096 with "GJ per rupee" and 0.007 with kl per rupee: it means a thousand rupees. The
+    next form says 0.93 GJ and 1.57 kl per lakh, and the turnover is 10,889 crore for the group."""
+    rows = [row("energy_total", 2022, 217800, 22), row("intensity_energy_revenue", 2022, 26667, 22, "0.0096"), row("water_consumption", 2022, 577594, 22), row("intensity_water_revenue", 2022, 70000, 22, "0.007"),
+            row("energy_total", 2021, 201000, 22), row("intensity_energy_revenue", 2021, 27500, 22, "0.0099"), row("revenue", 2022, 10889, 5),
+            row("energy_total", 2022, 211691, 33, report=2), row("intensity_energy_revenue", 2022, 25.833, 33, "0.93", 2), row("water_consumption", 2022, 1285180, 33, report=2), row("intensity_water_revenue", 2022, 157, 33, "1.57", 2)]
+    out = turnover_holds(rows, {})
+    assert {(r["metric"], r["fiscal_year"], r["report_id"]) for r in rows if r["id"] in out} == {
+        ("intensity_energy_revenue", 2022, 1), ("intensity_energy_revenue", 2021, 1), ("intensity_water_revenue", 2022, 1), ("revenue", 2022, 1)}
