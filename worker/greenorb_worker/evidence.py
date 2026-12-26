@@ -337,6 +337,8 @@ def adds_to_a_total(lines: list[str], i: int, label: str, raw: str) -> bool:
     here = values(lines[i])
     if not n or n not in here or not _SOURCE.search(re.sub(r"\([^()]*\)", " ", label)):
         return False
+    if scopes_in(label) and len({w.lower() for w in _SOURCE.findall(label)}) >= 3:
+        return False                                     # "purchased electricity, steam, heating, and cooling" is what Scope 2 means
     if (mine := scopes_in(label)) and not _METHOD.search(label):
         for j in (i - 1, i + 1):                         # "Scope 2 - electricity 70 | Scope 2 - district heating 1,200": one source each
             words = re.split(r"(?<!scope )(?<!scope)\d", lines[j], maxsplit=1, flags=re.I)[0] if 0 <= j < len(lines) else ""

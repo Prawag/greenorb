@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .metrics import HYPHENS
 from .pdf import Document
 
 ASSURERS = [
@@ -259,7 +260,7 @@ def detect_claims(doc: Document, company_name: str | None = None) -> Claims:
     name_re = _name_pattern(company_name)
     own_years: list[tuple[int, int, str]] = []
     for p in doc.pages:
-        t = p.text
+        t = p.text.translate(HYPHENS)
         c.pages_scanned += 1
         if len(t.strip()) >= 200:
             c.pages_with_text += 1

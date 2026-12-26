@@ -1021,3 +1021,16 @@ def test_what_the_released_layouts_must_not_release():
     assert see(daikin, "(Scope1) | 220 220 220", "220", 2018, factor=1000).label == "part"
     water = ["Year 2023 2022", "Total volume of water withdrawal (in kilolitres) 145665 122474", "Total volume of water consumption (in kilolitres) 145665 122474"]
     assert see(water, "Total volume of water withdrawal (in kilolitres) 145665 122474 Total volume of water consumption (in kilolitres) 145665", "145665", 2023, "water_consumption", method="llm").label == "total"
+
+
+def test_printed_hyphens_are_hyphens():
+    """Autodesk's "Location‑based" and "Market‑based" rows are two ways to count one thing, not two sources of it."""
+    from greenorb_worker.evidence import adds_to_a_total
+    from greenorb_worker.metrics import HYPHENS, match_metric
+    assert match_metric("Scope 2 Location‑based: Indirect emissions") == "ghg_scope2_location" and match_metric("Scope 2 (market‑based)") == "ghg_scope2_market"
+    means = "Indirect emissions from the use of purchased electricity, steam, heating, and cooling"
+    page = [f"Scope 2 Location‑based: {means} 11,100 10,200 9,000", f"Scope 2 Market‑based: {means} 101 102 97"]
+    assert not adds_to_a_total([x.translate(HYPHENS) for x in page], 0, page[0].translate(HYPHENS).split(" 11,")[0], "11,100")
+    assert not adds_to_a_total([f"Scope 2: {means} 11,100", f"Scope 2, restated: {means} 10,900"], 0, f"Scope 2: {means}", "11,100")
+    parts = ["Scope 2 - electricity 70", "Scope 2 - district heating 1,200"]
+    assert adds_to_a_total(parts, 0, "Scope 2 - electricity", "70")
