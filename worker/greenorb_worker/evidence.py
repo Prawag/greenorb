@@ -647,11 +647,8 @@ def label_elsewhere(lines: list[str], i: int, raw: str, label: str, wants: set[i
     said = [w for w in words_of(label) if len(w) >= 3]
     if not wants:                             # a scope is named by its number, which no other row has; "water" is in many
         return False
-    behind = re.split(r"(?<![A-Za-z])\d[\d.,]*\s?%?", lines[i].partition(raw)[2])[-1]
-    behind = lines[i].partition(raw)[2] if scopes_in(lines[i].partition(raw)[2]) and not _figures(re.sub(r"^[\s\d.,%–—*()-]+", "", lines[i].partition(raw)[2])) else behind
-    behind = re.sub(r"^[\s\d.,%–—*()-]+", "", behind)
-    theirs = set(words_of(behind))
-    if said and len(theirs & set(said)) >= max(1, 0.75 * len(set(said))) and scopes_in(behind) == wants:
+    behind = re.sub(r"^[\s\d.,%–—*()-]+", "", lines[i].partition(raw)[2])        # after the last number of its run
+    if said and not _figures(behind) and scopes_in(behind) == wants and len(set(words_of(behind)) & set(said)) >= 0.75 * len(set(said)):
         return True
     above = lines[i - 1] if i else ""
     own = lines[i].partition(raw)[0]
