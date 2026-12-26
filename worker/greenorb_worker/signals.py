@@ -22,9 +22,11 @@ _SUSTAIN_CTX = re.compile(r"ghg|greenhouse|emission|sustainab|brsr|non-financial
 _LEVEL = re.compile(r"\b(reasonable|limited|moderate)\s+(?:level\s+of\s+)?assurance\b", re.I)
 _COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required|if(?!\s+yes))\b", re.I)
 # "a conclusion based on reasonable assurance" is what a review does not give; "limited or reasonable assurance" is at least limited.
-_NOT_GIVEN = re.compile(r"\bconclusion\s+based\s+on\s+(?:a\s+)?$", re.I)
+_NOT_GIVEN = re.compile(r"\bconclusion\s+based\s+on\s+(?:a\s+)?$|\brequirements?\s+(?:for|of)\s+(?:a\s+)?$|\bno\s+$", re.I)
+_AN_ENGAGEMENT = re.compile(r"\b(?:an?|every|any)\s+$", re.I)             # "a reasonable assurance engagement", of which nobody says that it was done
+_DONE = re.compile(r"\b(?:our|we|undert\w+|perform\w*|conduct\w*|carr\w+\s+out|complet\w+|engag\w+)\b", re.I)
 _AT_LEAST_LIMITED = re.compile(r"\b(?:limited|moderate)\s*(?:and|or|/|,|\s)+$", re.I)
-_OTHER_ASSURANCE = re.compile(r"\binternal\s+(?:financial\s+)?controls?\b|\bquality\s+(?:control|management)\b|\bfinancial\s+(?:statements?|reporting)\b|\bsecretarial\b|\bsafeguard\w*|\bfrauds?\b|\bassets\b|\bESEF\b", re.I)
+_OTHER_ASSURANCE = re.compile(r"\binternal\s+(?:financial\s+)?controls?\b|\bquality\s+(?:control|management)\b|\bfinancial\s+(?:statements?|reporting)\b|\bsecretarial\b|\bsafeguard\w*|\bfrauds?\b|\bassets\b|\bESEF\b|\baudit\b|\b(?:annual|consolidated)\s+accounts\b|\brisk\s+(?:exposures?|management)\b|\bobjectives\b", re.I)
 _DATA = re.compile(r"\bghg\b|greenhouse|emission|\bscopes?\s*[123]|\bbrsr\b|\besg\b|non-financial|sustainability\s+(?:information|report|statement|data|disclosure|indicator|metric)|\bindicators?\b|\bmetrics\b|subject\s+matter", re.I)
 _NONE = re.compile(
     r"no\s+(?:independent\s+)?(?:external\s+)?(?:assessment|assurance)[^.]{0,60}?has\s+been\s+(?:carried\s+out|undertaken|obtained)|"
@@ -67,7 +69,8 @@ def assurance_said(text: str) -> tuple[str, int, int] | None:
             continue                                            # about the accounts, or about what a sustainability bond was spent on
         a, b = _sentence(text, m.start(), m.end())
         before, after = text[max(a, m.start() - 130): m.start()], text[m.end(): m.end() + 160]
-        if _COMPARED.search(before) or level == "reasonable" and _NOT_GIVEN.search(before) or re.match(r"\s*(?:engagement\s+)?(?:had|would)\b", after, re.I):
+        if _COMPARED.search(before) or level == "reasonable" and _NOT_GIVEN.search(before) or re.match(r"\s*(?:engagement\s+)?(?:had|would)\b|\s+is\s+a\s+high\s+level", after, re.I) \
+                or level == "reasonable" and re.match(r"\s+engagement\b", after, re.I) and _AN_ENGAGEMENT.search(before) and not _DONE.search(before[-70:]):
             continue                                            # "less in extent than for a reasonable assurance engagement", "is not required to undertake"
         if re.search(r"\bwhether\b", before, re.I) and re.match(r"[^?]{0,120}\?\s*(?:\(\s*Y(?:es)?\s*/\s*No?\s*\)\s*)?No\b", after, re.I):
             continue                                            # "Whether the company has undertaken reasonable assurance of the BRSR Core? No"
