@@ -423,14 +423,19 @@ def test_stored_levels_of_assurance_are_judged_again_once(conn):
     c, ferrari = _report(conn, "Ferrari Like Co", status="processed", fiscal_year=2024)
     _, without = _report(conn, "Trimmed Co", status="processed", fiscal_year=2024)
     _, true = _report(conn, "Core Co", status="processed", fiscal_year=2024)
+    _, small = _report(conn, "Trimmed Limited Co", status="processed", fiscal_year=2024)
+    _, bond = _report(conn, "Bond Co", status="processed", fiscal_year=2024)
     conn.execute("UPDATE esg.reports SET assurance_level = 'reasonable', assurance_page = 9, assurance_provider = 'KPMG' WHERE id = ANY(%s)", ([ferrari, without, true],))
+    conn.execute("UPDATE esg.reports SET assurance_level = 'limited', assurance_page = 4 WHERE id = ANY(%s)", ([small, bond],))
+    _page(conn, c, bond, 4, "Based on the limited assurance procedures conducted, the proceeds of the Sustainability Bonds were used as described.")
     _page(conn, c, ferrari, 9, LIMITED_STATEMENT + " Deloitte")
     _page(conn, c, true, 9, LIMITED_STATEMENT)
     _page(conn, c, true, 20, "15. Type of assurance obtained: Reasonable assurance for BRSR Core indicators, DNV")
     level = lambda r: tuple(conn.execute("SELECT assurance_level, assurance_page, assurance_provider FROM esg.reports WHERE id = %s", (r,)).fetchone().values())  # noqa: E731
     assert db.recheck_assurance(conn, apply=False)["reasonable -> limited"] >= 1 and level(ferrari)[0] == "reasonable"             # a dry run
     assert db.recheck_assurance(conn, apply=True)
-    assert level(ferrari) == ("limited", 9, "Deloitte") and level(true) == ("reasonable", 20, "DNV") and level(without) == ("unknown", None, None)
+    assert level(ferrari) == ("limited", 9, "Deloitte") and level(true) == ("reasonable", 20, "DNV")
+    assert level(without) == ("unknown", 9, "KPMG") and level(small) == ("limited", 4, None) and level(bond) == ("unknown", None, None)
     assert db.recheck_assurance(conn, apply=True) is None                                                                            # once
 
 

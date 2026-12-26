@@ -96,7 +96,8 @@ SELECT m.*
 
 -- Products read from the company's own reports.
 CREATE OR REPLACE VIEW esg.public_products AS
-SELECT p.* FROM esg.products p JOIN esg.reports r ON r.id = p.report_id WHERE r.status <> 'misfiled';
+SELECT p.* FROM esg.products p JOIN esg.reports r ON r.id = p.report_id WHERE r.status <> 'misfiled'
+   AND p.name !~ '^\s*\d{4,}';            -- the industry code of the row, read as its name ("28259 and")
 
 -- "No Scope 3 total" meant that GreenOrb had not read one. That is a note on our reading, not a fact about the company's
 -- report; that a report says itself it was not assured stays one.
