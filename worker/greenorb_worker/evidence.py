@@ -337,6 +337,11 @@ def adds_to_a_total(lines: list[str], i: int, label: str, raw: str) -> bool:
     here = values(lines[i])
     if not n or n not in here or not _SOURCE.search(re.sub(r"\([^()]*\)", " ", label)):
         return False
+    if (mine := scopes_in(label)) and not _METHOD.search(label):
+        for j in (i - 1, i + 1):                         # "Scope 2 - electricity 70 | Scope 2 - district heating 1,200": one source each
+            words = re.split(r"(?<!scope )(?<!scope)\d", lines[j], maxsplit=1, flags=re.I)[0] if 0 <= j < len(lines) else ""
+            if scopes_in(words) == mine and _SOURCE.search(words) and not _METHOD.search(words) and not re.search(r"\btotal\b", f"{words} {label}", re.I) and len(values(lines[j])) == len(here):
+                return True
     back = len(here) - here.index(n)                     # columns counted from the right: an early year can be blank
     summed, rows = n, 0
     for line in lines[i + 1: i + 9]:
@@ -1322,6 +1327,14 @@ def one_gas(lines: list[str], i: int, own: str) -> str | None:
     1,000 | Direct N2O emissions 1,000". Where the other gases print nothing, carbon dioxide is all there is."""
     if _ITS_GAS.match(own):
         return f"one gas only ({_OTHER_GAS.search(own).group(0)})"
+    if scopes_in(own) == {1} and not re.search(r"\btotal\b", own, re.I):
+        # Daikin: "Energy-induced CO2 830 860 | (Scope1) 220 220 | (Scope2) 620 640 | HFC (Scope1) 180 160 | PFC (Scope1) 290 300".
+        split = lambda line: re.split(r"(?<![\w.,])(?<!scope )(?<!scope)(?=\d)", line, maxsplit=1, flags=re.I)  # noqa: E731
+        amounts = lambda line: _numbers((split(line) + [""])[1].split())  # noqa: E731
+        gases = [v for j in range(max(0, i - 8), min(len(lines), i + 9)) if j != i and scopes_in(split(lines[j])[0]) == {1} and _OTHER_GAS.search(split(lines[j])[0]) and (v := amounts(lines[j]))]
+        mine = amounts(lines[i])
+        if gases and mine and mine[0] < sum(v[0] for v in gases):
+            return "carbon dioxide from energy only: the other gases have Scope 1 rows of their own"
     if not _CO2_ALONE.search(own):
         return None
     for j in range(max(0, i - 3), min(len(lines), i + 9)):
@@ -1339,6 +1352,7 @@ _PART_OF = re.compile(r"\b\d{1,3}(?:\.\d+)?\s?%\s+of\s+(?:[\w'’-]+\s+){0,4}?(?
 _AVOIDED = re.compile(r"\b(?:reductions?|savings?)\s+(?:resulting\s+|achieved\s+)?(?:from|through|by|due\s+to)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was)\b|\b(?:emissions?|co2e?|carbon|ghg\))\s+(?:savings?|reductions?)\b[^.;]{0,60}?\b(?:reached|amount\w*|total(?:l?ed|s)?|were|was|equal\w*|estimated)\b|\breduction\s+effects?\b|\bavoidance\b|\b(?:emissions?|co2e?)\s+(?:savings?|avoided|reductions?)\s+of\b|\bsavings?\s+of\b", re.I)
 
 
+_AVOIDED_TITLE = re.compile(r"\b(?:emissions?|co\s?2\w*|ghgs?)\s+(?:avoided|saved|prevented)\b|\bavoided\s+(?:emissions?|co\s?2\w*|ghgs?)\b", re.I)
 _REDUCTION_TITLE = re.compile(r"\b(?:reductions?|savings?|avoided(?:\s+emissions)?)\b[^.;:\d]{0,25}\(\s*(?:in\s+)?(?:[kM]?t|mt|metric|tonnes?|tons?|thousands?|kilo\w*)\b[^)]*\)(?!\s*[-–—|]?\s*[\d(])", re.I)
 _REDUCTION_SUM = re.compile(r"\btotal\s+(?:(?:ghg|co2e?|carbon|emissions?|of)\s+){0,3}(?:reductions?|savings?|avoided)\b[^\d%]{0,25}(\d[\d.,]*)(?!\s*%)", re.I)
 
@@ -1735,7 +1749,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = f"an intensity: the table is in \"{hit[:60]}\""
         if not says and out.line is not None and (hit := share_below(lines, out.line)):
             says = f"one of the parts: the page prints it as {hit}"
-        if not says and metric in _OTHER_WATER and _OTHER_WATER[metric][0].search(label) and not _OTHER_WATER[metric][1].search(said):
+        if not says and metric in _OTHER_WATER and _OTHER_WATER[metric][0].search(label) and not _OTHER_WATER[metric][1].search(said) \
+                and not any(raw in x and _OTHER_WATER[metric][1].search(x) for j, x in enumerate(lines) if j != out.line):      # often both are one number, in two rows
             says = _OTHER_WATER[metric][2]
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
@@ -1820,6 +1835,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
         if head and _INTENSITY_TITLE.search(head.title) and not an_amount_all_the_same(lines, head.line, unit_cell if table else "", family):
             out.label, out.why["label"] = "part", f"an intensity: the table is headed \"{' '.join(head.title.split()[-6:])}\""
+        if head and out.label == "total" and _AVOIDED_TITLE.search(head.title):
+            out.label, out.why["label"] = "part", "what was avoided, not what was emitted"         # "Greenhouse gas emissions avoided 2023 2022 | Scope 2 - electricity 70.3" (Banco BPM)
         alone = out.line is not None and len(_numbers(_row_cells(lines, out.line, raw, table, parts, line_row)[0])) == 1
         if out.label == "total" and alone and re.fullmatch(r"\(?\d{1,2}\)?", raw) and match_row_unit(unit_cell if table else str(row.get("raw_unit") or ""), family) is None:
             out.label = "extra"                # "all other indirect GHG emissions (Scope 3) | 18": the number of a note

@@ -1007,3 +1007,17 @@ def test_a_remark_about_water_stress_in_the_first_table():
     assert see(first, row, "1,48,93,599", 2023, "water_withdrawal").label == "total"
     second = ["3. Water withdrawal, consumption and discharge in areas of water stress (in kiloliters):", *first[2:]]
     assert see(second, row, "1,48,93,599", 2023, "water_withdrawal").label == "part"
+
+
+def test_what_the_released_layouts_must_not_release():
+    """Read after the check that released them: three rows that are not the company's Scope 1 or 2."""
+    bpm = ["Greenhouse gas emissions avoided Unit 2023 2022 2021", "Scope 1 - natural gas** t CO2eq 41.8 25.9 25.9", "Scope 2 - electricity*** t CO2eq 70.3 55.0 169.5", "Scope 3 - commuting t CO2eq 1,229.5 1,349.3 1,736.3"]
+    assert see(bpm, "Scope 2 - electricity*** | t CO2eq | 70.3 55.0 169.5", "70.3", 2023, "ghg_scope2").label == "part"
+    heat = ["GHG emissions Unit 2023 2022", "Scope 2 - electricity t CO2eq 7,030 5,500", "Scope 2 - district heating t CO2eq 1,200 1,100"]
+    assert see(heat, "Scope 2 - electricity | t CO2eq | 7,030 5,500", "7,030", 2023, "ghg_scope2").label == "part"
+    both = ["GHG emissions Unit 2023 2022", "Scope 2 - electricity (location-based) t CO2eq 7,030 5,500", "Scope 2 - electricity (market-based) t CO2eq 1,200 1,100"]
+    assert see(both, "Scope 2 - electricity (location-based) | t CO2eq | 7,030 5,500", "7,030", 2023, "ghg_scope2_location").label == "total"
+    daikin = ["2018 2019 2020", "Energy-induced CO2 830 860 720", "(Scope1) 220 220 220", "(Scope2) 620 640 500", "HFC (Scope1) 180 160 100", "PFC (Scope1) 290 300 240", "Unit: 1,000 tons-CO2"]
+    assert see(daikin, "(Scope1) | 220 220 220", "220", 2018, factor=1000).label == "part"
+    water = ["Year 2023 2022", "Total volume of water withdrawal (in kilolitres) 145665 122474", "Total volume of water consumption (in kilolitres) 145665 122474"]
+    assert see(water, "Total volume of water withdrawal (in kilolitres) 145665 122474 Total volume of water consumption (in kilolitres) 145665", "145665", 2023, "water_consumption", method="llm").label == "total"
