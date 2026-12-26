@@ -47,7 +47,7 @@ def plan(companies: list[dict]) -> dict[str, list]:
             out["country"].append((c["id"], c["name"], c["country"], f["country"]))
         if f.get("city") and (at := locate(f"{f['city']}, {f['country'] or c['country'] or ''}")) and (at.city, at.state or None) != (c.get("hq_city"), c.get("hq_state") or None):
             out["city"].append((c["id"], c["name"], c.get("hq_city"), at))
-        if f.get("sector") and not c.get("sector"):
+        if f.get("sector") and f["sector"] != c.get("sector"):
             out["sector"].append((c["id"], c["name"], f["sector"]))
         new = [a for a in f["also_known_as"] if a not in (c["aliases"] or []) and a != c["name"]]
         if new:

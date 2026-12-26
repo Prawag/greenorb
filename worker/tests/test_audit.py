@@ -881,3 +881,13 @@ def test_a_total_that_covers_more_of_the_group_than_the_scopes_beside_it():
     assert a_total_of_another_scope([*form, {**total, "value": 38_100_000.0}]) == {}                                   # the same thing, rounded
     assert a_total_of_another_scope([*form, r(4, "ghg_scope2_location", 9_000_000, 7), total]) == {}                  # counted another way
     assert a_total_of_another_scope([*form, {**total, "report_id": 128}]) == {}                                       # its own table: other checks
+
+
+def test_data_centres_are_larger_than_offices():
+    """Alphabet's 5.9 million tonnes by location (2020) and 22 million m3 are true; a bank's would be a lost scale."""
+    from greenorb_worker.audit import office_ceiling, Point, sector_holds, water_out_of_scale
+    google = [Point(1, 2020, 5_865_095.0)]
+    assert sector_holds(google, "ghg_scope2_location", "IT and software") == {} and list(sector_holds(google, "ghg_scope2_location", "Banks")) == [1]
+    assert list(sector_holds(google, "ghg_scope1", "IT and software")) == [1] and office_ceiling("ghg_scope1", "Chemicals") is None
+    water = [{"id": 2, "metric": "water_withdrawal", "fiscal_year": 2020, "value": 21_535_000.0}]
+    assert water_out_of_scale(water, "IT and software") == {} and list(water_out_of_scale(water, "Banks")) == [2]

@@ -102,6 +102,16 @@ OFFICE_SECTORS = re.compile(r"bank|financ|insur|asset\s+manag|capital\s+markets|
 OFFICE_WATER = 15e6             # m3: Bank of America, with 213,000 people, uses 6 million
 OFFICE_CEILING = {"ghg_scope1": 1_000_000, "ghg_scope2": 3_000_000, "ghg_scope2_location": 3_000_000,
                   "ghg_scope2_market": 3_000_000, "ghg_scope12_total": 4_000_000}
+# The largest run data centres as well: Alphabet used 5.9 million tonnes of electricity by location in 2020, and 22 million m3.
+DATA_CENTRES = re.compile(r"software|it\s+services|information\s+technology|\btechnology\b", re.I)
+
+
+def office_ceiling(metric: str, sector: str | None) -> float | None:
+    """The most a company of this sector can plausibly emit (or, for water, use); None where the sector says nothing."""
+    if not sector or not OFFICE_SECTORS.search(sector):
+        return None
+    ceiling = OFFICE_WATER if metric in ("water_withdrawal", "water_consumption") else OFFICE_CEILING.get(metric)
+    return ceiling * (1 if metric == "ghg_scope1" or not DATA_CENTRES.search(sector) else 10 if metric.startswith("ghg") else 5) if ceiling else None
 
 
 @dataclass
@@ -568,8 +578,8 @@ def one_year_twice(rows: list[dict]) -> dict[int, str]:
 
 
 def sector_holds(points: list[Point], metric: str, sector: str | None) -> dict[int, str]:
-    ceiling = OFFICE_CEILING.get(metric)
-    if not ceiling or not sector or not OFFICE_SECTORS.search(sector):
+    ceiling = office_ceiling(metric, sector)
+    if not ceiling:
         return {}
     return {p.id: f"{p.value:,.0f} t is more than any company in {sector} emits from its own operations; probably financed "
                   "emissions or another unit." for p in points if not p.verified and p.value > ceiling}
@@ -1389,11 +1399,10 @@ def water_out_of_scale(rows: list[dict], sector: str | None) -> dict[int, str]:
     """Water that cannot be the company's: 93.8 million m3 for the offices of a registrar (it read litres as kilolitres), or
     5,841 m3 for a miner that emits 30 million tonnes (it printed lakhs of kilolitres and did not say so)."""
     out: dict[int, str] = {}
-    office = bool(sector and OFFICE_SECTORS.search(sector))
     for r in rows:
         if r["metric"] not in ("water_withdrawal", "water_consumption") or not r["value"] or r.get("verified"):
             continue
-        if office and r["value"] > OFFICE_WATER:
+        if (most := office_ceiling(r["metric"], sector)) and r["value"] > most:
             out[r["id"]] = f"{r['value']:,.0f} m3 is more than any company in {sector} uses: the unit is in doubt."
             continue
         emitted = max((o["value"] for o in rows if o["metric"] in ("ghg_scope12_total", "ghg_scope1") and abs(o["fiscal_year"] - r["fiscal_year"]) <= 1), default=0)
@@ -1405,8 +1414,8 @@ def water_out_of_scale(rows: list[dict], sector: str | None) -> dict[int, str]:
 def doubtful_for_office(metric: str, value: float, sector: str | None) -> str | None:
     """A correction that makes a bank or software firm emit more than a third of its sector's ceiling is not made: the
     unit printed in the report is likelier wrong (Bank of Beijing: "177.6", counted in "10,000 tons", is 1.8 Mt)."""
-    ceiling = OFFICE_CEILING.get(metric)
-    if ceiling and sector and OFFICE_SECTORS.search(sector) and value > ceiling / 3:
+    ceiling = office_ceiling(metric, sector)
+    if ceiling and value > ceiling / 3:
         return f"With the printed unit applied it would be {value:,.0f} t, more than a company in {sector} is likely to emit; the unit is in doubt."
     return None
 
