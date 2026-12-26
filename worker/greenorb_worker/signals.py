@@ -17,8 +17,8 @@ ASSURER_RE = re.compile(r"\b(" + "|".join(re.escape(a) for a in sorted(ASSURERS,
 _SUSTAIN_CTX = re.compile(r"ghg|greenhouse|emission|sustainab|brsr|non-financial|esg|isae\s*3410|isae\s*3000|aa1000|environmental", re.I)
 # The levels of assurance. Every statement of limited assurance also names the other one, to say that it is not that: "the level of
 # assurance obtained in a limited assurance engagement is substantially lower than the assurance that would have been obtained
-# had a reasonable assurance engagement been performed". Of 17 companies shown with reasonable assurance on 26 Dec, seven had
-# limited (Ferrari, Fertiglobe, Covivio).
+# had a reasonable assurance engagement been performed". On 26 Dec, 90 of the 166 companies shown with reasonable assurance had
+# limited (Ferrari, Fertiglobe, Covivio), or their page spoke of internal controls.
 _LEVEL = re.compile(r"\b(reasonable|limited|moderate)\s+(?:level\s+of\s+)?assurance\b", re.I)
 _COMPARED = re.compile(r"\b(?:than|less|lower|lesser|narrower|smaller|relative\s+to|had|rather|whereas|compared|higher|greater|opposed|contrast|would|might|could|unlike|not|neither|nor|without|required|if(?!\s+yes))\b", re.I)
 # "a conclusion based on reasonable assurance" is what a review does not give; "limited or reasonable assurance" is at least limited.
