@@ -1045,6 +1045,7 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"], everyone: list[dic
       its row           another year of the same row is confirmed that way, so the row is the total and in this unit
       the sum           Scope 1 + Scope 2 = the total printed in the same report, so all three are what they are called
       the energy        Scope 1 + 2 per MWh of the energy used is what fuel and grids emit, so no scale was lost
+      its neighbours    a proven figure of the same measure, up to three years away, is at the same level: the same unit
     """
     out: dict[int, set[str]] = {r["id"]: second.settles(r) for r in rows}        # a second, blind reading of the page (second.py)
     newest = newest_year(everyone or rows, looks)           # a table that lost a comparison still says which year its report covers
@@ -1116,6 +1117,18 @@ def confirmations(rows: list[dict], looks: dict[int, "Look"], everyone: list[dic
                         for x in (t, a, b):
                             out[x["id"]] |= settled
         good |= {r["id"] for r in rows if r["id"] in looks and not open_questions(looks[r["id"]], out[r["id"]])}
+    # A scale is lost by the thousand, and gigajoules for megawatt-hours are 3.6 times as many: a figure at the level of the
+    # company's proven ones of the years around it is in their unit, though its own page prints none beside it.
+    level: dict[str, list[dict]] = {}
+    for r in rows:
+        if r["id"] in good and r["value"] > 0 and METRICS[r["metric"]].kind == "absolute":
+            level.setdefault(_kind(r["metric"]), []).append(r)
+    for r in rows:
+        k = looks.get(r["id"])
+        if k and k.unit in ("none", "sibling") and r["value"] > 0 and "unit" not in out[r["id"]]:
+            most = 1.5 if r["metric"] == "energy_total" else 2.5
+            if any(abs(o["fiscal_year"] - r["fiscal_year"]) <= 3 and 1 / most <= r["value"] / o["value"] <= most for o in level.get(_kind(r["metric"]), []) if o is not r):
+                out[r["id"]].add("unit")
     energy = {}
     for r in rows:
         if r["metric"] == "energy_total" and r["id"] in good and r["value"] > 0:

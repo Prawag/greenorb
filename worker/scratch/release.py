@@ -231,6 +231,14 @@ t0 = time.time()
 from greenorb_worker import directory
 from greenorb_worker import owner as OW
 ALL = db.audit_rows(conn)
+TRADE = {"ship": r"vessels?|seafarers?|bunker(?:ing)?|dry[- ]?dock\w*|tonne-?mile", "bank": r"branches|loans?|lending|mortgages?|depositors?|atms?|financed emissions", "insure": r"policyholders?|underwriting|insureds?|premiums?",
+         "pharma": r"patients?|clinical|medicines?|plasma|drugs?|vaccines?|apis?", "oil": r"barrels?|refiner(?:y|ies)|lng|flaring|crude|upstream|boe", "cement": r"clinker|cement(?:itious)?|kilns?", "steel": r"steel|blast furnaces?|smelters?|aluminium|aluminum",
+         "mine": r"tailings|ores?|mines?|mining", "power": r"turbines?|substations?|megawatts?|mw|nuclear|power plants?|transmission|grid losses", "retail": r"stores?|supermarkets?|shoppers?|merchandise", "estate": r"tenants?|gfa|landlords?|leas(?:ed|ing) area|buildings",
+         "hotel": r"guests?|hotels?|rooms?|occupied room", "air": r"aircraft|jet fuel|passengers?|flights?|airports?", "tech": r"data cent(?:er|re)s?|cloud|software|semiconductors?|wafers?|chips?", "car": r"vehicles? produced|automobiles?|dealers?|batter(?:y|ies)|cars?|tyres?|tires?",
+         "food": r"beverages?|sugar|dairy|cocoa|farmers?|crops?|breweries|beer|hectolit\w+", "chem": r"chemicals?|polymers?|fertili[sz]ers?|ammonia|resins?", "cloth": r"garments?|cotton|yarn|fabrics?|footwear|leather", "phone": r"subscribers?|base stations?|data traffic|network",
+         "paper": r"pulp|paper mills?|timber|forestry", "build": r"construction sites?|concrete|contractors?|housing units"}
+TRADE = {k: _re.compile(rf"\b(?:{v})\b", _re.I) for k, v in TRADE.items()}
+COUNTS = {}
 print("ROWS", len(ALL), f"{time.time() - t0:.0f}s")
 companies = {c["id"]: c for c in conn.execute("SELECT id, name, country, hq_city, hq_state, sector, aliases FROM esg.companies").fetchall()}
 DIRECTORY = [(c["name"], OW.core(c["name"])) for c in companies.values()]
@@ -262,6 +270,11 @@ cov = {"before": set(), "after": set()}
 for i in range(0, len(ids), 80):
     rows = [r for c in ids[i:i + 80] for r in sorted(rows_of[c], key=lambda r: (r["metric"], r["fiscal_year"], r["id"]))]
     texts = db.page_texts(conn, {(r["report_id"], r["page"]) for r in rows if r["report_id"] and r["page"]})
+    for (_r, _p), _t in texts.items():
+        _n, _pages = COUNTS.get(_r, ({}, 0))
+        for _k, _pat in TRADE.items():
+            _n[_k] = _n.get(_k, 0) + len(_pat.findall(_t or ""))
+        COUNTS[_r] = (_n, _pages + 1)
     n["chars"] += sum(map(len, texts.values()))
     mis = db.misfiled_reports(rows)
     by = {}
@@ -422,6 +435,12 @@ for i in range(0, len(ids), 80):
                 tail = why[:200] + tail
             lines.append(f"H {rule[:8]}{'/' + qn if qn else ''}|{rs[0]['name'][:22]}|{SH.get(metric, metric)}|r{rid}:{page}|{','.join(str(x['fiscal_year'])[2:] for x in xs[:5])}|{' '.join(format(float(x['value']), '.5g') for x in xs[:4])}|{r['raw_value']}|{r['raw_unit'] or ''}|{(r['quote'] or '').split(' | ')[0][:80] if ' | ' in (r['quote'] or '') else '~' + (r['quote'] or '')[:80]}|{tail}")
 KEPT = set(keep)
+_public_of = collections.Counter(r["report_id"] for r in ALL if r["id"] in KEPT)
+for _rid, (_n, _pages) in sorted(COUNTS.items()):
+    _c = companies.get(next((r["company_id"] for r in ALL if r["report_id"] == _rid), None))
+    if not _c:
+        continue
+    print(f"O {_rid}|{_c['name'][:40]}|{_c['sector'] or sector.get(_c['id'])}|{_c['country']}|{_public_of[_rid]}|" + " ".join(f"{k}:{v}" for k, v in sorted(_n.items(), key=lambda kv: -kv[1])[:4] if v) + f"|{_pages}")
 gained = {}
 for r in ALL:
     if r["report_id"] in moves and r["id"] in KEPT:
