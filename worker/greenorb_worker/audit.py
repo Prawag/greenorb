@@ -1495,11 +1495,15 @@ def beside_a_loser(rows: list[dict], found: dict[int, tuple[str, str]], apart: d
     return out
 
 
+# A row that says itself that it counts the dry regions leaves the row beside it, which does not, as the whole company's.
+_SAYS_DRY = re.compile(r"\bstress(?:ed)?\b|\bwater\s+risk\b|\bscar(?:ce|city)\b", re.I)
+
+
 def same_table_holds(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
-    """Water withdrawn and consumed stand in one table. When the withdrawal of a page turns out to be a part's (sites in
-    water-stressed areas, one of two rival tables), so is the consumption beside it, and the other way round."""
+    """Water withdrawn and consumed stand in one table. When the withdrawal of a page turns out to be a part's (a table of
+    the sites in water-stressed areas, one of two rival tables), so is the consumption beside it, and the other way round."""
     partial = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] in found
-               and (found[r["id"]][0] in ("rivals", "series") or "water-stressed" in found[r["id"]][1])}
+               and (found[r["id"]][0] in ("rivals", "series") or "water-stressed" in found[r["id"]][1] and not _SAYS_DRY.search((r.get("quote") or "")[:200]))}
     shown = {(r.get("report_id"), r.get("page")) for r in rows if r["metric"].startswith("water") and r["id"] not in found}
     return {r["id"]: "It stands in the same table as a water figure that is only a part of the company's, or lost its scale." for r in rows
             if r["metric"].startswith("water") and r["id"] not in found and r.get("page") and (r.get("report_id"), r.get("page")) in partial & shown}

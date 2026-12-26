@@ -891,3 +891,15 @@ def test_data_centres_are_larger_than_offices():
     assert list(sector_holds(google, "ghg_scope1", "IT and software")) == [1] and office_ceiling("ghg_scope1", "Chemicals") is None
     water = [{"id": 2, "metric": "water_withdrawal", "fiscal_year": 2020, "value": 21_535_000.0}]
     assert water_out_of_scale(water, "IT and software") == {} and list(water_out_of_scale(water, "Banks")) == [2]
+
+
+def test_a_row_about_dry_regions_leaves_the_total_beside_it():
+    """Dow: "Total water consumption from all areas 123,683" stands above "... from all areas with water stress 53,541". India's
+    second table says it in its heading only: there every row is a part."""
+    from greenorb_worker.audit import same_table_holds
+    row = lambda i, metric, quote: {"id": i, "metric": metric, "report_id": 1, "page": 5, "quote": quote}  # noqa: E731
+    dry = ("label", "sites in water-stressed areas only")
+    dow = [row(1, "water_consumption", "Total water consumption from all areas 123,683"), row(2, "water_consumption", "Total water consumption from all areas with water stress 53,541")]
+    assert same_table_holds(dow, {2: dry}) == {}
+    form = [row(1, "water_consumption", "Total volume of water consumption 1,498,750"), row(2, "water_withdrawal", "Total volume of water withdrawal 1,523,989")]
+    assert list(same_table_holds(form, {2: dry})) == [1]
