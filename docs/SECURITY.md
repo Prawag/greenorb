@@ -8,11 +8,11 @@ What protects GreenOrb's data and the product, the settings to make once, and wh
 
 | Somebody tries to… | What stops them |
 | --- | --- |
-| **Copy the whole database** | There is no public download: the spreadsheet export is for reviewers. One visitor can open 800 company and report pages a day (`DAILY_DETAIL_LIMIT`), 120 requests a minute. Visitors are counted by the address the website's host reports, not by a header they can invent. |
+| **Copy the whole database** | There is no public download: the spreadsheet export is for reviewers. One visitor can open 800 company and report pages a day (`DAILY_DETAIL_LIMIT`), 120 requests a minute. Visitors are counted by the address the website's host reports; with `ORIGIN_SECRET` set, nobody can make one up. |
 | **Go around the website** and call the API server itself | With `ORIGIN_SECRET` set, the API answers only what comes through the website, which adds the secret to every request; everybody else gets 403. |
 | **Read what is not public** | Held and rejected figures, reports filed under the wrong company, notes, error texts, file paths, author names and the job queue never leave the server for a visitor. Not "hidden on the page": they are not in the answer. |
 | **Change a figure** | Every change needs the reviewer token. Wrong tokens are counted on every endpoint: ten in 15 minutes, then none are tried. The browser keeps a session that expires after 12 hours, never the token. Every change is recorded in `esg.audit_log`; a deleted report is kept there in full. |
-| **Slip a wrong figure in through a report** | A new figure is held by the database until the checks have passed it: its page has to prove it, the report has to be the company's own, and a second reader has to agree. An old copy of the worker cannot lift a hold. |
+| **Slip a wrong figure in through a report** | A new figure is held by the database until the checks have passed it: its page has to prove it, the report has to be the company's own, and a second reader must not object. An old copy of the worker cannot lift a hold. |
 | **Use the reading robot to reach a private machine** | Links are followed to public internet addresses and the usual web ports only. The address is checked once and then used, so a name cannot change its mind in between. |
 | **Listen in between the API and the database** | The connection is encrypted *and* the database server's certificate is checked, from the API and from the worker. |
 | **Get in through a package or a GitHub action** | Packages are installed from lock files with their checksums, actions by their exact commit. Jobs can only read the repository. The database address and the AI keys are given to the steps that use them, not to the step that installs packages. |
