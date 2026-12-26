@@ -20,6 +20,7 @@ T0=$(date +%s); python -m greenorb_worker audit --apply; echo "second run took $
 echo "--- a full dry run now: nothing may change"; python scratch/diff_after.py
 python -m greenorb_worker second --pages 0 --apply || true
 python scratch/state.py "at the end"
+cp scratch/was_public.txt /tmp/was_public.txt; python scratch/pub.py
 python scratch/flags.py
 sudo -u postgres psql -At rehearsal -c "select 'OTHER '||c.name||' '||m.metric||' '||m.fiscal_year||' '||m.value||' '||m.held_reason from esg.metrics m join esg.companies c on c.id=m.company_id where m.held_reason like 'Another report of the company gives%'"
 python -m greenorb_worker backup /tmp/copy.zip | tail -2 | cut -c1-200; ls -la /tmp/copy.zip | awk '{print $5}'
