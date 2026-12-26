@@ -805,7 +805,9 @@ ASSURANCE_RULES = 2      # raise this when signals.assurance_said changes: the s
 
 def recheck_assurance(conn: psycopg.Connection, *, apply: bool) -> dict[str, int] | None:
     """Judge the stored levels of assurance again from the pages kept of each report: "limited" and "reasonable" have to be
-    what a page says was given. A level that no stored page supports becomes "unknown". None when that has been done."""
+    what a page says was given. A level that the pages contradict becomes "unknown". Where the page is no longer stored, a
+    limited one stays, and of a reasonable one only that somebody checked the data (four in ten were limited). None when that
+    has been done."""
     from .signals import ASSURER_RE, assurance_said
     if conn.execute("SELECT to_regclass('esg.worker_state') IS NULL AS missing").fetchone()["missing"]:
         return None
@@ -827,7 +829,9 @@ def recheck_assurance(conn: psycopg.Connection, *, apply: bool) -> dict[str, int
             found = [(said, page, text) for page, text in pages.get(r["id"], []) if (said := assurance_said(text))]
             best = next((f for f in found if f[0][0] == "reasonable"), None) or (found[0] if found else None)
             level, page, provider = "unknown", None, None
-            if best:
+            if not pages.get(r["id"]):
+                level, page, provider = ("limited" if r["level"] == "limited" else "unknown"), r["page"], r["provider"]
+            elif best:
                 (level, a, b), page, text = best
                 near = ASSURER_RE.search(text[max(0, a - 600): b + 600])
                 provider = near.group(1) if near else r["provider"]
