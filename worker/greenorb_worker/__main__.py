@@ -343,10 +343,11 @@ def cmd_restore(settings: Settings, file: str) -> int:
     return 0
 
 
-def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
-    """Have a language model read pages again, blind, and compare what it lists with the stored figures (second.py). A few
-    pages per run, inside the free allowance that reading new reports needs too. With --apply the readings are stored and
-    the companies' figures go through the checks again."""
+def cmd_second(settings: Settings, pages: int, apply: bool, minutes: float = 15.0) -> int:
+    """Have a language model read pages again, blind, and compare what it lists with the stored figures (second.py). Some
+    pages per run, inside the free allowance that reading new reports needs too, and for `minutes` at the most: a model
+    that is slow today must not keep the run from its other work. With --apply the readings are stored and the
+    companies' figures go through the checks again."""
     from collections import Counter
 
     from .llm import LLMUnavailable
@@ -363,8 +364,9 @@ def cmd_second(settings: Settings, pages: int, apply: bool) -> int:
     said: Counter[str] = Counter()
     companies: set[int] = set()
     done = 0
+    until = time.monotonic() + minutes * 60
     for p in db.pages_to_read_again(conn, pages):
-        if _stop:
+        if _stop or time.monotonic() > until:
             break
         text = db.page_texts(conn, {(p["report_id"], p["page"])}).get((p["report_id"], p["page"]))
         if not text:
@@ -1144,6 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
     rs.add_argument("file")
     sr = sub.add_parser("second", help="have a language model read pages again, blind, and compare (dry run)")
     sr.add_argument("--pages", type=int, default=12, help="pages per run (default 12)")
+    sr.add_argument("--minutes", type=float, default=15.0, help="stop after this long (default 15)")
     sr.add_argument("--apply", action="store_true", help="store the readings and check the figures again")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
@@ -1198,7 +1201,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "restore":
         return cmd_restore(settings, args.file)
     if args.cmd == "second":
-        return cmd_second(settings, args.pages, args.apply)
+        return cmd_second(settings, args.pages, args.apply, args.minutes)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":

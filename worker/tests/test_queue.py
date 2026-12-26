@@ -639,6 +639,17 @@ def test_which_pages_a_second_reader_is_shown(conn):
     assert asked() == {12}                                                              # read once, not asked again
 
 
+def test_what_waits_is_read_before_what_is_shown(conn):
+    c, r = _report(conn, "Two To One Co", status="processed", fiscal_year=2090)
+    ids = {page: _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2090,), (1_000 + page,), page=page)[2090] for page in range(1, 7)}
+    with conn.transaction():
+        conn.execute("SELECT set_config('esg.checks', 'test', true)")
+        conn.execute("UPDATE esg.metrics SET held_reason = NULL WHERE id = ANY(%s)", ([ids[1], ids[2]],))
+        conn.execute("UPDATE esg.metrics SET held_reason = 'Not shown until it is confirmed: the year is not printed over it.' WHERE id = ANY(%s)", ([ids[p] for p in (3, 4, 5, 6)],))
+    assert [p["page"] for p in db.pages_to_read_again(conn, 1000) if p["report_id"] == r] == [3, 4, 1, 5, 6, 2]
+    conn.execute("DELETE FROM esg.reports WHERE id = %s", (r,))
+
+
 def test_a_report_read_again_keeps_what_the_second_reader_said(conn):
     from types import SimpleNamespace
 

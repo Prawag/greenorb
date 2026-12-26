@@ -70,12 +70,14 @@ jobs:
         # From here on every step runs even when one before it failed (the run still ends red): none needs another's result.
         # Have some pages read a second time, blind, by a language model: a figure both readers agree on is shown, one
         # they disagree on is held (second.py). This comes before the new reports, because both draw on the same free
-        # allowance of about 500 pages a day, and a page checked is worth more than a page added.
+        # allowance of about 500 pages a day, and a page checked is worth more than a page added. GitHub starts this
+        # workflow four or five times a day, whatever the schedule says. The step stops after 15 minutes, or when the
+        # allowance is used up.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 20 }} --apply
+        run: python -m greenorb_worker second --pages ${{ vars.SECOND_PER_RUN || 80 }} --apply
       - if: ${{ !cancelled() && steps.tools.outcome == 'success' && !inputs.check_only }}
         working-directory: worker
         env:

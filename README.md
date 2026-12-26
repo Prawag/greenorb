@@ -276,7 +276,7 @@ PDFs (`bulk`) to replace them with cited values.
 | `DAILY_DETAIL_LIMIT` | API | `800` | Company and report pages one visitor can open in a day. |
 | `ASK_DAILY_LIMIT` / `ASK_DAILY_TOTAL` | API | `40` / `400` | Questions a day, for one visitor and for everybody together: they cost language-model allowance. |
 | `DATABASE_SSL`, `DATABASE_CA` | API, worker | `auto` | The database server's certificate is checked. `no-verify` only for a server with a self-made certificate. |
-| `SECOND_PER_RUN` | GitHub variable | `20` | Pages read a second time per scheduled run. It shares the free allowance of about 500 pages a day with new reports. |
+| `SECOND_PER_RUN` | GitHub variable | `80` | Pages read a second time per scheduled run, for 15 minutes at the most. It shares the free allowance of about 500 pages a day with new reports; GitHub really starts the workflow four or five times a day. |
 | `ALLOWED_ORIGINS` | API | — | Comma-separated browser origins (e.g. your Vercel URL). localhost is allowed in dev. |
 | `LLM_PROVIDERS` | API, worker | `groq,gemini,openai,ollama` | Order of fallback. Only providers with a key/URL are used. |
 | `GROQ_API_KEY`, `GROQ_MODEL` | API, worker | `openai/gpt-oss-120b` | If a model is retired, the API and worker move to the next one in their fallback list. |
