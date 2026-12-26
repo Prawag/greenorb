@@ -79,7 +79,9 @@ _ENERGY_USED = re.compile(r"total\s+energy\s+(?:consumption|consumed|use\b|usage
 _ENERGY_ONE_SOURCE = re.compile(r"from\s+(?:fuels?|nuclear|coal|gas|oil|biomass|solar|wind)\b|total\s+renewable|\bsavings?\b|\bsaved\b", re.I)
 _RENEWABLE_PCT = re.compile(
     r"(?:renewable|re)\s+(?:energy|electricity)\s+(?:share|percentage|%)|%\s+(?:of\s+)?renewable|share\s+of\s+renewable|"
-    r"renewable\s+energy\s*\(\s*%|percentage\s+of\s+renewable|%\s*of\s+(?:total\s+)?energy\s+(?:consumed\s+|consumption\s+)?from\s+renewable",
+    r"renewable\s+energy\s*\(\s*%|percentage\s+of\s+renewable|%\s*of\s+(?:total\s+)?energy\s+(?:consumed\s+|consumption\s+)?from\s+renewable|"
+    r"renewable\s+electricity\s*\(\s*%|renewable\s+(?:energy|electricity)\s+as\s+(?:a\s+)?(?:%|percent\w*\b|share\b)|"
+    r"(?:share|percentage|proportion|%)\s+of\s+(?:total\s+)?(?:electricity|energy)\s+(?:used\s+|consumed\s+|consumption\s+|purchased\s+)?(?:coming\s+)?(?:that\s+is\s+|from\s+)renewable",
     re.I,
 )
 _WATER_WITHDRAWAL = re.compile(r"total\s+(?:volume\s+of\s+)?water\s+withdrawa?l|water\s+withdrawa?l\s*\(?\s*total|total\s+water\s+withdrawn|water\s+withdrawn\s*\(\s*total", re.I)

@@ -354,6 +354,8 @@ def cmd_second(settings: Settings, pages: int, apply: bool, minutes: float = 15.
     companies' figures go through the checks again."""
     from collections import Counter
 
+    from .again import from_list
+    from .directory import aliases_of
     from .llm import LLMUnavailable
     from .second import VERSION, read_until_agreed, readers, verdict
 
@@ -367,17 +369,18 @@ def cmd_second(settings: Settings, pages: int, apply: bool, minutes: float = 15.
         return 0
     said: Counter[str] = Counter()
     companies: set[int] = set()
-    done = 0
+    done = missed = 0
     until = time.monotonic() + minutes * 60
     for p in db.pages_to_read_again(conn, pages):
         if _stop or time.monotonic() > until:
             break
         text = db.page_texts(conn, {(p["report_id"], p["page"])}).get((p["report_id"], p["page"]))
+        heard: list = []
         if not text:
             records = {f["id"]: {"v": VERSION, "by": "no text stored", "listed": 0, "figures": []} for f in p["figures"]}
         else:
             try:
-                records = read_until_agreed(models, p["name"], text, p["figures"])
+                records = read_until_agreed(models, p["name"], text, p["figures"], heard)
             except LLMUnavailable as exc:
                 log.info("Second readings stop here: %s", str(exc)[:160])
                 break
@@ -385,11 +388,59 @@ def cmd_second(settings: Settings, pages: int, apply: bool, minutes: float = 15.
         for f in p["figures"]:
             v = verdict({**f, "second_read": records[f["id"]]})
             said[v["says"]] += 1
+        # The list can hold a total that the first reading missed. The page has to prove it, like any other figure.
+        found = [c for figures, by in heard[-1:] for c in from_list(figures, text, page=p["page"], by=by, company=p["name"], doc_year=p["report_year"],
+                                                                    aliases=[*(p["aliases"] or []), *aliases_of(p["name"])])]
         if apply:
             db.save_second(conn, records)
+            missed += db.add_readings(conn, report_id=p["report_id"], company_id=p["company_id"], found=found)
             companies.add(p["company_id"])
-    print(f"Pages read a second time: {done}. " + ", ".join(f"{k} {n}" for k, n in said.most_common()))
+    print(f"Pages read a second time: {done}. " + ", ".join(f"{k} {n}" for k, n in said.most_common()) + (f". {missed} figures the first reading had missed." if missed else ""))
     if apply and companies:
+        res = db.audit_company(conn, sorted(companies))
+        print(f"Their companies' figures checked again: {res['released']:,} released, {res['new']:,} newly held.")
+    conn.close()
+    return 0
+
+
+def cmd_again(settings: Settings, pages: int, apply: bool, minutes: float = 10.0) -> int:
+    """Read pages with held figures once more, telling the model which figures were refused and why (again.py). What it finds is
+    stored only when the page proves it, and shown only after the company's other figures have been compared with it."""
+    from .again import from_list, read_with_reasons
+    from .directory import aliases_of
+    from .llm import LLMUnavailable
+
+    conn = _connect(settings)
+    llm = LLMClient(settings)
+    if not db.checks_ready(conn) or not llm.configured:
+        print("Nothing to read again: " + ("no language model is configured." if not llm.configured else "the API has not applied migration 022 yet."))
+        return 0
+    done = found = 0
+    companies: set[int] = set()
+    until = time.monotonic() + minutes * 60
+    for p in db.refused_pages(conn, pages):
+        if _stop or time.monotonic() > until:
+            break
+        text = db.page_texts(conn, {(p["report_id"], p["page"])}).get((p["report_id"], p["page"]))
+        new: list = []
+        if text:
+            try:
+                figures, by = read_with_reasons(llm, p["name"], text, [(f, [f["held_reason"]]) for f in p["figures"]])
+            except LLMUnavailable as exc:
+                log.info("Reading again stops here: %s", str(exc)[:160])
+                break
+            new = from_list(figures, text, page=p["page"], by=by, company=p["name"], doc_year=p["report_year"], aliases=[*(p["aliases"] or []), *aliases_of(p["name"])])
+        done += 1
+        if apply:
+            n = db.add_readings(conn, report_id=p["report_id"], company_id=p["company_id"], found=new)
+            db.mark_read_again(conn, [f["id"] for f in p["figures"]])
+            found += n
+            if n:
+                companies.add(p["company_id"])
+        else:
+            found += len(new)
+    print(f"Pages read again with the reasons for refusal: {done}. {found} figures found that their page proves.")
+    if companies:
         res = db.audit_company(conn, sorted(companies))
         print(f"Their companies' figures checked again: {res['released']:,} released, {res['new']:,} newly held.")
     conn.close()
@@ -407,6 +458,7 @@ def cmd_xbrl(settings: Settings, paths: list[str], apply: bool) -> int:
         files += sorted(q.rglob("*.xml")) if q.is_dir() else [q]
     conn = _connect(settings) if apply else None
     read = stored = 0
+    shown, held = [0, 0], [0, 0]
     for path in files:
         try:
             data = path.read_bytes()
@@ -426,8 +478,14 @@ def cmd_xbrl(settings: Settings, paths: list[str], apply: bool) -> int:
         if conn is not None:
             res = db.save_filing(conn, filing, source=f"xbrl:{_file_sha256(path)}")
             stored += res["figures"]
+            same = db.against_the_filing(conn, res["company_id"], filing)
+            shown, held = ([a + b for a, b in zip(x, y)] for x, y in ((shown, same["shown"]), (held, same["held"])))
+            if same["wrong"]:
+                print(f"    the PDF reading differs from the filing: {', '.join(same['wrong'][:6])}")
             print(f"    stored {res['figures']} figures as report #{res['report_id']}{' (new)' if res['created'] else ''}")
     print(f"\n{read} filing(s) read" + (f", {stored} figures stored." if apply else ". Nothing was changed: add --apply to store them."))
+    if sum(shown) or sum(held):
+        print(f"Read from PDFs before, against what was filed: {shown[0]} of {sum(shown)} figures on show were right, and {held[0]} of {sum(held)} that were held.")
     if conn is not None:
         conn.close()
     return 0
@@ -565,9 +623,65 @@ def cmd_dump(path: str, pages: str | None, out: str | None, name: str | None) ->
     return 0
 
 
+def cmd_spot(settings: Settings, sample: int, apply: bool, limit: float) -> int:
+    """The weekly spot check: figures picked at random among those the public sees, read again blind by two models. Ends with
+    an error, which GitHub reports by email, when more than `limit` percent of them are doubted by both. With --apply a doubted
+    figure is held until somebody has looked at it. Prints numbers of figures and pages, never a report's text."""
+    from . import second
+    from .directory import aliases_of
+    from .evidence import look
+    from .llm import LLMUnavailable
+
+    conn = _connect(settings)
+    models = list(reversed(second.readers(settings)))     # the strong model first: the light one has seen most of these pages already
+    if not db.checks_ready(conn) or not models:
+        print("The spot check needs a language model and migration 022.")
+        return 1
+    right, doubted = 0, []
+    companies: set[int] = set()
+    rows = db.random_shown(conn, sample)
+    for r in rows:
+        text = db.page_texts(conn, {(r["report_id"], r["page"])}).get((r["report_id"], r["page"]))
+        if not text:
+            continue
+        try:
+            record = second.read_until_agreed(models, r["name"], text, [r])[r["id"]]
+        except LLMUnavailable as exc:
+            log.info("The spot check stops here: %s", str(exc)[:160])
+            break
+        now = {**r, "second_read": record}
+        k = look(r, text, company=r["name"], aliases=[*(r["aliases"] or []), *aliases_of(r["name"])], doc_year=r["report_year"])
+        said = second.verdict(now)["says"]
+        if second.objection(now, k):
+            doubted.append(f"figure {r['id']} ({r['metric']} {r['fiscal_year']}, report {r['report_id']} page {r['page']}): {said}")
+            if apply:
+                db.save_second(conn, {r["id"]: record})
+                companies.add(r["company_id"])
+        elif said == "yes":
+            right += 1
+    if companies:
+        db.audit_company(conn, sorted(companies))
+    conn.close()
+    judged = right + len(doubted)
+    share = 100 * len(doubted) / judged if judged else 0.0
+    lines = [f"Spot check of {len(rows)} public figures: {right} confirmed by a blind reading, {len(doubted)} doubted, {len(rows) - judged} that could not be judged.",
+             f"Doubted: {share:.1f}% of the {judged} judged. The alarm goes off above {limit:g}%.", *(f"- {d}" for d in doubted)]
+    print("\n".join(lines))
+    if (path := os.environ.get("GITHUB_STEP_SUMMARY")):
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    if judged < min(20, sample / 2):
+        print("Too few could be judged for a verdict (the models' free allowance may be used up). Run it again later.")
+        return 1
+    if len(doubted) >= 3 and share > limit:
+        print("ACCURACY HAS DROPPED. Look at the figures above before new reports are read.")
+        return 1
+    return 0
+
+
 def cmd_eval(folder: str | None, strict: bool) -> int:
     """Precision and recall of the table reader over the golden corpus, and what the checks would then let the public see."""
-    from .golden import evaluate
+    from .golden import evaluate, mark_to_beat
 
     r = evaluate(Path(folder) if folder else None)
     bad = 0
@@ -583,6 +697,12 @@ def cmd_eval(folder: str | None, strict: bool) -> int:
             print(f"        {line}")
     print(f"\n{r['cases']} cases · recall {r['found']}/{r['expected']} = {r['recall']} · precision {r['precision']} · {r['wrong']} wrong")
     print(f"After the checks a visitor would see {r['shown']} of {r['showable']} from these pages alone · {r['shown_wrong']} wrong")
+    for what, least in mark_to_beat(Path(folder) if folder else None).items():
+        if r[what] < least:
+            bad += 1
+            print(f"LOWER SCORE: {what} {r[what]}, and it was {least} before this change")
+        elif r[what] > least:
+            print(f"Better than before: {what} {r[what]} (was {least}). Write it in score.txt, so that it stays.")
     return 1 if strict and bad else 0
 
 
@@ -1153,6 +1273,14 @@ def main(argv: list[str] | None = None) -> int:
     sr.add_argument("--pages", type=int, default=12, help="pages per run (default 12)")
     sr.add_argument("--minutes", type=float, default=15.0, help="stop after this long (default 15)")
     sr.add_argument("--apply", action="store_true", help="store the readings and check the figures again")
+    ag = sub.add_parser("again", help="read pages with held figures once more, with the reasons they were refused (dry run)")
+    ag.add_argument("--pages", type=int, default=20, help="pages per run (default 20)")
+    ag.add_argument("--minutes", type=float, default=10.0, help="stop after this long (default 10)")
+    ag.add_argument("--apply", action="store_true", help="store what the pages prove and check the figures again")
+    sp = sub.add_parser("spot", help="weekly spot check: read public figures picked at random again, blind; an error when too many are doubted")
+    sp.add_argument("--sample", type=int, default=60)
+    sp.add_argument("--limit", type=float, default=5.0, help="percent doubted by two readers that sets off the alarm (default 5)")
+    sp.add_argument("--apply", action="store_true", help="hold the doubted figures")
     su = sub.add_parser("suspects", help="list stored figures too small to be company totals (dry run)")
     su.add_argument("--requeue", action="store_true", help="queue the affected reports to be read again")
     rt = sub.add_parser("retext", help="re-read stored page text of reports laid out in columns (no LLM; figures unchanged)")
@@ -1207,6 +1335,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_restore(settings, args.file)
     if args.cmd == "second":
         return cmd_second(settings, args.pages, args.apply, args.minutes)
+    if args.cmd == "again":
+        return cmd_again(settings, args.pages, args.apply, args.minutes)
+    if args.cmd == "spot":
+        return cmd_spot(settings, args.sample, args.apply, args.limit)
     if args.cmd == "suspects":
         return cmd_suspects(settings, args.requeue)
     if args.cmd == "retext":

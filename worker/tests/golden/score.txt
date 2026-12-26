@@ -1,0 +1,3 @@
+# The reader's best score on these cases (python -m greenorb_worker eval --strict). It only goes up.
+found 185
+shown 175

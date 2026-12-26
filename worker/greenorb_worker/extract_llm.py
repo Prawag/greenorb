@@ -45,8 +45,13 @@ Rules:
 5. "boundary": "consolidated" or "standalone" only if the table says so, otherwise null.
 6. Values printed as "-", "NA" or "Nil" must be omitted.
 7. Never calculate, convert or estimate anything.
+8. Count the columns. The first figure of a row belongs to the first year of the heading, the second to the second. A dash is a year's cell too. A column headed "change", "target", "baseline" or "2022-2023" is not a year. A base year's column belongs to the base year, however far back it is.
+9. "covers" is "company" only for the total of the whole company or group. It is "part" for one country, site, subsidiary, business, product, source, gas or category, for the head office alone, for areas of water stress, and for the parent company where the group stands beside it. Where a table has parts and their sum, the sum is the company's.
+10. The scale counts as part of the unit: "thousand tonnes", "in '000", "kt", "million m3", "Lakh kL". It often stands in the table's title or heading. Copy it into "unit".
+11. A joint row "Scope 1 and 2" is ghg_scope12_total, never Scope 1 or Scope 2 alone. "Location-based" or "market-based" can stand in the table's title, above the row or below it.
+12. A number in a sentence about a reduction, a saving or what was avoided is not the total.
 
-Return: {"metrics": [{"metric": "...", "fiscal_year": 2024, "period_label": "FY2023-24", "value": "...", "unit": "...", "boundary": null, "page": 12}]}
+Return: {"metrics": [{"metric": "...", "fiscal_year": 2024, "period_label": "FY2023-24", "value": "...", "unit": "...", "covers": "company", "boundary": null, "page": 12}]}
 """
 
 
@@ -259,6 +264,8 @@ def _to_candidate(it: dict, doc: Document, locale: str, batch_pages: list[int], 
     metric = str(it.get("metric") or "").strip()
     if metric not in METRICS or METRICS[metric].kind in ("intensity", "denominator"):
         return None  # intensities come from the table reader only, where the ratio's unit is checked
+    if str(it.get("covers") or "").lower().startswith("part"):
+        return None  # one country's or one source's figure, by the model's own account
     mdef = METRICS[metric]
     raw = str(it.get("value") or "").strip()
     num = parse_number(raw, locale)

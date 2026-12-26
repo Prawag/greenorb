@@ -1,7 +1,7 @@
 """The golden corpus as a gate: passing cases must stay exact, and a known gap that starts passing must be relabelled."""
 import pytest
 
-from greenorb_worker.golden import dump_document, load_cases, load_document, run_case
+from greenorb_worker.golden import dump_document, evaluate, load_cases, load_document, mark_to_beat, run_case
 from tests.conftest import make_pdf
 
 CASES = load_cases()
@@ -23,6 +23,12 @@ def test_case(case):
     assert not res.missed, res.missed
     assert not res.wrong, res.wrong
     assert not res.shown_wrong, res.shown_wrong         # a check may hold a right figure; it may never turn it into a wrong one
+
+
+def test_the_score_never_falls():
+    score, best = evaluate(), mark_to_beat()
+    assert set(best) == {"found", "shown"} and {k: score[k] for k in best} == best, "a better score is written in tests/golden/score.txt; a lower one is a step back"
+    assert score["shown_wrong"] == 0 and len(CASES) >= 43
 
 
 def test_dump_round_trips_rows():

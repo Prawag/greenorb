@@ -774,3 +774,90 @@ def test_the_list_of_companies_is_sound(conn):
             assert conn.execute("SELECT esg.sector_name(%s, %s) AS s", (r["sector"], r.get("name") or r["company"])).fetchone()["s"] == r["sector"], r["company"]
     used = [a for r in rows for a in {a.lower() for a in r["also_known_as"]}]
     assert len(used) == len(set(used)), "one name for two companies"
+
+
+def test_a_held_figure_is_read_again_with_its_reason_and_replaced(conn, monkeypatch, capsys):
+    """Stored figures: only the measure and year that the company does not show anywhere else, and each page once."""
+    from greenorb_worker import __main__ as cli
+    from tests.test_again import Fake, f
+    c, r = _report(conn, "Refused Co", status="processed", fiscal_year=2024)
+    _page(conn, c, r, 5, "Emissions (tonnes CO2e) 2023 2024\nScope 1 emissions from combustion 44,000 42,000\nTotal Scope 1 emissions 76,020 71,305")
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1 emissions from combustion", (2023, 2024), (44_000, 42_000), page=5)
+    db.audit_company(conn, c)
+    assert all(_held(conn, *ids.values()))
+    pages = db.refused_pages
+    mine = lambda: [p for p in pages(conn, 1000) if p["report_id"] == r]  # noqa: E731
+    assert [(p["page"], len(p["figures"])) for p in mine()] == [(5, 2)] and mine()[0]["figures"][0]["held_reason"]
+    llm = Fake([f("71,305"), f("76,020", 2023), f("42,000")])
+    monkeypatch.setattr(cli, "LLMClient", lambda s: llm)
+    monkeypatch.setattr(cli, "_connect", lambda s: conn)
+    monkeypatch.setattr(db, "refused_pages", lambda _c, _n: mine())
+    monkeypatch.setattr(type(conn), "close", lambda self: None)
+    cli.cmd_again(None, 10, True)
+    assert "2 figures found" in capsys.readouterr().out
+    monkeypatch.undo()
+    shown = {(x["metric"], x["fiscal_year"]): float(x["value"]) for x in conn.execute("SELECT metric, fiscal_year, value FROM esg.public_metrics WHERE company_id = %s", (c,)).fetchall()}
+    assert shown == {("ghg_scope1", 2024): 71305.0, ("ghg_scope1", 2023): 76020.0}
+    assert all(_held(conn, *ids.values()))                                              # the refused ones stay held
+    assert not [p for p in db.refused_pages(conn, 1000) if p["report_id"] == r]          # and are not asked about again
+
+
+def test_what_is_found_again_never_replaces_or_repeats_a_figure_on_show(conn):
+    from greenorb_worker.tables import Candidate
+    c, r = _report(conn, "Shown Already Co", status="processed", fiscal_year=2024)
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2024,), (1_200,), page=11)
+    new = lambda y, v: Candidate("ghg_scope1", y, v, "tCO2e", f"{v:,.0f}", "t", 11, f"Scope 1 {v:,.0f}", method="llm")  # noqa: E731
+    assert db.add_readings(conn, report_id=r, company_id=c, found=[new(2024, 1200.0)]) == 0      # the report has it already
+    with conn.transaction():
+        conn.execute("SELECT set_config('esg.checks', 'test', true)")
+        conn.execute("UPDATE esg.metrics SET held_reason = NULL WHERE id = %s", (ids[2024],))
+    assert db.add_readings(conn, report_id=r, company_id=c, found=[new(2024, 1300.0), new(2023, 1100.0)]) == 1
+    row = conn.execute("SELECT fiscal_year, held_reason FROM esg.metrics WHERE report_id = %s AND method = 'llm'", (r,)).fetchone()
+    assert (row["fiscal_year"], row["held_reason"]) == (2023, "Waiting for its check.")          # held until the checks have seen it
+
+
+def test_the_mark_of_a_page_read_again_survives_a_blind_reading(conn):
+    c, r = _report(conn, "Marks Co", status="processed", fiscal_year=2024)
+    i = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2024,), (1_200,), page=11)[2024]
+    db.mark_read_again(conn, [i])
+    assert (r, 11) in {(p["report_id"], p["page"]) for p in db.pages_to_read_again(conn, 5000)} or _held(conn, i)[0].startswith("Waiting")
+    db.save_second(conn, {i: {"v": 1, "by": "t", "figures": []}})
+    assert _row(conn, "metrics", i)["second_read"] == {"v": 1, "by": "t", "figures": [], "again": 1}
+
+
+def test_the_spot_check_rings_when_too_many_are_doubted(conn, monkeypatch, capsys):
+    from greenorb_worker import __main__ as cli
+    from greenorb_worker import second
+    from tests.test_again import Fake, f
+    c, r = _report(conn, "Spot Co", status="processed", fiscal_year=2024)
+    years = range(2005, 2025)
+    head, vals = " ".join(map(str, years)), [50_000 + 100 * k for k in range(20)]
+    _page(conn, c, r, 7, f"Emissions (tonnes CO2e) {head}\nTotal Scope 1 emissions " + " ".join(f"{v:,}" for v in vals))
+    _from_table(conn, c, r, "ghg_scope1", "Total Scope 1 emissions", years, vals, page=7)
+    db.audit_company(conn, c)
+    pick = lambda: [x for x in db.random_shown(conn, 5000) if x["report_id"] == r]  # noqa: E731
+    rows = pick()
+    assert len(rows) == 20
+    monkeypatch.setattr(cli, "_connect", lambda s: conn)
+    monkeypatch.setattr(type(conn), "close", lambda self: None)
+    monkeypatch.setattr(db, "random_shown", lambda _c, _n: rows)
+    right = [f(f"{v:,}", y) for y, v in zip(years, vals)]
+    monkeypatch.setattr(second, "readers", lambda s: [Fake(right)])
+    assert cli.cmd_spot(None, 20, False, 5.0) == 0 and "20 confirmed" in capsys.readouterr().out
+    monkeypatch.setattr(second, "readers", lambda s: [Fake([{**x, "covers": "part", "part": "Germany"} if x["year"] > 2020 else x for x in right])] * 2)
+    assert cli.cmd_spot(None, 20, True, 5.0) == 1 and "ACCURACY HAS DROPPED" in capsys.readouterr().out
+    monkeypatch.undo()
+    assert len(pick()) < 20                                                             # the doubted ones are held
+
+
+def test_the_reader_is_measured_against_what_the_company_filed(conn):
+    from types import SimpleNamespace
+    c, r = _report(conn, "Filed And Read Co", status="processed", fiscal_year=2025)
+    ids = _from_table(conn, c, r, "ghg_scope1", "Scope 1", (2024, 2025), (1_100, 1_200))
+    _from_table(conn, c, r, "ghg_scope2", "Scope 2", (2025,), (9_000,))
+    with conn.transaction():
+        conn.execute("SELECT set_config('esg.checks', 'test', true)")
+        conn.execute("UPDATE esg.metrics SET held_reason = NULL WHERE id = ANY(%s)", (list(ids.values()),))
+    said = lambda m, y, v: SimpleNamespace(metric=m, fiscal_year=y, value=v, boundary=None)  # noqa: E731
+    got = db.against_the_filing(conn, c, SimpleNamespace(candidates=[said("ghg_scope1", 2025, 1200.0), said("ghg_scope1", 2024, 1500.0), said("ghg_scope2", 2025, 9000.0)]))
+    assert got == {"shown": [1, 1], "held": [1, 0], "wrong": ["ghg_scope1 2024"]}

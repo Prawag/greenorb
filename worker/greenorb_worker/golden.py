@@ -27,6 +27,13 @@ from .pdf import Document, Page, build_rows, open_document
 
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "tests" / "golden"
 TOLERANCE = 0.005
+SCORE = "score.txt"             # the mark to beat, beside the cases: "found N" and "shown N"
+
+
+def mark_to_beat(folder: Path | None = None) -> dict[str, int]:
+    """The best score so far. A change that reads or shows fewer right figures than this fails the build."""
+    f = Path(folder or DEFAULT_DIR) / SCORE
+    return {k: int(v) for k, v in (line.split() for line in f.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#"))} if f.exists() else {}
 
 
 def dump_document(data: bytes, pages: set[int] | None = None) -> list[dict]:
@@ -88,7 +95,7 @@ def published(final: list, pages: list, year: int | None) -> dict[tuple, float]:
     rows = [{"id": i, "metric": c.metric, "fiscal_year": c.fiscal_year, "value": c.value, "verified": False, "rank": [c.boundary != "standalone", int(c.confidence * 1000), -i],
              "raw_value": c.raw_value, "raw_unit": c.raw_unit, "quote": c.quote, "method": c.method, "period_label": c.period_label, "confidence": c.confidence,
              "report_id": 1, "page": c.page, "boundary": c.boundary, "report_year": year} for i, c in enumerate(kept, 1)]
-    done = settle(rows, look_at=lambda r: look(r, texts.get(r["page"], ""), doc_year=r.get("report_year")))
+    done = settle(rows, look_at=lambda r: look(r, texts.get(r["page"], ""), before=texts.get(r["page"] - 1), doc_year=r.get("report_year")))
     out: dict[tuple, float] = {}
     for r in sorted(rows, key=lambda r: r["rank"], reverse=True):
         if r["id"] not in done.holds:
