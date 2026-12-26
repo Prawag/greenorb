@@ -10,6 +10,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .metrics import HYPHENS
+
 log = logging.getLogger(__name__)
 
 # The metric keys allowed by the CHECK constraint of migration 001.
@@ -795,7 +797,7 @@ def report_pages(conn: psycopg.Connection, report_id: int) -> dict[int, str]:
     """The stored text of a report's pages (only the pages kept for Ask and evidence)."""
     rows = conn.execute("SELECT page, string_agg(content, E'\n' ORDER BY ord) AS text FROM esg.chunks WHERE report_id = %s GROUP BY page",
                         (report_id,)).fetchall()
-    return {r["page"]: r["text"] for r in rows}
+    return {r["page"]: r["text"].translate(HYPHENS) for r in rows}
 
 
 def settle_flag(conn: psycopg.Connection, flag_id: int, version: int, *, code: str | None = None, severity: str | None = None,
@@ -850,7 +852,7 @@ def page_texts(conn: psycopg.Connection, pages: set[tuple[int, int]]) -> dict[tu
                 GROUP BY c.report_id, c.page""",
             ([r for r, _ in batch], [p for _, p in batch])).fetchall()
         for r in rows:
-            out[(r["report_id"], r["page"])] = stitch(r["parts"])
+            out[(r["report_id"], r["page"])] = stitch(r["parts"]).translate(HYPHENS)
     return out
 
 
@@ -858,8 +860,9 @@ def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -
     """Every figure the cross-check looks at: what is public now plus what is already held, reports of others included."""
     if not has_column(conn, "metrics", "held_reason"):
         return []
+    plain = lambda r: {**r, "quote": r["quote"] and r["quote"].translate(HYPHENS), "raw_unit": r["raw_unit"] and r["raw_unit"].translate(HYPHENS)}  # noqa: E731  as page_texts gives the page
     whose_ = ("r.owner" if has_column(conn, "reports", "owner") else "NULL::jsonb AS owner") + (", m.second_read" if has_column(conn, "metrics", "second_read") else "")
-    return conn.execute(
+    return [plain(r) for r in conn.execute(
         f"""SELECT m.id, m.company_id, m.metric, m.fiscal_year, m.value, m.held_reason, (m.status = 'verified') AS verified,
                   -- the order of esg.recompute_primary without its holds, so that a figure's place does not depend on the last check
                   ARRAY[(m.status = 'verified')::int, (m.method = 'manual')::int, (m.method = 'xbrl')::int,
@@ -873,7 +876,7 @@ def audit_rows(conn: psycopg.Connection, company_ids: list[int] | None = None) -
               AND (%s::bigint[] IS NULL OR m.company_id = ANY(%s))
             ORDER BY m.company_id, m.metric, m.fiscal_year, m.id""",
         (company_ids, company_ids),
-    ).fetchall()
+    ).fetchall()]
 
 
 def directory_names(conn: psycopg.Connection) -> list[tuple[str, str]]:

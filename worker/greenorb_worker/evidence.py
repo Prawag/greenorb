@@ -337,6 +337,8 @@ def adds_to_a_total(lines: list[str], i: int, label: str, raw: str) -> bool:
     here = values(lines[i])
     if not n or n not in here or not _SOURCE.search(re.sub(r"\([^()]*\)", " ", label)):
         return False
+    if scopes_in(label) and len({w.lower() for w in _SOURCE.findall(label)}) >= 3:
+        return False                                     # "purchased electricity, steam, heating, and cooling" is what Scope 2 means
     if (mine := scopes_in(label)) and not _METHOD.search(label):
         for j in (i - 1, i + 1):                         # "Scope 2 - electricity 70 | Scope 2 - district heating 1,200": one source each
             words = re.split(r"(?<!scope )(?<!scope)\d", lines[j], maxsplit=1, flags=re.I)[0] if 0 <= j < len(lines) else ""
@@ -548,16 +550,23 @@ def method_in_the_rest(lines: list[str], i: int, label: str) -> str | None:
     return None
 
 
+# What stands between a table's title and its rows: the years, or the unit.
+_HEADS_ROWS = re.compile(r"\b(?:FY\s*)?(?:19|20)\d\d\b.*\b(?:19|20)\d\d\b|\b(?:metric\s+)?(?:tonnes|tons|t)\s+(?:of\s+)?CO\s?2|\bt?CO\s?2\s?eq?\b|^\W*units?\b", re.I)
+
+
 def method_above(lines: list[str], i: int) -> str | None:
     """"location" or "market" when the title of the row's block says so: "GHG EMISSIONS (tCO2e) (MARKET-BASED) | Group Scope 2:
-    electricity indirect emissions 3,912 101 114". Only rows stand between the two."""
+    electricity indirect emissions 3,912 101 114". Only rows stand between the two, and the line of the years or of the unit:
+    "GHG emissions - Scopes 1 and 2 (location-based) | FY 2019 baseline FY 2020 | Metric tonnes CO2e, absolute emissions | Scope 1
+    148,088 144,999 | Scope 2 455,126 441,696" (Becton Dickinson, whose market-based 320,209 looked like a restatement)."""
     if _METHOD.search(lines[i]):
         return None
-    for u in range(i - 1, max(-1, i - 9), -1):
+    for u in range(i - 1, max(-1, i - 21), -1):
         if _figures(lines[u]):
             continue
         found = {m.group(1).lower() for m in _METHOD.finditer(lines[u])}
-        return found.pop() if len(found) == 1 and len(lines[u].split()) <= 9 else None
+        if found or not _HEADS_ROWS.search(lines[u]) or len(lines[u].split()) > 12 or scopes_in(lines[u]):
+            return found.pop() if len(found) == 1 and len(lines[u].split()) <= 10 else None
     return None
 
 

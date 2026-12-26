@@ -47,6 +47,9 @@ _S1 = re.compile(r"scope\s*[-–]?\s*(?:1|i|one)\b(?!\s*(?:and|&|\+|,|/)\s*(?:sc
 _S2 = re.compile(r"scope\s*[-–]?\s*(?:2|ii|two)\b(?!\s*(?:and|&|\+|,|/)\s*(?:scope\s*)?(?:3|iii|three)\b)|indirect\s+(?:ghg\s+)?emissions\s+from\s+(?:purchased\s+)?(?:energy|electricity)|emissions\s+from\s+purchased\s+electricity", re.I)
 _S3 = re.compile(r"scope\s*[-–]?\s*(?:3|iii|three)\b|other\s+indirect\s+\(?(?:scope\s*3\)?\s*)?ghg\s+emissions|value[- ]chain\s+emissions|emissions\s+from\s+indirect\s+sources", re.I)
 _S12 = re.compile(r"scopes?\s*[-–]?\s*(?:1|i)\d?\s*(?:and|plus|&|\+|,|/)\s*(?:(?:the\s+)?\(?(?:location|market)[\s-]*based\)?\s+|total\s+|direct\s+|indirect\s+)?(?:scopes?\s*)?[-–]?\s*(?:2\d?|ii)\b", re.I)
+# The hyphens that designed PDFs print: "Location‑based" is "Location-based". Read as they are, Autodesk's two Scope 2 rows
+# looked like two sources of one figure.
+HYPHENS = str.maketrans("‐‑", "--")
 # "Direct (Scope 1) and indirect emissions": the two scopes in one figure, whatever it is called.
 _DIRECT_AND_INDIRECT = re.compile(r"\bdirect\b[^|]{0,24}?(?:\band\b|&|\+)\s*(?:energy\s+)?indirect|scope\s*1\)?\s*(?:and|&|\+)\s*(?:energy\s+)?indirect", re.I)
 # One gas of the breakdown ("Hydrofluorocarbons (HFCs) (Scope 1)"), not the scope's total. CO2 is not listed:
@@ -173,6 +176,7 @@ def not_a_figure(label: str, raw: str | None, count: int, unit_stated: bool, met
 
 def match_metric(label: str, page_context: str = "") -> str | None:
     """Map a row label (possibly spanning wrapped lines) to a metric key, or None."""
+    label = label.translate(HYPHENS)
     metric = _match(label, page_context)
     return None if metric and is_part(label, metric) else metric
 
