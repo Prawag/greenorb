@@ -930,8 +930,8 @@ def checks_ready(conn: psycopg.Connection) -> bool:
 
 
 def pages_to_read_again(conn: psycopg.Connection, limit: int) -> list[dict]:
-    """Pages for a second reading (second.py), a page's figures together: in turn one with figures the public sees and one
-    whose figures wait for just this, the latest years first. A figure that waits for something a second reading cannot
+    """Pages for a second reading (second.py), a page's figures together: two whose figures wait for just this, then one
+    with figures the public sees, the latest years first. A figure that waits for something a second reading cannot
     settle (whether it is the whole company's, a unit that does not fit) is not asked about."""
     from .second import MEASURES, VERSION
     return conn.execute(
@@ -946,7 +946,7 @@ def pages_to_read_again(conn: psycopg.Connection, limit: int) -> list[dict]:
               GROUP BY m.report_id, m.page, m.company_id, c.name
              HAVING bool_or(m.second_read IS NULL OR (m.second_read->>'v')::int <> %s)),
            turns AS (SELECT *, row_number() OVER (PARTITION BY shown ORDER BY latest DESC, n DESC, report_id, page) AS turn FROM pages)
-           SELECT report_id, page, company_id, name, figures FROM turns ORDER BY turn, shown DESC LIMIT %s""",
+           SELECT report_id, page, company_id, name, figures FROM turns ORDER BY CASE WHEN shown THEN turn * 2 ELSE turn END, shown LIMIT %s""",
         (list(MEASURES), VERSION, limit)).fetchall()
 
 

@@ -499,6 +499,25 @@ def a_part_elsewhere(rows: list[dict], found: dict[int, tuple[str, str]]) -> dic
     return out
 
 
+_HEAD_OFFICE = re.compile(r"\bhead\s*-?\s*office|headoffice|\bcorporate\s*-?\s*office", re.I)
+
+
+def beside_the_office_only(rows: list[dict], found: dict[int, tuple[str, str]]) -> dict[int, str]:
+    """The rest of a form whose notes say "Head Office" under two of its tables or more (emissions and water, say): the
+    page of the energy has no note, and 1,692 MWh are the head office's as well (Bandhan Bank, with 6,000 branches)."""
+    marked: dict[tuple, dict[str, set[int]]] = {}
+    for r in rows:
+        if r["id"] in found and found[r["id"]][0] == "label" and _HEAD_OFFICE.search(found[r["id"]][1]) and r.get("page"):
+            marked.setdefault((r.get("report_id"), r["fiscal_year"]), {}).setdefault(_family(r["metric"]), set()).add(r["page"])
+    out: dict[int, str] = {}
+    for r in rows:
+        of = marked.get((r.get("report_id"), r["fiscal_year"]), {})
+        if len(of) >= 2 and r["id"] not in found and not r.get("verified") and r.get("page") and METRICS[r["metric"]].kind == "absolute" and _family(r["metric"]) not in of \
+                and any(abs(p - r["page"]) <= 5 for pages in of.values() for p in pages):
+            out[r["id"]] = "The notes under the form's other tables say that they cover the head office only; this one says nothing else."
+    return out
+
+
 def one_of_the_parts(rows: list[dict], looks: dict[int, "Look"]) -> dict[int, str]:
     """A figure that the company's reports print under a total, as "of which": FinecoBank's page for its offices ends in
     "Total direct emissions - Scope 1 313", the group's on the next page in "Total Scope 1 344, of which FinecoBank offices 313"."""
@@ -1591,6 +1610,8 @@ def company_checks(rows: list[dict], sector: str | None = None, name: str | None
         for pid, why in same_table_holds(rows, found).items():
             hold(pid, "label", why)
         for pid, why in a_part_elsewhere(rows, found).items():
+            hold(pid, "label", why)
+        for pid, why in beside_the_office_only(rows, found).items():
             hold(pid, "label", why)
         if looks:
             for pid, why in one_of_the_parts(live(), looks).items():

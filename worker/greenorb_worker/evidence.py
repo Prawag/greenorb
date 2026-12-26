@@ -339,8 +339,8 @@ def adds_to_a_total(lines: list[str], i: int, label: str, raw: str) -> bool:
     summed, rows = n, 0
     for line in lines[i + 1: i + 9]:
         words = re.split(r"\d", line, maxsplit=1)[0]
-        if scopes_in(words) - scopes_in(label):
-            return False
+        if scopes_in(re.split(r"(?<!scope )(?<!scope)\d", line, maxsplit=1, flags=re.I)[0]) - scopes_in(label):
+            return False                                 # the next row is another scope: the total is that of them all (ASML)
         there = values(line)
         if len(there) < back:
             continue
@@ -633,6 +633,29 @@ def beside_another(line_label: str, label: str) -> str | None:
     return " ".join(line_label.split()[-8:])[:60]
 
 
+def _own_words(line_label: str, label: str) -> str:
+    """The words in front of a number without the end of a sentence from the next column: "including Scopes 1, 2, and 3
+    (categories 1-4 only). Scope 1 MT CO2e 821,477" is the row "Scope 1"."""
+    last = re.split(r"(?<=[a-z0-9)%])\.\s+(?=[A-Z])", line_label)[-1]
+    return last if set(words_of(label)) <= set(words_of(last)) and scopes_in(last) else line_label
+
+
+def label_elsewhere(lines: list[str], i: int, raw: str, label: str, wants: set[int] | None) -> bool:
+    """A cell of two or three lines, printed level with its numbers: the label stands behind them ("Indirect Greenhouse
+    600,682 572,613 Gas Emissions (Scope 2)"), or its first half on the line above ("Total direct GHG emissions |
+    (Scope 1) 0.24 0.22")."""
+    said = [w for w in words_of(label) if len(w) >= 3]
+    behind = re.split(r"(?<![A-Za-z])\d[\d.,]*\s?%?", lines[i].partition(raw)[2])[-1]
+    behind = lines[i].partition(raw)[2] if scopes_in(lines[i].partition(raw)[2]) and not _figures(re.sub(r"^[\s\d.,%–—*()-]+", "", lines[i].partition(raw)[2])) else behind
+    behind = re.sub(r"^[\s\d.,%–—*()-]+", "", behind)
+    theirs = set(words_of(behind))
+    if said and len(theirs & set(said)) >= max(1, 0.75 * len(set(said))) and (not wants or scopes_in(behind) == wants):
+        return True
+    above = lines[i - 1] if i else ""
+    own = lines[i].partition(raw)[0]
+    return bool(wants and scopes_in(own) == wants and said and not _figures(above) and set(said) <= set(words_of(above)))
+
+
 # ── how the page prints its numbers ────────────────────────────────────────────────────────────
 _US_MARK = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d+(?![\d,])|(?<![\d.,])\d{1,3}(?:,\d{3}){2,}(?![\d.,]*\d)|(?<![\d.,])\d{1,2}(?:,\d{2})+,\d{3}(?![\d,])|(?<![\d.,])\d{1,3}\.\d{1,2}[ \t]?%"
                       r"|(?<![\d.,])0\.\d+(?![\d.,]*\d)")           # "0.496": nobody writes a thousand like that, so "1.986" beside it is two
@@ -845,10 +868,22 @@ def scopes_in(text: str) -> set[int]:
     return found
 
 
+_CLOSES_BEHIND = re.compile(r"(?<=[\d%*\]])\s+([A-Za-z][^()\d]{0,60}\))")
+_NOTE_BRACKET = re.compile(r"(?<![\w(])(?:\d{1,2}|[a-z*†‡])\)")
+
+
+def _brackets_match(label: str) -> bool:
+    """Whether every bracket of a label closes; the bracket of a note ("scope 2 6)", "(Scope 2) 1)") is not one of them."""
+    bare = _NOTE_BRACKET.sub(" ", label)
+    return bare.count("(") == bare.count(")")
+
+
 def whole_label(lines: list[str], i: int, label: str) -> str:
     """The label with a bracket that opens on its line and closes on the next ones, or the other way round, made whole:
     "TOTAL (Total Scope 1 + Scope 2" continues "Market based + Scope 3)"."""
     if label.count("(") > label.count(")"):
+        if (closes := _CLOSES_BEHIND.search(lines[i])):
+            return f"{label} {closes.group(1)}"          # "(Tons of carbon 212,583.03 dioxide equivalent)"
         for line in lines[i + 1: i + 4]:
             head = line.split(")")[0] if ")" in line else line
             head = re.split(r"(?<![\w.,])\d[\d.,]{2,}", head)[0]
@@ -916,6 +951,8 @@ def block_title(lines: list[str], i: int, own: str, family: str = "ghg") -> str 
     another for the plants."""
     for u in range(i - 1, max(-1, i - 14), -1):
         line = _unaccented(lines[u])                 # "Émissions biogéniques 2024 | Scope 1 (tCO2) 193,11"
+        if len(re.findall(r"(?<!\S)[-–—](?!\S)", line)) >= 2:
+            continue                                  # "Biogenic emissions — — — —": a row with nothing in it, not a title (Castellum)
         if _figures(line) or len(line.split()) > 16 or not (_MEASURE.search(line) or _BIOGENIC.search(line)) or _is_prose(line):
             continue
         for title in (line, lines[u - 1] if u and not _figures(lines[u - 1]) and len(lines[u - 1].split()) <= 16 else ""):
@@ -1580,13 +1617,13 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
     if label:
         said = f"{label} {unit_cell}" if table else label
         out.left = left_over(said, metric, company, aliases)
-        if out.line is not None and label.count("(") != label.count(")"):
+        if out.line is not None and not _brackets_match(label):
             whole = whole_label(lines, out.line, label)
             said = f"{whole} {unit_cell}" if table else whole
             if whole != label and scopes_in(whole) - _OF_METRIC.get(metric, scopes_in(whole)):
                 out.why["scopes"] = f"the label goes on: \"{whole[-60:]}\""
         wants = _OF_METRIC.get(metric)
-        beside = scopes_in(line_row[0]) if line_row else set()
+        beside = scopes_in(_own_words(line_row[0], label)) if line_row else set()
         after = scope_after(lines, out.line, raw) if wants and not table and out.line is not None and raw in lines[out.line] else None
         if after:
             beside = {after[0]}           # the words behind the number name it, not those before
@@ -1639,6 +1676,8 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             says = f"an intensity: the table is in \"{hit[:60]}\""
         if not says and out.line is not None and (hit := share_below(lines, out.line)):
             says = f"one of the parts: the page prints it as {hit}"
+        if not says and metric in _OTHER_WATER and _OTHER_WATER[metric][0].search(label) and not _OTHER_WATER[metric][1].search(said):
+            says = _OTHER_WATER[metric][2]
         if not says and out.line is not None:
             says = told_after(lines, out.line, raw, line_row[0] if line_row else label, metric)
         if not says and wants and (hit := _REST.search(said)):
@@ -1650,7 +1689,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if says or is_part(label, metric):
             out.label = "part"
             out.why["label"] = says or "one source, place or business"
-        elif table and line_row and (other := beside_another(line_row[0], said)):
+        elif table and line_row and (other := beside_another(line_row[0], said)) and not label_elsewhere(lines, out.line, raw, label, wants):
             out.label = "part"
             out.why["label"] = f"another row: on the page this number stands beside \"{other}\""
         elif out.left:
@@ -1669,7 +1708,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.label = "extra"
             out.left = [name.lower()]
             out.why["label"] = f"on the page its row begins with \"{name}\""
-        elif table and line_row and (word := word_beside(line_row[0], said)):
+        elif table and line_row and (word := word_beside(line_row[0], said)) and not label_elsewhere(lines, out.line, raw, label, wants):
             out.label = "extra"
             out.left = [word]
             out.why["label"] = f"on the page the number stands beside \"{word}\""
@@ -1720,7 +1759,7 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         if out.label == "total" and family == "ghg" and out.line is not None and (only_carbon_dioxide(page_text, out.line, metric, said, raw) or only_carbon_dioxide(page_text, out.line, metric, label, raw)):
             out.label, out.why["label"] = "part", "carbon dioxide only: the page also prints all greenhouse gases"
         head = _stand(lines, out.line, raw, table, parts, line_row, int(row["fiscal_year"])) if out.line is not None else None
-        if head and _INTENSITY_TITLE.search(head.title):
+        if head and _INTENSITY_TITLE.search(head.title) and not an_amount_all_the_same(lines, head.line, unit_cell if table else "", family):
             out.label, out.why["label"] = "part", f"an intensity: the table is headed \"{' '.join(head.title.split()[-6:])}\""
         alone = out.line is not None and len(_numbers(_row_cells(lines, out.line, raw, table, parts, line_row)[0])) == 1
         if out.label == "total" and alone and re.fullmatch(r"\(?\d{1,2}\)?", raw) and match_row_unit(unit_cell if table else str(row.get("raw_unit") or ""), family) is None:
@@ -1755,6 +1794,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         own = whole_cell
     if own is None and family in ("ghg", "waste") and (cut := _CUT_SCALE.search(label)) and (cut.group(2) or out.line is not None and any(re.match(r"\W*(?:t\b|tons?\b|tonnes?\b|tco)", x, re.I) for x in lines[out.line + 1: out.line + 4])):
         own = UnitMatch(_named_scale(cut.group(1))[0], METRICS[metric].unit, _named_scale(cut.group(1))[1])       # "emissions (million metric | tons of CO2e)"
+    if family == "energy" and out.line is not None and (told := told_in_brackets(lines, out.line, numbers)):
+        own = told
+        if not any(abs(value - n * told.factor) <= 0.011 * n * told.factor for n in numbers):
+            out.value, out.near = round(next(iter(numbers)) * told.factor, 4), True
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
     if own is None and out.line is not None:
         if (above := unit_above(lines, out.line, family)):
@@ -1800,6 +1843,43 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
 
     _look_at_year(out, row, lines, page_text, raw, table, parts, line_row, doc_year)
     return out
+
+
+# Water taken in is not water used up. A row that names only the other one is not this figure (Accenture: "Total Water
+# Consumption 1,442,861", also kept as its withdrawal).
+_OTHER_WATER = {
+    "water_withdrawal": (re.compile(r"\bconsum", re.I), re.compile(r"withdr|intake|abstract|drawn|extract|captur|purchas|suppl|procur|sourc", re.I), "water used up, not water taken in: the row says consumption"),
+    "water_consumption": (re.compile(r"withdr|\bintake|abstraction", re.I), re.compile(r"\bconsum|\buse[ds]?\b|\busage\b", re.I), "water taken in, not water used up: the row says withdrawal"),
+}
+def an_amount_all_the_same(lines: list[str], head: int | None, unit_cell: str, family: str) -> bool:
+    """A row under a title that says "intensity" is an amount when its own unit is one ("Energy Intensity | Total energy
+    consumption within the organization TJ 404,916"), or when the title belongs to the next column: the line above it
+    carries the same years under a unit of its own ("Market-based (in metric tons CO2e) 2017 2018 2019 | GHG intensity per
+    2017 2018 2019")."""
+    if unit_cell and not re.search(r"/|\bper\b", unit_cell, re.I) and (u := match_row_unit(unit_cell, family)) is not None and family == "energy" and u.factor:
+        return True
+    if not head:
+        return False
+    years = years_in(lines[head])
+    return any(len(years) >= 2 and years_in(x)[:len(years)] == years[:len(years_in(x))] and len(years_in(x)) >= 2 and match_row_unit(x, family) is not None and not re.search(r"intensit|/|\bper\b", x, re.I)
+               for x in lines[max(0, head - 2): head])
+
+
+_BRACKETED = re.compile(r"\(\s*(\d[\d,.]*\d)\s*([A-Za-z]{2,12})\s*\)")
+
+
+def told_in_brackets(lines: list[str], i: int, numbers: set[float]) -> UnitMatch | None:
+    """The unit of a row that repeats its figures in brackets in another one: "Total energy consumed 99,17,801 1,02,85,562"
+    over "(3,57,04,083.6 MJ) (3,70,28,023.2 MJ)" is 9,917,801 kWh (Aegis Logistics). The only unit on the page is not the row's."""
+    for line in lines[i: i + 2]:
+        for m in _BRACKETED.finditer(line):
+            unit, there = match_row_unit(m.group(2), "energy"), parse_number(m.group(1), "us")
+            if unit is None or not there:
+                continue
+            for n in numbers:
+                if n and (f := next((f for f in (3.6, 3600.0, 0.0036, 1000.0, 0.001, 277.7778, 0.2777778) if abs(there / n / f - 1) <= 0.004), None)):
+                    return UnitMatch(unit.factor * f, "MWh", f"the unit that gives the {m.group(2)} in brackets beside it")
+    return None
 
 
 def _row_cells(lines: list[str], i: int, raw: str, table: bool, parts: list[str], line_row) -> tuple[list[str], list[int]]:
