@@ -645,15 +645,17 @@ def label_elsewhere(lines: list[str], i: int, raw: str, label: str, wants: set[i
     600,682 572,613 Gas Emissions (Scope 2)"), or its first half on the line above ("Total direct GHG emissions |
     (Scope 1) 0.24 0.22")."""
     said = [w for w in words_of(label) if len(w) >= 3]
+    if not wants:                             # a scope is named by its number, which no other row has; "water" is in many
+        return False
     behind = re.split(r"(?<![A-Za-z])\d[\d.,]*\s?%?", lines[i].partition(raw)[2])[-1]
     behind = lines[i].partition(raw)[2] if scopes_in(lines[i].partition(raw)[2]) and not _figures(re.sub(r"^[\s\d.,%–—*()-]+", "", lines[i].partition(raw)[2])) else behind
     behind = re.sub(r"^[\s\d.,%–—*()-]+", "", behind)
     theirs = set(words_of(behind))
-    if said and len(theirs & set(said)) >= max(1, 0.75 * len(set(said))) and (not wants or scopes_in(behind) == wants):
+    if said and len(theirs & set(said)) >= max(1, 0.75 * len(set(said))) and scopes_in(behind) == wants:
         return True
     above = lines[i - 1] if i else ""
     own = lines[i].partition(raw)[0]
-    return bool(wants and scopes_in(own) == wants and said and not _figures(above) and set(said) <= set(words_of(above)))
+    return bool(said) and scopes_in(own) == wants and not _figures(above) and set(said) <= set(words_of(above))
 
 
 # ── how the page prints its numbers ────────────────────────────────────────────────────────────
