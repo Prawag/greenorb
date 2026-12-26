@@ -172,11 +172,12 @@ _CLAUSE_END = re.compile(r"\b(?:by|through|via|thanks|with|since|which|that|and|
 _MODAL_BEFORE = re.compile(r"\b(?:will|would|shall|could|may|might|to|once|when|if)\s+(?:(?:we|also|then|be|have)\s+)*$", re.I)
 
 
-def _whole_company(text: str, a: int, b: int, name_re: re.Pattern | None) -> bool:
-    """The sentence text[a:b] says that the company as a whole is carbon or climate neutral."""
+def _about(text: str, a: int, b: int, name_re: re.Pattern | None) -> set[str]:
+    """What the sentence text[a:b] says is carbon or climate neutral: "whole" (the company's operations or its Scope 1 and
+    2), "plain" (the company, without saying what of it) or "part" (one product, building, business or country of it)."""
     who = "|".join([r"we", _FIRM, rf"our\s+{_WHOLE}", rf"{_FIRM}['’]s?\s+{_WHOLE}", *([name_re.pattern + rf"(?:\s+(?:group|bank|holdings?|inc|ltd|limited|plc|corp(?:oration)?|company|financial|management|mellon)\.?)*(?:['’]s?(?:\s+{_WHOLE})?|\s+operations)?"] if name_re else [])])
     says = re.compile(rf"(?<![\w’'-])(?:{who})\s*{_HAS}{_FILL}{_STATE}", re.I)
-    sentence = text[a:b]
+    sentence, out = text[a:b], set()
     for how in (says, _REACHED, _KEPT):
         for m in how.finditer(sentence):
             if how is not _KEPT and _MODAL_BEFORE.search(sentence[max(0, m.start() - 24):m.start()]):
@@ -186,11 +187,11 @@ def _whole_company(text: str, a: int, b: int, name_re: re.Pattern | None) -> boo
                 continue                                        # "is carbon neutral by 2040" is a target, "carbon neutrality of 40%" a part of the way
             end = _CLAUSE_END.search(rest)
             what = rest[: end.start() if end else 90]
-            whole = how is _REACHED or re.search(rf"\b(?:our|its)\s+{_WHOLE}|\bscopes?\s*1\b|\bacross\s+(?:all\s+(?:of\s+)?)?(?:our|its)\b", what, re.I)
-            if not whole and (_PART.search(what) or _A_PLACE.search(what)):
-                continue                                        # "at the Amadeus Data Center", "for our U.S. flour milling operations", "a carbon neutral facility"
-            return True
-    return False
+            if how is _REACHED or re.search(rf"\b(?:our|its)\s+{_WHOLE}|\bscopes?\s*1\b|\bacross\s+(?:all\s+(?:of\s+)?)?(?:our|its)\b", what, re.I):
+                out.add("whole")
+            else:                                               # "at the Amadeus Data Center", "for our U.S. flour milling operations", "a carbon neutral facility"
+                out.add("part" if _PART.search(what) or _A_PLACE.search(what) else "plain")
+    return out
 
 
 _INTERIM = re.compile(
@@ -273,9 +274,12 @@ def detect_claims(doc: Document, company_name: str | None = None) -> Claims:
             if _is_own(sentence, name_re) and _COMMIT.search(sentence):
                 own_years += [(y, p.number, _snippet(t, a, b, 0)) for y in _net_zero_years(sentence)]
         if not c.carbon_neutral_claim:
-            for m in _NEUTRAL.finditer(t):
-                a, b = _sentence(t, m.start(), m.end())
-                if not _is_own(t[a:b], name_re) or not _whole_company(t, a, b, name_re):
+            said = [(a, b, _about(t, a, b, name_re)) for a, b in dict.fromkeys(_sentence(t, m.start(), m.end()) for m in _NEUTRAL.finditer(t)) if _is_own(t[a:b], name_re)]
+            # "In 2021, we achieved net carbon neutral status for our U.S. flour milling operations ... We achieved net carbon
+            # neutral status through ...": what the page has called a part once, it means the second time as well.
+            enough = {"whole"} if any("part" in what for *_, what in said) else {"whole", "plain"}
+            for a, b, what in said:
+                if not what & enough:
                     continue
                 pa, _ = _sentence(t, max(0, a - 2), max(0, a - 1)) if a > 2 else (a, a)
                 _, nb = _sentence(t, min(len(t), b + 1), min(len(t), b + 2)) if b + 2 < len(t) else (b, b)
