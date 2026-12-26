@@ -372,7 +372,9 @@ describe.skipIf(!url)('attacks on a running API (Postgres)', () => {
     const c = await db.one(`SELECT id FROM esg.companies WHERE slug = 'sec-5'`);
     const r = await db.one(`INSERT INTO esg.reports (company_id, source_type, status, fiscal_year) VALUES ($1, 'url', 'processed', 2023) RETURNING id`, [c.id]);
     await db.query(`INSERT INTO esg.metrics (company_id, report_id, metric, fiscal_year, value, unit, method) VALUES ($1, $2, 'ghg_scope1', 2023, 555, 'tCO2e', 'manual')`, [c.id, r.id]);
+    await db.query(`UPDATE esg.companies SET audit_version = 1 WHERE id = $1`, [c.id]);
     expect((await request(app).delete(`/api/reports/${r.id}`).set(auth)).status).toBe(204);
+    expect((await db.one(`SELECT audit_version FROM esg.companies WHERE id = $1`, [c.id])).audit_version).toBe(0); // checked again without it
     const log = await db.one(`SELECT data FROM esg.audit_log WHERE action = 'delete' AND entity_id = $1 ORDER BY id DESC LIMIT 1`, [r.id]);
     expect(log.data.report.fiscal_year).toBe(2023);
     expect(log.data.metrics[0].value).toBe(555);

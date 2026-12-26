@@ -340,6 +340,7 @@ function Activity({ stats, delay }) {
             {rows.map((r) => {
               const failed = r.status === 'failed';
               const busy = r.status === 'queued' || r.status === 'processing';
+              const n = Number(r.metric_count);
               return (
                 <li key={r.id}>
                   <Link to={`/reports/${r.id}`}>
@@ -347,7 +348,7 @@ function Activity({ stats, delay }) {
                     <span style={{ minWidth: 0 }}>
                       <span className="t" style={{ display: 'block' }}>{r.company_name}</span>
                       <span className="d" style={{ display: 'block' }}>
-                        {failed ? 'Could not be read' : busy ? 'Being read now' : `${r.metric_count} figure${Number(r.metric_count) === 1 ? '' : 's'} read${r.fiscal_year ? ` for FY${r.fiscal_year}` : ''}`}
+                        {failed ? 'Could not be read' : busy ? 'Being read now' : n ? `${n} figure${n === 1 ? '' : 's'}${r.fiscal_year ? ` for FY${r.fiscal_year}` : ''}` : 'Read, no figure proven yet'}
                       </span>
                     </span>
                     <time dateTime={r.processed_at || r.created_at}>{timeAgo(r.processed_at || r.created_at).replace(' ago', '')}</time>

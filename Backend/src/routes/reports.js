@@ -69,7 +69,7 @@ export function reportsRouter({ db, config }) {
     const rows = await db.query(
       `SELECT r.id, r.title, r.fiscal_year, r.status, r.source_type, r.assurance_level, r.processed_at, r.created_at,
               c.slug AS company_slug, c.name AS company_name,
-              (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count,
+              (SELECT count(*) FROM esg.public_metrics m WHERE m.report_id = r.id) AS metric_count,
               (SELECT count(*) FROM esg.public_flags f WHERE f.report_id = r.id AND f.status = 'open') AS open_flags,
               count(*) OVER () AS total
          FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
@@ -260,6 +260,8 @@ export function reportsRouter({ db, config }) {
       if (!kept) throw notFound('Report');
       await q.query(`DELETE FROM esg.reports WHERE id = $1`, [id]);
       await q.query(`SELECT esg.recompute_primary($1)`, [kept.report.company_id]);
+      // Its figures may have confirmed those of another report, or contradicted them: the company is checked again.
+      await q.query(`UPDATE esg.companies SET audit_version = 0 WHERE id = $1`, [kept.report.company_id]);
       await q.query(`INSERT INTO esg.audit_log (actor, action, entity, entity_id, data) VALUES ($1,'delete','report',$2,$3)`, [req.actor, id, JSON.stringify(kept)]);
     });
     res.status(204).end();

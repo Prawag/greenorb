@@ -504,6 +504,10 @@ describe.skipIf(!url)('API (Postgres)', () => {
     const full = (await request(app).get(`/api/reports/${row.report_id}`).set(auth)).body;
     expect(full.metrics.find((m) => m.id === row.id).held_reason).toMatch(/other years/);
     expect(Number((await request(app).get('/api/stats')).body.totals.metrics_held)).toBe(1);
+    // Lists of reports count what a visitor will find in the report.
+    const listed = (await request(app).get('/api/reports')).body.data.find((r) => r.id === row.report_id);
+    const shown = await db.one(`SELECT count(*)::int AS n FROM esg.public_metrics WHERE report_id = $1`, [row.report_id]);
+    expect(Number(listed.metric_count)).toBe(shown.n);
     expect((await request(app).get('/api/pipeline').set(auth)).body.held_figures).toMatchObject({ figures: 1, companies: 1 });
     await db.query(`UPDATE esg.metrics SET held_reason = NULL WHERE id = $1`, [row.id]);
   });

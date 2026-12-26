@@ -37,7 +37,7 @@ export function statsRouter({ db }) {
                  LIMIT 8`),
       db.query(`SELECT r.id, r.title, r.file_name, r.fiscal_year, r.status, r.processed_at, r.created_at, r.assurance_level,
                        c.slug AS company_slug, c.name AS company_name,
-                       (SELECT count(*) FROM esg.metrics m WHERE m.report_id = r.id) AS metric_count
+                       (SELECT count(*) FROM esg.public_metrics m WHERE m.report_id = r.id) AS metric_count
                   FROM esg.reports r JOIN esg.companies c ON c.id = r.company_id
                  WHERE r.status NOT IN ('legacy', 'misfiled')
                  ORDER BY coalesce(r.processed_at, r.created_at) DESC LIMIT 6`),
