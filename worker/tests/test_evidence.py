@@ -974,3 +974,26 @@ def test_layouts_that_hid_a_true_total():
     assert see(castellum, "Scope 3 | 106,355 86,174", "106,355", 2022, "ghg_scope3").label == "total"
     hapoalim = ["2019 2020 2021", "Scope 1+2 greenhouse-gas emissions (tons CO e)", "Dividends paid to shareholders 1,000 720 1,479"]
     assert see(hapoalim, "Scope 1+2 greenhouse-gas emissions (tons CO e) | 1,000 720 1,479", "1,000", 2019, "ghg_scope12_total").label == "part"              # still another row
+
+
+def test_units_that_stand_somewhere_else():
+    castellum = ["2024 2023 2022", "Absolute Intensity Absolute Intensity Absolute Intensity", "of which Scope 1 628 0.1 292 0.1 550 0.1", "Total energy consumption 414,088 91 458,163 98 456,099 96",
+                 "Absolute energy is indicated in MWh and CO2 is indicated in metric tons. Intensity is indicated in kWh per square metre, and CO2 is indicated in kg"]
+    assert see(castellum, "of which Scope 1 | 628 0.1 292 0.1 550 0.1", "628", 2024).unit == "caption"
+    assert see(castellum, "Total energy consumption | 414,088 91 458,163 98 456,099 96", "414,088", 2024, "energy_total").unit == "caption"
+    old = ["2020 2019", "Total energy consumption 279,419 316,239", "Direct emissions 285 458", "Absolute energy in MWh and CO2 in metric tons and intensity, respectively, given in kWh per square metre per"]
+    assert see(old, "Direct emissions | 285 458", "285", 2020).unit == "caption"
+    evraz = ["EVRAZ’ GHG emissions structure, 2019–2021, million tCO2e GRI 305-5, GRI 305-1, 305-2, SASB EM-MM-110a.1", "2019 2020 2021", "Direct (Scope 1)1 40.76 41.21 40.17"]
+    assert see(evraz, "Direct (Scope 1)1 | 40.76 41.21 40.17", "40.76", 2019, factor=1e6).unit == "caption"
+    aig = ["Scope 3 categories/sources of emissions Metric Tons of CO2e", "2019 2020 2021", "Business air travel 44,695 1,394 4,410", "Scope 3 emissions total 419,169 430,602 517,033"]
+    assert see(aig, "Scope 3 emissions total | 419,169 430,602 517,033", "419,169", 2019, "ghg_scope3").unit == "caption"
+    gecina = ["2022 2023", "Total direct GHG emissions (Scope 1) tCO 2e 2837 934"]
+    assert see(gecina, "Total direct GHG emissions (Scope 1) | tCO 2e | 2837 934", "2837", 2022).unit == "row"
+    moly = ["2017 2018 2019", "GHG emissions- scope1 500 470 480", "GHG emissions- scope2 490 510 490", "Total greenhouse gas emissions (thousand tonnes) 990 980 970"]
+    k = see(moly, "GHG emissions- scope1 | 500 470 480", "500", 2017)
+    assert k.unit == "conflict" and k.near and k.value == 500_000
+    assert k.label == "total" and k.whole                                                # "scope2" is not another "scope1"
+    other = see(moly[:3] + ["Total greenhouse gas emissions (thousand tonnes) 1,990 1,980 1,970"], "GHG emissions- scope1 | 500 470 480", "500", 2017)
+    assert not other.near                                                                # a total that is not their sum proves nothing
+    basf = ["Our total energy consumption amounted to 75.6 million MWh in 2024."]
+    assert see(basf, "Our total energy consumption amounted to 75.6 million MWh in 2024", "75.6", 2024, "energy_total", method="prose", factor=1e6).unit == "row"

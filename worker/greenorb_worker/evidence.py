@@ -274,6 +274,8 @@ def repeats(lines: list[str], i: int, label: str, raw: str, metric: str) -> int:
         first = next((k for k, x in enumerate(kinds) if x == "n"), None)
         if first is None or _said(" ".join(tokens[:first])) != mine:
             continue
+        if (of := scopes_in(" ".join(tokens[:first]))) and (ours := scopes_in(label)) and of != ours:
+            continue                   # "GHG emissions- scope1", "GHG emissions- scope2": the digit is no footnote
         there = _numbers([t for t, x in zip(tokens, kinds) if x == "n"])
         if not there or set(own) & set(there) or not n0 or not (1 / 300 < (there[0] or 1e-9) / n0 < 300):
             continue
@@ -727,16 +729,66 @@ def _with_scale(text: str, u: UnitMatch) -> UnitMatch:
 _BEFORE_YEARS = re.compile(r"((?:[^\s\d]\S*\s+){1,6})(?:(?:FY\s?)?(?:19|20)\d\d[a-z*]?[\s,|]+){2,}", re.I)
 
 
+_LIST_OF_TWO = re.compile(r"\b(categor\w+|sources?|types?|scopes?|activit\w+)\s*/\s*(categor\w+|sources?|types?|scopes?|activit\w+)\b", re.I)
+_TITLE_WITH_UNIT = re.compile(r"\bemissions?\b[^.;]*,\s*((?:in\s+)?(?:(?:million|thousand|mn|mln)\s+)?(?:k|M)?t(?:onnes?|ons?)?\s?(?:of\s+)?CO\s?2\s?(?:eq|e)?)(?=\s|$|[,;)])")
+# "Absolute energy is indicated in MWh and CO2 is indicated in metric tons": the note under a table says what it is in.
+_SAID_IN = {
+    "ghg": re.compile(r"\b(?:CO\s?2\w*|GHG|emissions?)(?:\s+emissions?)?\s+(?:(?:is|are)\s+)?(?:(?:indicated|stated|given|expressed|reported|shown|presented|measured)\s+)?in\s+((?:thousand\s+|million\s+|kilo)?(?:metric\s+)?(?:tonnes?|tons?)|[kM]?t\s?CO\s?2\w*)\b(?!\s*(?:per\b|/))", re.I),
+    "energy": re.compile(r"\benergy(?:\s+(?:consumption|use))?\s+(?:(?:is|are)\s+)?(?:(?:indicated|stated|given|expressed|reported|shown|presented|measured)\s+)?in\s+([kMGT]Wh|GJ|TJ)\b(?!\s*(?:per\b|/))"),
+}
+
+
+def said_in_a_note(lines: list[str], family: str) -> tuple[UnitMatch, int] | None:
+    """The unit a sentence of the page gives for all its amounts, when there is one such unit. The title of the next table
+    ("GHG emissions in t CO2e") is no sentence: it has a verb, or names the units of two things."""
+    pattern, found = _SAID_IN.get(family), {}
+    for j, line in enumerate(lines) if pattern else ():
+        for m in pattern.finditer(line):
+            if not re.search(r"\b(?:is|are)\b", m.group(0), re.I) and not all(p.search(line) for p in _SAID_IN.values()):
+                continue
+            if (u := match_unit(m.group(1), family)):
+                found[u.factor] = (_with_scale(m.group(1), u), j)
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def unit_of_the_sum(lines: list[str], i: int, metric: str) -> UnitMatch | None:
+    """The unit printed in the row that Scope 1 and Scope 2 add up to, year by year: "scope1 530 480 | scope2 500 490 | Total
+    greenhouse gas emissions (thousand tonnes) 1,030 970" are thousands all three."""
+    if metric != "ghg_scope1" and not metric.startswith("ghg_scope2"):
+        return None
+    rows = {}
+    for j in range(max(0, i - 12), min(len(lines), i + 13)):
+        tokens = lines[j].split()
+        kinds = _kinds(tokens)
+        first = next((k for k, x in enumerate(kinds) if x == "n"), None)
+        if first is not None and len(figures := _numbers([t for t, x in zip(tokens, kinds) if x == "n"])) >= 2:
+            rows[j] = (" ".join(tokens[:first]), figures)
+    if i not in rows:
+        return None
+    mine, wanted = rows[i][1], {2} if metric == "ghg_scope1" else {1}
+    for label, figures in rows.values():
+        if scopes_in(re.sub(r"(?i)scope(\d)", r"scope \1", label)) != wanted or len(figures) != len(mine):
+            continue
+        for total, sums in rows.values():
+            if len(sums) == len(mine) and re.search(r"\btotal\b|\+|&|\band\b", total, re.I) and not _RATIO.search(total) and all(b > 0 and abs(a + c - b) <= 0.002 * b + 0.51 * (b > 100) for a, c, b in zip(mine, figures, sums)) \
+                    and (u := match_row_unit(total, "ghg")):
+                return _with_scale(total, u)
+    return None
+
+
 def stated_unit(line: str, family: str) -> UnitMatch | None:
     """The unit a heading or caption states: in brackets, after "Unit:", or a short line of its own. A unit inside a
     sentence ("we cut 1.2 million tonnes") says nothing about a table."""
     before = _BEFORE_YEARS.search(line)
     if before and (u := match_unit(before.group(1), family)) and not _RATIO.search(before.group(1)):
         return _with_scale(before.group(1), u)      # "in t 2016 2017 2018 2019 2020 in kg": the table on the left is in tonnes
+    line = _LIST_OF_TWO.sub(r"\1 \2", line)
     spots = [m.group(1) for m in re.finditer(r"[\(\[（]([^()\[\]（）]{1,70})[\)\]）]", line)]
     spots += [m.group(1) for m in re.finditer(r"\bunits?\s*(?:of\s+measure\w*)?\s*[:：\-–]\s*([^|]{1,40})", line, re.I)]
     if len(line.split()) <= 12:
         spots.append(line)
+    if family == "ghg" and (title := _title_with_unit(line)):
+        spots.append(title.group(1))                 # "GHG emissions structure, 2019–2021, million tCO2e GRI 305-5"
     for s in spots:
         if _RATIO.search(re.sub(r"\bt\s?/\s?a\b", "t", s)):
             continue
@@ -750,6 +802,12 @@ _OTHER_AIR = re.compile(r"\b(?:significant|other|non[\s-]?ghg)\s+air\s+emissions
 
 
 _GRI_CODE = re.compile(r"(?<![\d.,])[1-4]\d\d-\d{1,2}(?![\d.,])")
+
+
+def _title_with_unit(line: str) -> re.Match | None:
+    """A title that ends in its unit, whatever codes of a standard come after it; it prints no amounts itself."""
+    m = _TITLE_WITH_UNIT.search(line)
+    return m if m and not _figures(_YEARISH.sub(" ", m.group(0))) else None
 
 
 def _of_other_air(lines: list[str], j: int) -> bool:
@@ -789,7 +847,7 @@ def unit_above(lines: list[str], i: int, family: str, reach: int = 40) -> tuple[
         if unit is None or (family == "ghg" and _of_other_air(lines, u)):
             continue
         unit = _with_open_scale(lines, u, unit, family)
-        if _figures(lines[u]) < 2:
+        if _figures(lines[u]) < 2 or family == "ghg" and _title_with_unit(lines[u]):
             if sibling is not None and sibling[1].factor != unit.factor:
                 return sibling            # a row of the same table, nearer, prints another unit: the caption is not this table's
             return CAPTION, unit, u
@@ -1791,6 +1849,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
         own = UnitMatch(split[0], METRICS[metric].unit, split[1])
     if family == "ghg" and out.line is not None and (own is None or own.factor == 1.0) and (whole_cell := unit_around(lines, out.line, family)):
         own = whole_cell
+    if family == "ghg" and out.line is not None and own is None and (of_sum := unit_of_the_sum(lines, out.line, metric)):
+        own = of_sum
+    if not table and family == "energy" and out.line is not None and (more := re.match(r"\s*((?:million|billion|thousand)\s+[kMGT]Wh|(?:million|billion|thousand)\s+(?:GJ|TJ|gigajoules|megawatt[\s-]hours))\b", lines[out.line].partition(raw)[2], re.I)) and (u := match_unit(more.group(1), family)):
+        own = _with_scale(more.group(1), u)           # "75.6 million MWh"
     if own is None and family in ("ghg", "waste") and (cut := _CUT_SCALE.search(label)) and (cut.group(2) or out.line is not None and any(re.match(r"\W*(?:t\b|tons?\b|tonnes?\b|tco)", x, re.I) for x in lines[out.line + 1: out.line + 4])):
         own = UnitMatch(_named_scale(cut.group(1))[0], METRICS[metric].unit, _named_scale(cut.group(1))[1])       # "emissions (million metric | tons of CO2e)"
     if family == "energy" and out.line is not None and (told := told_in_brackets(lines, out.line, numbers)):
@@ -1799,7 +1861,10 @@ def look(row: dict, page_text: str, *, company: str | None = None, aliases: list
             out.value, out.near = round(next(iter(numbers)) * told.factor, 4), True
     where, unit, at = (ROW, own, out.line) if own else (NONE, None, None)
     if own is None and out.line is not None:
-        if (above := unit_above(lines, out.line, family)):
+        above = unit_above(lines, out.line, family)
+        if (above is None or above[0] == SIBLING) and (note := said_in_a_note(lines, family)):
+            where, unit, at = CAPTION, *note
+        elif above:
             where, unit, at = above
         elif (u := unit_of_page(lines, family)):
             where, unit = PAGE, u

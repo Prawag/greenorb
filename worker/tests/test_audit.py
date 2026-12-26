@@ -855,3 +855,18 @@ def test_break_up_is_no_change():
     from greenorb_worker.evidence import changed_by
     assert changed_by("Total Scope 1 emissions (Break-up of the GHG into CO2, Metric tonnes of") is None
     assert changed_by("Scope 1 emissions went up by") and changed_by("our Scope 2 emissions were reduced by about")
+
+
+def test_the_companys_own_level_says_which_unit():
+    """No unit beside it, and the proven figures of the years around it at the same level: the same unit. A scale lost by the
+    thousand, or gigajoules for megawatt-hours, is not at that level."""
+    from greenorb_worker.audit import confirmations
+    from greenorb_worker.evidence import Look
+    row = lambda i, m, y, v: {"id": i, "metric": m, "fiscal_year": y, "value": v, "raw_value": f"{v:,.0f}", "quote": "", "report_id": i, "page": 1, "report_year": y}  # noqa: E731
+    look = lambda unit: Look(line=1, label="total", unit=unit, year="heading", firm=True)  # noqa: E731
+    said = lambda metric, value, year=2022, unit="none": "unit" in confirmations(  # noqa: E731
+        [row(1, metric, 2021, 20_000.0), row(2, metric, year, value)], {1: look("row"), 2: look(unit)})[2]
+    assert said("ghg_scope1", 24_000.0) and said("ghg_scope1", 24_000.0, unit="sibling") and said("water_withdrawal", 30_000.0)
+    assert not said("ghg_scope1", 24.0) and not said("ghg_scope1", 24_000_000.0) and not said("ghg_scope1", 24_000.0, year=2026)
+    assert said("energy_total", 24_000.0) and not said("energy_total", 72_000.0)
+    assert not said("ghg_scope1", 24_000.0, unit="conflict")
