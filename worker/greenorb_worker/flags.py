@@ -43,7 +43,7 @@ SPIKE_MIN = 0.5          # +50% or -50% over the last year
 SPIKE_MAX_RATIO = 5.0    # more than five-fold either way is a reading problem until a reviewer says otherwise
 # Under a quarter, two reports differing is the ordinary correction of a method or a boundary, not a finding.
 RESTATED_MIN, RESTATED_MAX_RATIO = 0.25, 1.5
-SUM_TOLERANCE, SUM_MAX_RATIO = 0.02, 1.5
+SUM_TOLERANCE = 0.02
 NET_ZERO_DISTANT = 2040  # a pledge for an earlier year is itself a near-term target
 MIN_PAGES_FOR_ABSENCE = 20
 

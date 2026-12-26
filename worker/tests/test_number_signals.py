@@ -42,11 +42,12 @@ def test_one_jump_is_one_signal():
     assert codes(both) == ["YOY_SWING", "YOY_SWING"]                                                       # the total says nothing new
 
 
-def test_a_total_that_does_not_add_up():
-    parts = [fig("ghg_scope1", 2024, 2_350_000), fig("ghg_scope2", 2024, 1_300_000)]
-    s, = from_figures([*parts, fig("ghg_scope12_total", 2024, 3_050_000)], {})
-    assert s.code == "SCOPE_SUM_MISMATCH" and "3,650,000" in s.detail
-    assert codes([*parts, fig("ghg_scope12_total", 2024, 3_650_000)]) == codes([*parts, fig("ghg_scope12_total", 2024, 2.0)]) == codes([*parts, fig("ghg_scope12_total", 2024, 3_050_000, page=44)]) == []
+def test_a_jump_that_is_rounding_or_history():
+    """Equinor prints 0.3 and 0.1 million tonnes; Adani Energy Solutions jumped in 2022, and its latest report is for 2024."""
+    coarse = [{**fig("ghg_scope2_location", 2020, 300_000), "raw_value": "0.3"}, {**fig("ghg_scope2_location", 2021, 100_000), "raw_value": "0.1"}]
+    assert codes(coarse) == [] and codes([{**r, "raw_value": raw} for r, raw in zip(coarse, ("0.32", "0.11"))]) == ["YOY_SWING"]
+    old = [fig("ghg_scope2_market", 2021, 332_211), fig("ghg_scope2_market", 2022, 557_775)]
+    assert codes(old) == ["YOY_SWING"] and codes([*old, fig("ghg_scope2_location", 2024, 433_825)]) == []
 
 
 def test_a_restatement_needs_two_proven_numbers_of_one_year():
@@ -59,6 +60,11 @@ def test_a_restatement_needs_two_proven_numbers_of_one_year():
     assert codes([now, {**old, "value": 1_100.0}]) == codes([now, {**old, "value": 500.0}]) == []          # an ordinary correction; another unit or boundary
     assert codes([{**now, "value": 35.0}, {**old, "value": 27.0}]) == []                                   # EXOR's holding company
     assert codes([{**now, "report_year": 2021}, old]) == []                                                # the later report is the other one
+    assert codes([now, old, fig("ghg_scope1", 2025, 1_400)]) == []                                         # older than the last four years
+    two = [{**now, "id": 1, "metric": "ghg_scope2", "value": 106_041.0}, {**old, "id": 2, "metric": "ghg_scope2", "value": 134_772.0}]
+    assert codes(two) == ["RESTATEMENT"] and codes([*two, fig("ghg_scope2_market", 2021, 90_000)]) == []   # by location in one report, by contract in the next?
+    total = [{**now, "id": 3, "metric": "ghg_scope12_total", "value": 107_341.0}, {**old, "id": 4, "metric": "ghg_scope12_total", "value": 135_714.0}]
+    assert codes([*two, *total]) == ["RESTATEMENT"]                                                        # its part says it already
 
 
 def test_a_market_based_zero():

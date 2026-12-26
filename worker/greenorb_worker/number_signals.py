@@ -7,17 +7,20 @@ time its figures are checked (db.audit_company), from what is shown and nothing 
 
   YOY_SWING           the latest year against the one before, both printed side by side in one table: half as much again, or
                       half as much less. One for Scope 1 and one for Scope 2; older years are history, which the chart shows.
-  SCOPE_SUM_MISMATCH  the latest year whose printed Scope 1 + 2 total is not the sum of the scopes in the same table.
-  RESTATEMENT         the latest year that a later report gives with another number, 25 to 50 % away. Both numbers are proven.
+  RESTATEMENT         a year of the last four that a later report gives with another number, 25 to 50 % away; the latest such
+                      year. Both numbers are proven, and counted the same way.
   MARKET_SCOPE2_ZERO  market-based Scope 2 of nothing beside a location-based one of 100 t or more, in the latest year.
 
-SCOPE1_NIL (a dash printed for Scope 1) has no number to work it out from. It stays until a figure answers it.
+SCOPE1_NIL (a dash printed for Scope 1) has no number to work it out from. It stays until a figure answers it. A total that
+is not the sum of its parts (SCOPE_SUM_MISMATCH) is no longer a signal: the checks hold such a total, and what was left on
+26 December was AMD's market-based total beside the one Scope 2 we show, the location-based.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
-from .flags import _fmt, RESTATED_MAX_RATIO, RESTATED_MIN, SPIKE_MAX_RATIO, SPIKE_MIN, SUM_MAX_RATIO, SUM_TOLERANCE
+from .flags import _fmt, RESTATED_MAX_RATIO, RESTATED_MIN, SPIKE_MAX_RATIO, SPIKE_MIN
 from .metrics import METRICS
 
 CODES = ("YOY_SWING", "RESTATEMENT", "MARKET_SCOPE2_ZERO", "SCOPE1_NIL", "SCOPE_SUM_MISMATCH")
@@ -49,9 +52,12 @@ def spike_ok(metric: str, before: float, after: float) -> bool:
     return abs(ratio - 1) >= SPIKE_MIN
 
 
-def sum_mismatch_ok(total: float, parts: float) -> bool:
-    """A printed Scope 1 + 2 total that is close to its parts but not equal to them."""
-    return total > 0 and parts > 0 and abs(total / parts - 1) > SUM_TOLERANCE and 1 / SUM_MAX_RATIO <= total / parts <= SUM_MAX_RATIO
+def rounded_away(row: dict) -> bool:
+    """A number printed with so few digits that rounding alone moves it by a tenth: Equinor's 0.3 and 0.1 million tonnes."""
+    raw = re.sub(r"[^\d.,]", "", str(row.get("raw_value") or "")).strip(".,")
+    cut = re.search(r"[.,](\d{1,2})$", raw)
+    number = float(re.sub(r"\D", "", raw) or 0) / 10 ** (len(cut.group(1)) if cut else 0)
+    return number > 0 and 0.5 / 10 ** (len(cut.group(1)) if cut else 0) / number > 0.1
 
 
 def restatement_ok(now: float, earlier: float) -> bool:
@@ -84,18 +90,22 @@ def from_figures(rows: list[dict], holds: dict[int, tuple[str, str]]) -> list[Si
         years = best.setdefault(r["metric"], {})
         if r["fiscal_year"] not in years or tuple(r.get("rank") or ()) > tuple(years[r["fiscal_year"]].get("rank") or ()):
             years[r["fiscal_year"]] = r
+    last = max((r["fiscal_year"] for r in shown if r["metric"].startswith("ghg_")), default=0)
     out: list[Signal] = []
     for group in (("ghg_scope1",), SCOPE2):
-        if (s := next((s for m in group if (s := _jump(m, shown, best.get(m, {})))), None)):
+        if (s := next((s for m in group if (s := _jump(m, shown, best.get(m, {}).get(last)))), None)):
             out.append(s)
-    if not out and (s := _jump("ghg_scope12_total", shown, best.get("ghg_scope12_total", {}))):
+    if not out and (s := _jump("ghg_scope12_total", shown, best.get("ghg_scope12_total", {}).get(last))):
         out.append(s)
-    if (s := _sum(shown, best.get("ghg_scope12_total", {}))):
-        out.append(s)
-    for group in (("ghg_scope1",), SCOPE2, ("ghg_scope12_total",), ("energy_total",), ("water_withdrawal",), ("water_consumption",), ("waste_generated",)):
-        found = [s for m in group if (s := _restated(m, rows, holds, best.get(m, {})))]
-        if found:
-            out.append(max(found, key=lambda s: s.fiscal_year))
+    # A Scope 2 or a total that does not say how it was counted is compared only where the company never says it: otherwise one
+    # report's can be by location and the next one's by contract.
+    unnamed = set() if any(m in best for m in ("ghg_scope2_location", "ghg_scope2_market")) else {"ghg_scope2", "ghg_scope12_total"}
+    restated = {}
+    for name, group in {"one": ("ghg_scope1",), "two": SCOPE2, "both": ("ghg_scope12_total",), "energy": ("energy_total",), "water": ("water_withdrawal", "water_consumption"), "waste": ("waste_generated",)}.items():
+        found = [s for m in group if (m in unnamed or m not in ("ghg_scope2", "ghg_scope12_total")) and (s := _restated(m, rows, holds, best.get(m, {})))]
+        if found and not (name == "both" and {"one", "two"} & set(restated)):
+            restated[name] = max(found, key=lambda s: s.fiscal_year)
+    out += restated.values()
     market, location = best.get("ghg_scope2_market", {}), best.get("ghg_scope2_location", {})
     if market and (now := market[max(market)])["value"] == 0 and (beside := location.get(max(market))) and beside["value"] >= 100:
         out.append(Signal("MARKET_SCOPE2_ZERO", "low", "Market-based Scope 2 reported as zero",
@@ -105,14 +115,16 @@ def from_figures(rows: list[dict], holds: dict[int, tuple[str, str]]) -> list[Si
     return out
 
 
-def _jump(metric: str, shown: list[dict], series: dict[int, dict]) -> Signal | None:
-    if not series:
+def _jump(metric: str, shown: list[dict], this: dict | None) -> Signal | None:
+    """`this`: the figure shown for the company's latest year. The year before has to stand beside it in one table."""
+    if this is None:
         return None
-    year = max(series)
-    for now in sorted((r for r in shown if r["metric"] == metric and r["fiscal_year"] == year and r.get("method") == "table" and abs(r["value"] - series[year]["value"]) <= 0.005 * max(series[year]["value"], 1e-9)),
-                      key=lambda r: tuple(r.get("rank") or ()), reverse=True):
-        before = next((r for r in shown if r["metric"] == metric and r["fiscal_year"] == year - 1 and r["report_id"] == now["report_id"] and r["page"] == now["page"] and r.get("method") == "table"), None)
-        if before is None or not spike_ok(metric, before["value"], now["value"]):
+    year = this["fiscal_year"]
+    beside = lambda now: next((r for r in shown if r["metric"] == metric and r["fiscal_year"] == year - 1 and (r["report_id"], r["page"]) == (now["report_id"], now["page"]) and r.get("method") == "table"), None)  # noqa: E731
+    same = [r for r in shown if r["metric"] == metric and r["fiscal_year"] == year and r.get("method") == "table" and abs(r["value"] - this["value"]) <= 0.005 * this["value"]]
+    for now in sorted(same, key=lambda r: tuple(r.get("rank") or ()), reverse=True):
+        before = beside(now)
+        if before is None or rounded_away(now) or rounded_away(before) or not spike_ok(metric, before["value"], now["value"]):
             continue
         change = now["value"] / before["value"] - 1
         return Signal("YOY_SWING", "medium" if change >= 1 else "low", f"{NAMES[metric]} {'rose' if change > 0 else 'fell'} by {abs(change):.0%} over the last year (FY{year - 1} to FY{year})",
@@ -122,32 +134,17 @@ def _jump(metric: str, shown: list[dict], series: dict[int, dict]) -> Signal | N
     return None
 
 
-def _sum(shown: list[dict], totals: dict[int, dict]) -> Signal | None:
-    if not totals or (total := totals[max(totals)]).get("method") != "table":
-        return None
-    here = [r for r in shown if r["report_id"] == total["report_id"] and r["page"] == total["page"] and r["fiscal_year"] == total["fiscal_year"] and r.get("method") == "table"]
-    one, two = [r["value"] for r in here if r["metric"] == "ghg_scope1"], [r["value"] for r in here if r["metric"] in SCOPE2]
-    if not one or not two:
-        return None
-    parts = min((a + b for a in one for b in two), key=lambda x: abs(total["value"] - x))
-    if not sum_mismatch_ok(total["value"], parts):
-        return None
-    return Signal("SCOPE_SUM_MISMATCH", "low", f"Scope 1 + 2 total does not add up (FY{total['fiscal_year']})",
-                  f"The table on page {total['page']} prints a total of {_fmt(total['value'])}; its Scope 1 and Scope 2 add up to {_fmt(parts)}.",
-                  total["id"], total["report_id"], "ghg_scope12_total", total["fiscal_year"], {"page": total["page"], "total": total["value"], "parts": parts, "quote": total.get("quote")})
-
-
 def _restated(metric: str, rows: list[dict], holds: dict[int, tuple[str, str]], series: dict[int, dict]) -> Signal | None:
     """The latest year whose number a later report changed. The earlier number has to be a proven one: shown as well, or held
     only because the later report replaced it. Anything else could be our own misreading."""
-    for year in sorted(series, reverse=True):
+    for year in sorted((y for y in series if y >= max(series) - 3), reverse=True):
         now = series[year]
-        if now.get("method") != "table" or now["value"] < RESTATED_FROM.get(metric, 1_000.0):
+        if now.get("method") != "table" or now["value"] < RESTATED_FROM.get(metric, 1_000.0) or rounded_away(now):
             continue
         for old in sorted((r for r in rows if r["metric"] == metric and r["fiscal_year"] == year and 0 < (r.get("report_year") or 0) < (now.get("report_year") or 0)),
                           key=lambda r: r["report_year"], reverse=True):
             why = holds.get(old["id"])
-            if (why and not (why[0] == "rivals" and why[1].startswith(REPLACED))) or old.get("method") != "table" or not restatement_ok(now["value"], old["value"]):
+            if (why and not (why[0] == "rivals" and why[1].startswith(REPLACED))) or old.get("method") != "table" or rounded_away(old) or not restatement_ok(now["value"], old["value"]):
                 continue
             unit, change = METRICS[metric].unit, now["value"] / old["value"] - 1
             return Signal("RESTATEMENT", "low", f"{NAMES[metric]} for FY{year} was restated by {change:+.0%}",

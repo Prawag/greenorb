@@ -38,7 +38,7 @@ export default function Review() {
   return (
     <div className="content">
       <PageHead title="Review queue" actions={<Link className="btn" to="/pipeline">Pipeline summary</Link>}>
-        A flag is raised only for something in a company’s own numbers or claims: a jump over the last year, a total that does not equal its parts, a figure restated between reports, or a climate claim that rests on offsets or has no nearer milestone. Each shows the page it comes from. Figures we could not read, and what a report leaves out, are not flags.
+        A flag is raised only for something in a company’s own numbers or claims: a jump over the last year, a figure restated between reports, or a climate claim that rests on offsets or has no nearer milestone. Each shows the page it comes from. Figures we could not read, and what a report leaves out, are not flags.
       </PageHead>
       {!reviewer.isReviewer && (
         <Notice tone="info" action={<button className="btn btn-sm" onClick={reviewer.open}>Reviewer sign-in</button>}>You can browse flags. Sign in as a reviewer to confirm or dismiss them.</Notice>

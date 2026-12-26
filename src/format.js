@@ -41,7 +41,7 @@ export const FLAG_LABELS = {
 };
 
 /** The flag types that say something about a company; everything else is a coverage fact or a reader note. */
-export const SIGNAL_CODES = ['YOY_SWING', 'SCOPE_SUM_MISMATCH', 'RESTATEMENT', 'MARKET_SCOPE2_ZERO', 'SCOPE1_NIL', 'NET_ZERO_NO_INTERIM', 'NEUTRALITY_VIA_OFFSETS'];
+export const SIGNAL_CODES = ['YOY_SWING', 'RESTATEMENT', 'MARKET_SCOPE2_ZERO', 'SCOPE1_NIL', 'NET_ZERO_NO_INTERIM', 'NEUTRALITY_VIA_OFFSETS'];
 export const READER_CODES = ['NO_GHG_DATA', 'ASSURANCE_NOT_FOUND', 'SCOPE1_NOT_FOUND', 'READING_CHECK', 'CLAIM_UNCONFIRMED', 'RESTATED_LATER', 'FIGURES_IN_CHART', 'UNIT_AMBIGUOUS', 'UNIT_SCALE_SUSPECT', 'EXTRACTION_CONFLICT'];
 
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });

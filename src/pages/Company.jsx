@@ -133,7 +133,7 @@ export default function Company() {
           flush
           action={flags.length > open.length && <button className="btn btn-sm btn-ghost" onClick={() => setShowReviewed((v) => !v)}>{showReviewed ? 'Hide reviewed' : `Show reviewed (${flags.length - open.length})`}</button>}
         >
-          {shown.length ? shown.map((f) => <FlagItem key={f.id} flag={f} onChange={() => reload(true)} />) : <Empty>No {showReviewed ? '' : 'open '}flags. A flag is raised only for a jump over the last year, numbers that do not add up, a restated figure or a climate claim that rests on offsets.</Empty>}
+          {shown.length ? shown.map((f) => <FlagItem key={f.id} flag={f} onChange={() => reload(true)} />) : <Empty>No {showReviewed ? '' : 'open '}flags. A flag is raised only for a jump over the last year, a restated figure or a climate claim that rests on offsets.</Empty>}
           {(data.disclosure?.length > 0 || data.held_figures > 0) && (
             <div className="small muted" style={{ padding: '10px 16px', borderTop: '1px solid var(--line)' }}>
               {data.disclosure?.length > 0 && <div>Not in the latest report: {data.disclosure.map((d) => FLAG_LABELS[d.code] || d.title).join(', ').toLowerCase()}.</div>}

@@ -153,13 +153,12 @@ means metric tonnes; a Scope 3 of 0 means the field was left empty. See `worker/
 `esg.flag_audience`, `esg.public_flags`):
 
 - *Signals* say something about the company and are the only public flags. Each needs evidence printed in the
-  report: a jump over the last year (both years in one table, up or down by half to five-fold), a Scope 1 + 2
-  total that is close to its parts but not equal to them, a figure restated by 25–50% between reports, a zero
-  market-based Scope 2, Scope 1 printed as nil, a carbon-neutral claim with offsets named in the same passage,
-  and the company's own net-zero pledge for 2040 or later with no nearer milestone anywhere in a document read
-  in full. A country's, region's or scenario's goal is never the company's claim. The signals about numbers are
-  worked out from the figures that are public, for the latest year only, every time a company's figures are
-  checked (`number_signals.py`): what one says is always what the page says.
+  report: a jump over the last year (both years in one table, up or down by half to five-fold), a figure of the
+  last four years restated by 25–50% between reports, a zero market-based Scope 2, Scope 1 printed as nil, a
+  carbon-neutral claim with offsets named in the same passage, and the company's own net-zero pledge for 2040 or
+  later with no nearer milestone anywhere in a document read in full. A country's, region's or scenario's goal is
+  never the company's claim. The signals about numbers are worked out from the figures that are public every time a
+  company's figures are checked (`number_signals.py`), so that they always say what the page says.
 - *Disclosure facts* (no Scope 3 total, no external assurance) are shown as coverage, never counted as flags.
 - *Reader notes* are about GreenOrb's own reading (no figures read, two readings disagree, a unit to check, a
   change too large to be real). Reviewers see them on `/review?show=notes` and `/pipeline`.
