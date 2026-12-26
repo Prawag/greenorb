@@ -225,7 +225,7 @@ BEGIN
   IF k = '' THEN RETURN NULL; END IF;
   IF k IN ('financial services', 'diversified financials', 'financials', 'nbfc', 'finance') THEN
     RETURN CASE WHEN p_company ~* '\m(bank|banks|banc|bancorp|banca|banco|bancshares|bankshares|banque)\M|bank\M' THEN 'Banks'
-                WHEN p_company ~* '\m(insurance|assurance|reinsurance|life)\M' THEN 'Insurance'
+                WHEN p_company ~* '\m(insurance|assurance|reinsurance|life)\M' AND p_company !~* '\m(amc|asset)\M' THEN 'Insurance'      -- Aditya Birla Sun Life AMC manages funds
                 ELSE 'Financial services' END;
   END IF;
   RETURN CASE

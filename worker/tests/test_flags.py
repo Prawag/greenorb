@@ -269,6 +269,8 @@ def test_a_status_the_company_states_with_offsets_beside_it_is_a_claim(text, nam
     ("ALL AIRPORTS IN OUR NETWORK WILL HAVE REACHED CARBON NEUTRALITY WITH COMPENSATION FOR OUR INTERNAL EMISSIONS BY 2030 AT THE LATEST", "Aeroports de Paris"),
     ("As in other ACCIONA businesses, Bodegas Palacio 1894 is a carbon-neutral company that has offset the emissions generated from its activity.", "Acciona"),
     ("We achieved carbon neutrality in France and buy offsets.", None),
+    ("In 2021, we achieved net carbon neutral status for our U.S. flour milling operations. This is a first. We have 22 mills. We achieved net carbon neutral status through energy "
+     "efficiency and the purchase of renewable energy certificates.", "Archer Daniels Midland"),
     ("Once we have achieved carbon neutrality in our operations, we will buy offsets.", None),
 ])
 def test_a_product_a_building_a_country_or_a_goal_is_not_the_company(text, name):

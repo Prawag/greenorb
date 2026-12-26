@@ -748,6 +748,7 @@ def test_the_list_of_companies_is_sound(conn):
         assert not (r["same_as"] and by.get(r["same_as"].lower(), {}).get("same_as")), f"{r['company']} leads to an entry that leads on"
         assert r["same_as"].lower() != r["company"].lower()
         if r["sector"]:                       # a name the database itself would give
-            assert conn.execute("SELECT esg.sector_name(%s) AS s", (r["sector"],)).fetchone()["s"] == r["sector"], r["company"]
+            # the database names sectors by the company's name as well: a fact it would turn into another one is set again every time
+            assert conn.execute("SELECT esg.sector_name(%s, %s) AS s", (r["sector"], r.get("name") or r["company"])).fetchone()["s"] == r["sector"], r["company"]
     used = [a for r in rows for a in {a.lower() for a in r["also_known_as"]}]
     assert len(used) == len(set(used)), "one name for two companies"
