@@ -1,6 +1,6 @@
 # GreenOrb worker: kept deliberately small so it runs on free/cheap hosts.
 pymupdf>=1.28.2,<2.0
-psycopg[binary]>=3.3.10,<4
+psycopg[binary]>=3.3.11,<4
 httpx>=0.29.0,<1
 certifi>=2026.11.20
 # Optional OCR for scanned pages (also needs the tesseract binary):
